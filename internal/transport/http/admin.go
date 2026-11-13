@@ -1,10 +1,13 @@
 package httptransport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -174,17 +177,94 @@ func (a *Admin) RotateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, map[string]string{"token": token})
 }
+// providerMap returns operator-config providers plus those added from the UI, with source and key status only.
+func (a *Admin) providerMap(ctx context.Context) (map[string]config.Provider, map[string]map[string]any, error) {
+	full := map[string]config.Provider{}
+	view := map[string]map[string]any{}
+	for n, p := range a.Config.Providers {
+		full[n] = p
+		view[n] = map[string]any{"type": p.Type, "base_url": p.BaseURL, "configured": p.APIKey != "", "source": "config"}
+	}
+	ui, e := a.Store.UIProviders(ctx)
+	if e != nil {
+		return nil, nil, e
+	}
+	for _, p := range ui {
+		if _, dup := full[p.Name]; dup {
+			continue
+		}
+		full[p.Name] = config.Provider{Type: p.Type, BaseURL: p.BaseURL}
+		view[p.Name] = map[string]any{"type": p.Type, "base_url": p.BaseURL, "configured": p.Configured, "source": "ui"}
+	}
+	return full, view, nil
+}
 func (a *Admin) Models(w http.ResponseWriter, r *http.Request) {
 	m, e := a.Store.Models(r.Context())
 	if e != nil {
 		http.Error(w, "catalog unavailable", 503)
 		return
 	}
-	providers := map[string]any{}
-	for n, p := range a.Config.Providers {
-		providers[n] = map[string]any{"type": p.Type, "configured": p.APIKey != ""}
+	_, providers, e := a.providerMap(r.Context())
+	if e != nil {
+		http.Error(w, "providers unavailable", 503)
+		return
 	}
 	respond(w, map[string]any{"models": m, "providers": providers})
+}
+
+var providerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func validProviderURL(raw string) bool {
+	u, e := url.Parse(raw)
+	return e == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+func (a *Admin) PutProvider(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	var in struct {
+		Type    string  `json:"type"`
+		BaseURL string  `json:"base_url"`
+		APIKey  *string `json:"api_key"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !providerName.MatchString(name) || (in.Type != "openai" && in.Type != "anthropic") || !validProviderURL(in.BaseURL) {
+		http.Error(w, "invalid provider configuration", 400)
+		return
+	}
+	if _, ok := a.Config.Providers[name]; ok {
+		http.Error(w, "provider is defined in operator config and cannot be changed here", 409)
+		return
+	}
+	in.BaseURL = strings.TrimRight(in.BaseURL, "/")
+	if !a.audit(w, r, "provider.update_attempt", name) {
+		return
+	}
+	if e := a.Store.PutUIProvider(r.Context(), name, in.Type, in.BaseURL, in.APIKey); e != nil {
+		http.Error(w, "provider update failed", 503)
+		return
+	}
+	w.WriteHeader(204)
+}
+func (a *Admin) DeleteProvider(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if _, ok := a.Config.Providers[name]; ok {
+		http.Error(w, "provider is defined in operator config", 409)
+		return
+	}
+	if !a.audit(w, r, "provider.delete_attempt", name) {
+		return
+	}
+	switch e := a.Store.DeleteUIProvider(r.Context(), name); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(e, store.ErrInUse):
+		http.Error(w, "provider is used by a model alias", 409)
+	case e != nil:
+		http.Error(w, "provider delete failed", 503)
+	default:
+		w.WriteHeader(204)
+	}
 }
 func (a *Admin) PutModel(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
@@ -197,6 +277,12 @@ func (a *Admin) PutModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := a.Config
+	providers, _, e := a.providerMap(r.Context())
+	if e != nil {
+		http.Error(w, "providers unavailable", 503)
+		return
+	}
+	c.Providers = providers
 	c.Models = map[string]config.Model{name: m}
 	if c.Validate() != nil || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
 		http.Error(w, "invalid model configuration", 400)

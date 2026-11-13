@@ -76,6 +76,8 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Delete("/keys/{id}", a.RevokeKey)
 			r.Post("/keys/{id}/rotate", a.RotateKey)
 			r.Put("/models/{name}", a.PutModel)
+			r.Put("/providers/{name}", a.PutProvider)
+			r.Delete("/providers/{name}", a.DeleteProvider)
 			r.Get("/policies", a.Policies)
 			r.Put("/policies", a.PutPolicy)
 			r.Delete("/policies", a.DeletePolicy)

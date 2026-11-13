@@ -67,6 +67,14 @@ func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Regi
 	reg.MustRegister(g.Requests, g.Latency, g.TTFT)
 	return g
 }
+// lookupProvider prefers operator config; otherwise it uses a provider added in the Admin UI.
+func (g *Gateway) lookupProvider(ctx context.Context, name string) (config.Provider, error) {
+	if p, ok := g.Config.Providers[name]; ok {
+		return p, nil
+	}
+	p, _, e := g.Store.UIProvider(ctx, name)
+	return p, e
+}
 func Cost(m config.Model, input, output int64) int64 {
 	return int64(math.Ceil(float64(input)*m.InputUSDPerMillion + float64(output)*m.OutputUSDPerMillion))
 }
@@ -249,7 +257,11 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		fail(400, "input_limit", "Request exceeds conservative input byte limit")
 		return
 	}
-	p := g.Config.Providers[model.Provider]
+	p, e := g.lookupProvider(ctx, model.Provider)
+	if e != nil {
+		fail(503, "provider_unavailable", "Provider configuration could not be loaded")
+		return
+	}
 	body, e := provider.Build(request, model, p)
 	if e != nil {
 		fail(400, "unsupported_request", e.Error())

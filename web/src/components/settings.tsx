@@ -168,6 +168,165 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
     </section>
   );
 }
+export function ProvidersPanel({
+  catalog,
+  canEdit,
+  onChange,
+}: {
+  catalog: Catalog;
+  canEdit: boolean;
+  onChange: () => void;
+}) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const current = editing ? catalog.providers[editing] : undefined;
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Providers</h2>
+          <p>
+            Upstream LLM endpoints. API keys are encrypted on the server and never shown again.
+            Providers from the operator config are read-only.
+          </p>
+        </div>
+        {canEdit ? <button onClick={() => setEditing("")}>+ Add provider</button> : null}
+      </div>
+      {error ? (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      ) : null}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Base URL</th>
+              <th>API key</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {Object.entries(catalog.providers).map(([name, p]) => (
+              <tr key={name}>
+                <td>
+                  <strong>{name}</strong>
+                  <small>{p.source === "config" ? "Operator config" : "Admin UI"}</small>
+                </td>
+                <td>
+                  <span className="badge">{p.type}</span>
+                </td>
+                <td className="mono">{p.base_url}</td>
+                <td>{p.configured ? "Configured" : "Missing"}</td>
+                <td>
+                  {canEdit && p.source === "ui" ? (
+                    <div className="actions">
+                      <button onClick={() => setEditing(name)}>Edit</button>
+                      <button
+                        onClick={async () => {
+                          if (!window.confirm(`Delete provider ${name}?`)) return;
+                          try {
+                            await api(`/providers/${encodeURIComponent(name)}`, {
+                              method: "DELETE",
+                            });
+                            setError("");
+                            onChange();
+                          } catch (e) {
+                            setError(String(e));
+                          }
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {editing !== null ? (
+        <form
+          key={editing}
+          className="form-grid"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const d = new FormData(e.currentTarget);
+            const key = String(d.get("api_key") ?? "");
+            setBusy(true);
+            try {
+              await api(`/providers/${encodeURIComponent(String(d.get("name")))}`, {
+                method: "PUT",
+                body: JSON.stringify({
+                  type: String(d.get("type")),
+                  base_url: String(d.get("base_url")),
+                  ...(key ? { api_key: key } : {}),
+                }),
+              });
+              setEditing(null);
+              setError("");
+              onChange();
+            } catch (err) {
+              setError(String(err));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <label>
+            Name
+            <input
+              name="name"
+              required
+              pattern="[a-z0-9][a-z0-9_-]{0,63}"
+              title="lowercase letters, digits, - and _"
+              defaultValue={editing}
+              readOnly={!!editing}
+            />
+          </label>
+          <label>
+            Type
+            <select name="type" defaultValue={current?.type ?? "openai"}>
+              <option value="openai">openai (OpenAI-compatible)</option>
+              <option value="anthropic">anthropic</option>
+            </select>
+          </label>
+          <label>
+            Base URL
+            <input
+              name="base_url"
+              type="url"
+              required
+              placeholder="https://api.openai.com/v1"
+              defaultValue={current?.base_url}
+            />
+          </label>
+          <label>
+            API key
+            <input
+              name="api_key"
+              type="password"
+              autoComplete="off"
+              placeholder={current?.configured ? "Leave blank to keep the current key" : ""}
+            />
+          </label>
+          <div className="actions">
+            <button className="primary" disabled={busy}>
+              Save provider
+            </button>
+            <button type="button" onClick={() => setEditing(null)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : null}
+    </section>
+  );
+}
 export function ModelsPanel({
   catalog,
   canEdit,

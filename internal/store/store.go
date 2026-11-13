@@ -17,6 +17,7 @@ import (
 
 var ErrBudget = errors.New("budget exceeded")
 var ErrNotFound = errors.New("not found")
+var ErrInUse = errors.New("in use")
 
 type Store struct {
 	DB     *pgxpool.Pool

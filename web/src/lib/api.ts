@@ -43,7 +43,10 @@ export type Model = {
 };
 export type Catalog = {
   models: Record<string, Model>;
-  providers: Record<string, { type: string; configured: boolean }>;
+  providers: Record<
+    string,
+    { type: string; base_url: string; configured: boolean; source: "config" | "ui" }
+  >;
 };
 export type RequestLog = {
   id: string;

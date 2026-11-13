@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, APIError, money, type Catalog, type Principal, type Overview } from "@/lib/api";
 import type { PlaygroundDraft } from "@/lib/inference";
-import { KeysPanel, ModelsPanel } from "./settings";
+import { KeysPanel, ModelsPanel, ProvidersPanel } from "./settings";
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
 import { OverviewPanel } from "./overview";
@@ -250,7 +250,10 @@ export function Dashboard() {
           ) : tab === "keys" ? (
             <KeysPanel catalog={catalog} generation={generation} />
           ) : tab === "models" ? (
-            <ModelsPanel catalog={catalog} canEdit={me.role === "admin"} onChange={refresh} />
+            <>
+              <ProvidersPanel catalog={catalog} canEdit={me.role === "admin"} onChange={refresh} />
+              <ModelsPanel catalog={catalog} canEdit={me.role === "admin"} onChange={refresh} />
+            </>
           ) : tab === "users" ? (
             <UsersPanel key={generation} currentID={me.id} />
           ) : (
