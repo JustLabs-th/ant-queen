@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"llm-gateway/internal/config"
+	"ant-queen/internal/config"
 )
 
 func TestAnthropicToolRoundTrip(t *testing.T) {

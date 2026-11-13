@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/identity"
-	httptransport "llm-gateway/internal/transport/http"
+	"ant-queen/internal/config"
+	"ant-queen/internal/identity"
+	httptransport "ant-queen/internal/transport/http"
 )
 
 // Explicit opt-in fixture for the browser test. No external providers or credits.

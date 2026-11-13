@@ -9,9 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"llm-gateway/internal/capture"
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/store"
+	"ant-queen/internal/capture"
+	"ant-queen/internal/config"
+	"ant-queen/internal/store"
 )
 
 type Worker struct {

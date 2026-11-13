@@ -1,4 +1,4 @@
-# Relay · LLM Gateway
+# Ant Queen · LLM Gateway
 
 Self-hosted LLM gateway ด้วย Go (`net/http` + chi) พร้อม Next.js Admin UI, PostgreSQL, Redis และ encrypted request/response capture
 

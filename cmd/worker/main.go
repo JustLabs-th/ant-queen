@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"llm-gateway/internal/app"
-	"llm-gateway/internal/config"
+	"ant-queen/internal/app"
+	"ant-queen/internal/config"
 )
 
 func main() {

@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/store/dbgen"
+	"ant-queen/internal/config"
+	"ant-queen/internal/store/dbgen"
 )
 
 func (s *Store) SeedModels(ctx context.Context, models map[string]config.Model) error {

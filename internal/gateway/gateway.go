@@ -17,10 +17,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/provider"
-	"llm-gateway/internal/quota"
-	"llm-gateway/internal/store"
+	"ant-queen/internal/config"
+	"ant-queen/internal/provider"
+	"ant-queen/internal/quota"
+	"ant-queen/internal/store"
 )
 
 type Gateway struct {

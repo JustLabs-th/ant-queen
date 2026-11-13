@@ -13,12 +13,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
-	"llm-gateway/internal/capture"
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/gateway"
-	"llm-gateway/internal/identity"
-	"llm-gateway/internal/quota"
-	"llm-gateway/internal/store"
+	"ant-queen/internal/capture"
+	"ant-queen/internal/config"
+	"ant-queen/internal/gateway"
+	"ant-queen/internal/identity"
+	"ant-queen/internal/quota"
+	"ant-queen/internal/store"
 )
 
 func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Auth, archive capture.Archive) http.Handler {

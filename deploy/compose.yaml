@@ -1,4 +1,4 @@
-name: llm-gateway
+name: ant-queen
 x-backend: &backend
   build:
     context: ..

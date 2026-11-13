@@ -11,10 +11,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
-	"llm-gateway/internal/capture"
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/identity"
-	"llm-gateway/internal/store"
+	"ant-queen/internal/capture"
+	"ant-queen/internal/config"
+	"ant-queen/internal/identity"
+	"ant-queen/internal/store"
 )
 
 type Admin struct {

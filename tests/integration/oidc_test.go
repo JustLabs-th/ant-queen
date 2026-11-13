@@ -21,7 +21,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
-	"llm-gateway/internal/config"
+	"ant-queen/internal/config"
 )
 
 type oidcMock struct {

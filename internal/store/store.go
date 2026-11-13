@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"llm-gateway/internal/capture"
+	"ant-queen/internal/capture"
 )
 
 var ErrBudget = errors.New("budget exceeded")

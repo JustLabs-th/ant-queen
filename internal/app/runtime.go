@@ -3,10 +3,10 @@ package app
 import (
 	"context"
 
-	"llm-gateway/internal/capture"
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/quota"
-	"llm-gateway/internal/store"
+	"ant-queen/internal/capture"
+	"ant-queen/internal/config"
+	"ant-queen/internal/quota"
+	"ant-queen/internal/store"
 )
 
 type Runtime struct {

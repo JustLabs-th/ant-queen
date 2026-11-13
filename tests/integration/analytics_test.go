@@ -3,7 +3,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"llm-gateway/internal/store"
+	"ant-queen/internal/store"
 	"testing"
 	"time"
 )

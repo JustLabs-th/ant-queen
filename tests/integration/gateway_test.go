@@ -21,13 +21,13 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"llm-gateway/db"
-	"llm-gateway/internal/app"
-	"llm-gateway/internal/capture"
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/identity"
-	"llm-gateway/internal/store"
-	httptransport "llm-gateway/internal/transport/http"
+	"ant-queen/db"
+	"ant-queen/internal/app"
+	"ant-queen/internal/capture"
+	"ant-queen/internal/config"
+	"ant-queen/internal/identity"
+	"ant-queen/internal/store"
+	httptransport "ant-queen/internal/transport/http"
 )
 
 type fixture struct {

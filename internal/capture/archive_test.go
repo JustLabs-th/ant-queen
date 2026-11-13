@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-gateway/internal/config"
+	"ant-queen/internal/config"
 )
 
 func TestS3ArchiveRoundTrip(t *testing.T) {

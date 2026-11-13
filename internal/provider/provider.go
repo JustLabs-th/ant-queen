@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"llm-gateway/internal/config"
+	"ant-queen/internal/config"
 )
 
 // The first release deliberately accepts a documented text/tool subset.

@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
-	"llm-gateway/internal/app"
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/identity"
-	"llm-gateway/internal/telemetry"
-	httptransport "llm-gateway/internal/transport/http"
+	"ant-queen/internal/app"
+	"ant-queen/internal/config"
+	"ant-queen/internal/identity"
+	"ant-queen/internal/telemetry"
+	httptransport "ant-queen/internal/transport/http"
 )
 
 func main() {

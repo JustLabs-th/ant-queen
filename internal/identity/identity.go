@@ -11,8 +11,8 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
-	"llm-gateway/internal/config"
-	"llm-gateway/internal/store"
+	"ant-queen/internal/config"
+	"ant-queen/internal/store"
 )
 
 type Principal struct {

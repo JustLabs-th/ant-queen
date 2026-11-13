@@ -1,4 +1,4 @@
-module llm-gateway
+module ant-queen
 
 go 1.26.10
 

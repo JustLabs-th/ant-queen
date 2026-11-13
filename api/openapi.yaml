@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Relay LLM Gateway
+  title: Ant Queen LLM Gateway
   version: 0.1.0
   description: Phase 1. Admin security is disabled when auth.mode=disabled; oidc mode
     uses an HttpOnly session cookie. Browser mutations require the custom header and

@@ -257,7 +257,7 @@ export function Dashboard() {
             <AuditPanel key={generation} />
           )}
           <footer>
-            Relay gateway <span>Payloads encrypted at rest · API keys stored as hashes</span>
+            Ant Queen gateway <span>Payloads encrypted at rest · API keys stored as hashes</span>
           </footer>
         </section>
       </main>

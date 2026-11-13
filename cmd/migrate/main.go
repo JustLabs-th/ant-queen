@@ -5,8 +5,8 @@ import (
 	"flag"
 	"log"
 
-	"llm-gateway/db"
-	"llm-gateway/internal/config"
+	"ant-queen/db"
+	"ant-queen/internal/config"
 )
 
 func main() {
