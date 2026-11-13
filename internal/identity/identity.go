@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -21,6 +20,8 @@ type Principal struct {
 	Role           string `json:"role"`
 	CanReadPayload bool   `json:"can_read_payload"`
 	AuthMode       string `json:"auth_mode"`
+	// External marks a principal with no row in users (service or bearer token).
+	External bool `json:"-"`
 }
 type contextKey struct{}
 
@@ -50,7 +51,14 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		p := Principal{ID: "anonymous", Role: "admin", CanReadPayload: true, AuthMode: a.Config.Auth.Mode}
-		if a.Config.Auth.Mode == "oidc" {
+		if raw, ok := bearerToken(r); ok && a.Config.Auth.Mode == "oidc" {
+			bp, e := a.BearerPrincipal(r.Context(), raw)
+			if e != nil {
+				http.Error(w, "invalid bearer token", 401)
+				return
+			}
+			p = bp
+		} else if a.Config.Auth.Mode == "oidc" {
 			c, e := r.Cookie("gateway_session")
 			if e != nil {
 				http.Error(w, "authentication required", 401)
@@ -76,7 +84,7 @@ func Admin(next http.Handler) http.Handler {
 }
 func (a *Auth) CSRF(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
+		if _, bearer := bearerToken(r); !bearer && r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
 			origin := r.Header.Get("Origin")
 			if (origin != "" && origin != a.Config.PublicURL) || r.Header.Get("X-Gateway-Admin") != "1" {
 				http.Error(w, "same-origin admin request required", 403)
@@ -157,17 +165,18 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	var claims struct {
 		Email string `json:"email"`
 	}
-	if id.Claims(&claims) != nil {
+	var all map[string]json.RawMessage
+	if id.Claims(&claims) != nil || id.Claims(&all) != nil {
 		http.Error(w, "invalid claims", 401)
 		return
 	}
-	role := "viewer"
-	if slices.Contains(a.Config.Auth.AdminSubjects, id.Subject) {
-		role = "admin"
-	}
-	payload := slices.Contains(a.Config.Auth.PayloadSubjects, id.Subject) || role == "admin"
+	role, payload, managed := a.RolesFor(id.Subject, groupsFrom(all, a.Config.Auth.GroupsClaim))
 	var uid string
-	e = a.Store.DB.QueryRow(r.Context(), `INSERT INTO users(id,issuer,subject,email,role,can_read_payload) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(issuer,subject) DO UPDATE SET email=EXCLUDED.email RETURNING id`, store.ID(), id.Issuer, id.Subject, claims.Email, role, payload).Scan(&uid)
+	e = a.Store.DB.QueryRow(r.Context(), `INSERT INTO users(id,issuer,subject,email,role,can_read_payload) VALUES($1,$2,$3,$4,$5,$6)
+ON CONFLICT(issuer,subject) DO UPDATE SET email=EXCLUDED.email,
+ role=CASE WHEN $7 THEN EXCLUDED.role ELSE users.role END,
+ can_read_payload=CASE WHEN $7 THEN EXCLUDED.can_read_payload ELSE users.can_read_payload END
+RETURNING id`, store.ID(), id.Issuer, id.Subject, claims.Email, role, payload, managed).Scan(&uid)
 	if e != nil {
 		http.Error(w, "session unavailable", 503)
 		return

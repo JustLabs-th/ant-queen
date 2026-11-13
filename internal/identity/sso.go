@@ -1,0 +1,128 @@
+package identity
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+
+	"ant-queen/internal/store"
+)
+
+// bearerToken returns the token of an "Authorization: Bearer" header.
+func bearerToken(r *http.Request) (string, bool) {
+	h := r.Header.Get("Authorization")
+	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		return strings.TrimSpace(h[7:]), true
+	}
+	return "", false
+}
+
+// groupsFrom reads a string-array claim (Keycloak group paths such as "/org-admins").
+func groupsFrom(claims map[string]json.RawMessage, name string) []string {
+	var raw []string
+	if json.Unmarshal(claims[name], &raw) != nil {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, g := range raw {
+		out = append(out, strings.TrimPrefix(g, "/"))
+	}
+	return out
+}
+
+func anyIn(have, want []string) bool {
+	for _, w := range want {
+		if slices.Contains(have, strings.TrimPrefix(w, "/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// RolesFor derives the gateway role from the subject and IdP groups. managed is
+// true when group mapping is configured, so the IdP stays authoritative and
+// roles are rewritten on each login instead of only on first sign-in.
+func (a *Auth) RolesFor(subject string, groups []string) (role string, payload, managed bool) {
+	c := a.Config.Auth
+	role = "viewer"
+	if slices.Contains(c.AdminSubjects, subject) || anyIn(groups, c.AdminGroups) {
+		role = "admin"
+	}
+	payload = role == "admin" || slices.Contains(c.PayloadSubjects, subject) || anyIn(groups, c.PayloadGroups)
+	managed = len(c.AdminGroups) > 0 || len(c.PayloadGroups) > 0
+	return role, payload, managed
+}
+
+// BearerPrincipal authenticates an OAuth access token issued by the IdP.
+// Tokens from an allow-listed service client (client credentials) act as Admin;
+// other tokens (e.g. a CLI user via device code) get roles from their groups.
+func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, error) {
+	if a.Provider == nil {
+		return Principal{}, errors.New("bearer tokens need auth.mode oidc")
+	}
+	tok, e := a.Provider.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(ctx, raw)
+	if e != nil {
+		return Principal{}, e
+	}
+	aud := a.Config.Auth.ServiceAudience
+	if aud == "" || !slices.Contains(tok.Audience, aud) {
+		return Principal{}, errors.New("token audience not accepted")
+	}
+	var all map[string]json.RawMessage
+	if e = tok.Claims(&all); e != nil {
+		return Principal{}, e
+	}
+	var azp, email string
+	_ = json.Unmarshal(all["azp"], &azp)
+	_ = json.Unmarshal(all["email"], &email)
+	p := Principal{Email: email, AuthMode: a.Config.Auth.Mode, External: true}
+	if azp != "" && slices.Contains(a.Config.Auth.ServiceClients, azp) {
+		p.ID, p.Role = "svc:"+azp, "admin"
+		return p, nil
+	}
+	role, payload, _ := a.RolesFor(tok.Subject, groupsFrom(all, a.Config.Auth.GroupsClaim))
+	p.ID, p.Role, p.CanReadPayload = "sub:"+tok.Subject, role, payload
+	return p, nil
+}
+
+const backchannelEvent = "http://schemas.openid.net/event/backchannel-logout"
+
+// BackchannelLogout implements OIDC Back-Channel Logout: the IdP posts a signed
+// logout_token and every local session of that user ends immediately.
+func (a *Auth) BackchannelLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if a.Config.Auth.Mode != "oidc" || r.ParseForm() != nil {
+		http.NotFound(w, r)
+		return
+	}
+	tok, e := a.Provider.Verifier(&oidc.Config{ClientID: a.Config.Auth.ClientID, SkipExpiryCheck: true}).Verify(r.Context(), r.PostForm.Get("logout_token"))
+	if e != nil {
+		http.Error(w, "invalid logout token", 400)
+		return
+	}
+	var c struct {
+		Events map[string]json.RawMessage `json:"events"`
+		Nonce  *string                    `json:"nonce"`
+		IAT    int64                      `json:"iat"`
+	}
+	if tok.Claims(&c) != nil || c.Nonce != nil || tok.Subject == "" {
+		http.Error(w, "invalid logout token", 400)
+		return
+	}
+	if _, ok := c.Events[backchannelEvent]; !ok || time.Since(time.Unix(c.IAT, 0)).Abs() > 5*time.Minute {
+		http.Error(w, "invalid logout token", 400)
+		return
+	}
+	if _, e = a.Store.DB.Exec(r.Context(), `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE issuer=$1 AND subject=$2)`, tok.Issuer, tok.Subject); e != nil {
+		http.Error(w, "logout unavailable", 503)
+		return
+	}
+	_ = a.Store.Audit(r.Context(), "idp", "auth.backchannel_logout", store.Hash(tok.Subject)[:12], store.ID())
+	w.WriteHeader(http.StatusOK)
+}

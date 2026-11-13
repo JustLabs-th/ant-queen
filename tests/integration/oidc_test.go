@@ -31,6 +31,7 @@ type oidcMock struct {
 	mu               sync.Mutex
 	nonce, challenge string
 	badNonce         bool
+	groups           []string
 }
 
 func newOIDCMock(t *testing.T) *oidcMock {
@@ -64,7 +65,7 @@ func newOIDCMock(t *testing.T) *oidcMock {
 			if bad {
 				nonce = "wrong"
 			}
-			token, e := jwt.Signed(m.signer).Claims(map[string]any{"iss": m.server.URL, "sub": "user-1", "aud": "gateway-test", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": nonce, "email": "user@example.test"}).Serialize()
+			token, e := jwt.Signed(m.signer).Claims(map[string]any{"iss": m.server.URL, "sub": "user-1", "aud": "gateway-test", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": nonce, "email": "user@example.test", "groups": m.groupList()}).Serialize()
 			if e != nil {
 				http.Error(w, "signing failed", 500)
 				return
@@ -76,6 +77,30 @@ func newOIDCMock(t *testing.T) *oidcMock {
 	}))
 	t.Cleanup(m.server.Close)
 	return m
+}
+func (m *oidcMock) groupList() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.groups
+}
+func (m *oidcMock) setGroups(g ...string) {
+	m.mu.Lock()
+	m.groups = g
+	m.mu.Unlock()
+}
+
+// sign issues a token from this IdP with the given extra claims.
+func (m *oidcMock) sign(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	base := map[string]any{"iss": m.server.URL, "aud": "gateway-test", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()}
+	for k, v := range claims {
+		base[k] = v
+	}
+	tok, e := jwt.Signed(m.signer).Claims(base).Serialize()
+	if e != nil {
+		t.Fatal(e)
+	}
+	return tok
 }
 func oidcLogin(t *testing.T, f *fixture, m *oidcMock) (*http.Client, int) {
 	t.Helper()

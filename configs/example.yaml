@@ -17,6 +17,12 @@ auth:
   client_secret: "${OIDC_CLIENT_SECRET}"
   admin_subjects: []
   payload_subjects: []
+  # Keycloak groups / service clients (see docs/keycloak.md)
+  groups_claim: groups
+  admin_groups: []
+  payload_groups: []
+  service_audience: ""
+  service_clients: []
 
 providers:
   openai:

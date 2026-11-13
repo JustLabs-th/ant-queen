@@ -1,0 +1,128 @@
+package integration
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"ant-queen/internal/config"
+)
+
+func ssoFixture(t *testing.T, m *oidcMock) *fixture {
+	return newFixture(t, func(c *config.Config) {
+		c.Auth = config.Auth{Mode: "oidc", Issuer: m.server.URL, ClientID: "gateway-test", ClientSecret: "secret", GroupsClaim: "groups", ServiceAudience: "gateway-test", AdminGroups: []string{"org-admins"}, PayloadGroups: []string{"auditors"}, ServiceClients: []string{"ai-service"}}
+	})
+}
+
+func me(t *testing.T, f *fixture, c *http.Client) (int, string) {
+	t.Helper()
+	resp, e := c.Get(f.server.URL + "/admin/api/me")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestSSOGroupsDriveRoleAndAreRefreshedOnLogin(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+
+	m.setGroups("/org-admins")
+	client, status := oidcLogin(t, f, m)
+	if status != 303 {
+		t.Fatal("login", status)
+	}
+	if code, body := me(t, f, client); code != 200 || !strings.Contains(body, `"role":"admin"`) || !strings.Contains(body, `"can_read_payload":true`) {
+		t.Fatalf("admin group: %d %s", code, body)
+	}
+
+	// Removed from the group at the IdP: the next login demotes the stored user.
+	m.setGroups("/llm-users")
+	client, status = oidcLogin(t, f, m)
+	if status != 303 {
+		t.Fatal("login", status)
+	}
+	if code, body := me(t, f, client); code != 200 || !strings.Contains(body, `"role":"viewer"`) || !strings.Contains(body, `"can_read_payload":false`) {
+		t.Fatalf("demoted: %d %s", code, body)
+	}
+
+	// Payload group alone grants payload read without admin.
+	m.setGroups("/auditors")
+	client, _ = oidcLogin(t, f, m)
+	if _, body := me(t, f, client); !strings.Contains(body, `"role":"viewer"`) || !strings.Contains(body, `"can_read_payload":true`) {
+		t.Fatalf("auditor: %s", body)
+	}
+}
+
+func TestSSOServiceTokenManagesKeysWithoutCSRFOrOwner(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	svc := m.sign(t, map[string]any{"sub": "sa-ai-service", "azp": "ai-service"})
+
+	status, body, _ := f.call("POST", "/admin/api/keys", svc, `{"name":"edge-7","allowed_models":["fast"],"rpm":30,"concurrency":2,"monthly_budget_microusd":0}`, false)
+	if status != 200 || !strings.Contains(string(body), `"token"`) {
+		t.Fatalf("service key creation: %d %s", status, body)
+	}
+	status, body, _ = f.call("GET", "/admin/api/keys", svc, "", false)
+	if status != 200 || !strings.Contains(string(body), "edge-7") {
+		t.Fatalf("service key list: %d %s", status, body)
+	}
+
+	for name, tok := range map[string]string{
+		"unlisted client": m.sign(t, map[string]any{"sub": "x", "azp": "someone-else"}),
+		"wrong audience":  m.sign(t, map[string]any{"sub": "x", "azp": "ai-service", "aud": "other"}),
+		"expired":         m.sign(t, map[string]any{"sub": "x", "azp": "ai-service", "exp": time.Now().Add(-time.Minute).Unix()}),
+		"malformed":       "garbage",
+	} {
+		status, _, _ = f.call("GET", "/admin/api/keys", tok, "", false)
+		if name == "unlisted client" {
+			if status != 403 {
+				t.Errorf("%s: want 403 (valid token, no admin rights), got %d", name, status)
+			}
+			continue
+		}
+		if status != 401 {
+			t.Errorf("%s: want 401, got %d", name, status)
+		}
+	}
+}
+
+func TestSSOBackchannelLogoutEndsSessions(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	m.setGroups("/org-admins")
+	client, status := oidcLogin(t, f, m)
+	if status != 303 {
+		t.Fatal("login", status)
+	}
+	if code, _ := me(t, f, client); code != 200 {
+		t.Fatal("session should be valid before logout", code)
+	}
+
+	logout := m.sign(t, map[string]any{"sub": "user-1", "jti": "j-1", "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}})
+	resp, e := http.PostForm(f.server.URL+"/auth/backchannel-logout", url.Values{"logout_token": {logout}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("backchannel logout: %d", resp.StatusCode)
+	}
+	if code, _ := me(t, f, client); code != 401 {
+		t.Fatalf("session must be gone after back-channel logout, got %d", code)
+	}
+
+	resp, e = http.PostForm(f.server.URL+"/auth/backchannel-logout", url.Values{"logout_token": {"garbage"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("forged logout token must be 400, got %d", resp.StatusCode)
+	}
+}

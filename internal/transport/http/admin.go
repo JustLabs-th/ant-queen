@@ -75,7 +75,7 @@ func (a *Admin) CreateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	p := identity.From(r.Context())
 	var owner *string
-	if p.ID != "anonymous" {
+	if p.ID != "anonymous" && !p.External {
 		owner = &p.ID
 	}
 	if !a.audit(w, r, "key.create_attempt", in.Name) {

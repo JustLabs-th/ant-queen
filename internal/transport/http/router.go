@@ -52,6 +52,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin", http.StatusSeeOther) })
 	r.Get("/auth/login", auth.Login)
 	r.Get("/auth/callback", auth.Callback)
+	r.Post("/auth/backchannel-logout", auth.BackchannelLogout)
 	r.With(auth.Middleware, auth.CSRF).Post("/auth/logout", auth.Logout)
 	r.Get("/v1/models", g.Models)
 	r.Post("/v1/chat/completions", g.Chat)
