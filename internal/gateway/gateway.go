@@ -23,7 +23,28 @@ import (
 	"ant-queen/internal/store"
 )
 
+// TokenKeys resolves an IdP access token to an accounting key (see identity.Auth.KeyForToken).
+type TokenKeys interface {
+	KeyForToken(ctx context.Context, raw string) (store.Key, error)
+}
+
+// findKey authenticates a bearer credential: an IdP token when SSO keys are enabled, else an API key.
+func (g *Gateway) findKey(ctx context.Context, tok string) (store.Key, error) {
+	if g.Tokens != nil && strings.Count(tok, ".") == 2 && strings.HasPrefix(tok, "ey") {
+		return g.Tokens.KeyForToken(ctx, tok)
+	}
+	return g.Store.FindKey(ctx, tok)
+}
+
+func authFailure(e error) (int, string, string) {
+	if errors.Is(e, store.ErrNoPolicy) || errors.Is(e, store.ErrRevoked) {
+		return 403, "no_access_policy", "This identity has no access policy for the gateway"
+	}
+	return 401, "invalid_api_key", "A valid gateway API key or access token is required"
+}
+
 type Gateway struct {
+	Tokens   TokenKeys
 	TTFT     prometheus.Histogram
 	Config   config.Config
 	Store    *store.Store
@@ -64,7 +85,7 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-ID", rid)
 	w.Header().Set("Cache-Control", "no-store")
 	record := store.Request{ID: rid, Model: "catalog", Operation: "model.list", State: "rejected", UsageStatus: "not_started"}
-	k, keyErr := g.Store.FindKey(ctx, token(r))
+	k, keyErr := g.findKey(ctx, token(r))
 	if keyErr == nil {
 		record.KeyID = &k.ID
 		record.Owner = k.Owner
@@ -83,9 +104,9 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 	status := 200
 	var body []byte
 	if keyErr != nil {
-		status = 401
-		record.Error = "invalid_api_key"
-		body = errorBody(record.Error, "A valid gateway API key is required")
+		var message string
+		status, record.Error, message = authFailure(keyErr)
+		body = errorBody(record.Error, message)
 	} else {
 		models, e := g.Store.Models(ctx)
 		if e != nil {
@@ -151,7 +172,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		readErr = errors.New("body too large")
 	}
 	request, parseErr := provider.Decode(raw)
-	k, keyErr := g.Store.FindKey(ctx, token(r))
+	k, keyErr := g.findKey(ctx, token(r))
 	if keyErr == nil {
 		record.KeyID = &k.ID
 		record.Owner = k.Owner
@@ -204,7 +225,8 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if keyErr != nil {
-		fail(401, "invalid_api_key", "A valid gateway API key is required")
+		status, code, message := authFailure(keyErr)
+		fail(status, code, message)
 		return
 	}
 	if parseErr != nil {

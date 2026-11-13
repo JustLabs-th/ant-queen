@@ -81,14 +81,43 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 	var azp, email string
 	_ = json.Unmarshal(all["azp"], &azp)
 	_ = json.Unmarshal(all["email"], &email)
-	p := Principal{Email: email, AuthMode: a.Config.Auth.Mode, External: true}
+	groups := groupsFrom(all, a.Config.Auth.GroupsClaim)
+	p := Principal{Email: email, AuthMode: a.Config.Auth.Mode, External: true, Groups: groups}
 	if azp != "" && slices.Contains(a.Config.Auth.ServiceClients, azp) {
-		p.ID, p.Role = "svc:"+azp, "admin"
+		p.ID, p.Role, p.Client = "svc:"+azp, "admin", azp
 		return p, nil
 	}
-	role, payload, _ := a.RolesFor(tok.Subject, groupsFrom(all, a.Config.Auth.GroupsClaim))
+	role, payload, _ := a.RolesFor(tok.Subject, groups)
 	p.ID, p.Role, p.CanReadPayload = "sub:"+tok.Subject, role, payload
 	return p, nil
+}
+
+// LooksLikeJWT tells an IdP access token from a gateway API key ("gw_...").
+func LooksLikeJWT(raw string) bool {
+	return strings.Count(raw, ".") == 2 && strings.HasPrefix(raw, "ey")
+}
+
+// KeyForToken authenticates an IdP access token presented on /v1 and returns the accounting
+// key of that identity, limited by the merged policy of its groups (and "client:<azp>" for
+// service clients). Identities matching no policy are refused.
+func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
+	p, e := a.BearerPrincipal(ctx, raw)
+	if e != nil {
+		return store.Key{}, e
+	}
+	names := slices.Clone(p.Groups)
+	if p.Client != "" {
+		names = append(names, "client:"+p.Client)
+	}
+	pol, e := a.Store.ResolvePolicy(ctx, names)
+	if e != nil {
+		return store.Key{}, e
+	}
+	label := p.ID
+	if p.Email != "" {
+		label = p.Email
+	}
+	return a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Config.Auth.Issuer + "|" + p.ID)[:24], "sso: "+label, pol)
 }
 
 const backchannelEvent = "http://schemas.openid.net/event/backchannel-logout"

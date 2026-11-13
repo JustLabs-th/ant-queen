@@ -21,7 +21,9 @@ type Principal struct {
 	CanReadPayload bool   `json:"can_read_payload"`
 	AuthMode       string `json:"auth_mode"`
 	// External marks a principal with no row in users (service or bearer token).
-	External bool `json:"-"`
+	External bool     `json:"-"`
+	Groups   []string `json:"-"`
+	Client   string   `json:"-"` // OAuth client ("azp") of a service token
 }
 type contextKey struct{}
 

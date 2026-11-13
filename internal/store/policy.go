@@ -1,0 +1,124 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+)
+
+// ErrNoPolicy means an authenticated SSO identity matches no policy.
+var ErrNoPolicy = errors.New("no access policy")
+
+// ErrRevoked means the identity's key was revoked by an administrator.
+var ErrRevoked = errors.New("identity revoked")
+
+type Policy struct {
+	Name        string   `json:"name"`
+	Models      []string `json:"allowed_models"`
+	RPM         int      `json:"rpm"`
+	Concurrency int      `json:"concurrency"`
+	Budget      int64    `json:"monthly_budget_microusd"`
+}
+
+func (s *Store) Policies(ctx context.Context) ([]Policy, error) {
+	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd FROM policies ORDER BY name`)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []Policy{}
+	for rows.Next() {
+		var p Policy
+		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget); e != nil {
+			return nil, e
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) PutPolicy(ctx context.Context, p Policy) error {
+	_, e := s.DB.Exec(ctx, `INSERT INTO policies(name,allowed_models,rpm,concurrency,monthly_budget_microusd) VALUES($1,$2,$3,$4,$5)
+ON CONFLICT(name) DO UPDATE SET allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,updated_at=now()`,
+		p.Name, p.Models, p.RPM, p.Concurrency, p.Budget)
+	return e
+}
+
+func (s *Store) DeletePolicy(ctx context.Context, name string) error {
+	t, e := s.DB.Exec(ctx, `DELETE FROM policies WHERE name=$1`, name)
+	if e == nil && t.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return e
+}
+
+// MergePolicies combines matching policies, most permissive first: union of
+// models, highest rate and concurrency, and unlimited budget (0) if any policy
+// is unlimited.
+func MergePolicies(ps []Policy) (Policy, error) {
+	if len(ps) == 0 {
+		return Policy{}, ErrNoPolicy
+	}
+	out := Policy{Budget: ps[0].Budget}
+	names := make([]string, 0, len(ps))
+	for _, p := range ps {
+		names = append(names, p.Name)
+		for _, m := range p.Models {
+			if !slices.Contains(out.Models, m) {
+				out.Models = append(out.Models, m)
+			}
+		}
+		out.RPM = max(out.RPM, p.RPM)
+		out.Concurrency = max(out.Concurrency, p.Concurrency)
+		if p.Budget == 0 || out.Budget == 0 {
+			out.Budget = 0
+		} else {
+			out.Budget = max(out.Budget, p.Budget)
+		}
+	}
+	slices.Sort(out.Models)
+	out.Name = strings.Join(names, "+")
+	return out, nil
+}
+
+// ResolvePolicy returns the merged policy for the given policy names.
+func (s *Store) ResolvePolicy(ctx context.Context, names []string) (Policy, error) {
+	if len(names) == 0 {
+		return Policy{}, ErrNoPolicy
+	}
+	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd FROM policies WHERE name=ANY($1)`, names)
+	if e != nil {
+		return Policy{}, e
+	}
+	defer rows.Close()
+	var ps []Policy
+	for rows.Next() {
+		var p Policy
+		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget); e != nil {
+			return Policy{}, e
+		}
+		ps = append(ps, p)
+	}
+	if e = rows.Err(); e != nil {
+		return Policy{}, e
+	}
+	return MergePolicies(ps)
+}
+
+// IdentityKey returns the accounting key for an SSO identity, creating it on first use and
+// refreshing its limits from the effective policy. The row has a random token hash nobody
+// knows, so it can never authenticate as an API key; an administrator can still revoke it.
+func (s *Store) IdentityKey(ctx context.Context, id, name string, p Policy) (Key, error) {
+	unusable := Hash("sso-unusable:" + ID() + ID())
+	k, e := scanKey(s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,allowed_models,rpm,concurrency,monthly_budget_microusd) VALUES($1,$2,'sso',$3,$4,$5,$6,$7)
+ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd
+RETURNING `+keyColumns, id, name, unusable, p.Models, p.RPM, p.Concurrency, p.Budget))
+	if e != nil {
+		return Key{}, e
+	}
+	if k.RevokedAt != nil {
+		return Key{}, ErrRevoked
+	}
+	return k, nil
+}

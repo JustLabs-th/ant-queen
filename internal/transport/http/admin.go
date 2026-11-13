@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -87,6 +88,59 @@ func (a *Admin) CreateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, map[string]any{"key": k, "token": token})
+}
+func (a *Admin) Policies(w http.ResponseWriter, r *http.Request) {
+	v, e := a.Store.Policies(r.Context())
+	if e != nil {
+		http.Error(w, "policies unavailable", 503)
+		return
+	}
+	respond(w, v)
+}
+
+// PutPolicy creates or replaces the policy of an IdP group ("org-admins") or service client ("client:ai-service").
+func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
+	var in store.Policy
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimPrefix(strings.TrimSpace(in.Name), "/")
+	if in.Name == "" || len(in.Name) > 200 || len(in.Models) == 0 || in.RPM < 1 || in.RPM > 100000 || in.Concurrency < 1 || in.Concurrency > 10000 || in.Budget < 0 {
+		http.Error(w, "invalid policy settings", 400)
+		return
+	}
+	for _, m := range in.Models {
+		if _, e := a.Store.Model(r.Context(), m); e != nil {
+			http.Error(w, "unknown model alias", 400)
+			return
+		}
+	}
+	if !a.audit(w, r, "policy.put", in.Name) {
+		return
+	}
+	if a.Store.PutPolicy(r.Context(), in) != nil {
+		http.Error(w, "policy update failed", 503)
+		return
+	}
+	respond(w, in)
+}
+func (a *Admin) DeletePolicy(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Query().Get("name"), "/")
+	if name == "" {
+		http.Error(w, "name required", 400)
+		return
+	}
+	if !a.audit(w, r, "policy.delete", name) {
+		return
+	}
+	switch e := a.Store.DeletePolicy(r.Context(), name); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case e != nil:
+		http.Error(w, "policy delete failed", 503)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 func (a *Admin) RevokeKey(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")

@@ -26,6 +26,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	g := gateway.New(c, s, q, reg)
+	if c.Auth.Mode == "oidc" && auth != nil {
+		g.Tokens = auth // /v1 also accepts IdP access tokens, limited by group policies
+	}
 	a := Admin{s, c, archive}
 	r.Use(middleware.Recoverer)
 	r.Use(func(next http.Handler) http.Handler {
@@ -73,6 +76,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Delete("/keys/{id}", a.RevokeKey)
 			r.Post("/keys/{id}/rotate", a.RotateKey)
 			r.Put("/models/{name}", a.PutModel)
+			r.Get("/policies", a.Policies)
+			r.Put("/policies", a.PutPolicy)
+			r.Delete("/policies", a.DeletePolicy)
 			r.Get("/audit", a.Audit)
 			r.Get("/users", a.Users)
 			r.Patch("/users/{id}", a.UpdateUser)
