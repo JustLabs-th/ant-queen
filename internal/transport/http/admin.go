@@ -212,7 +212,7 @@ func (a *Admin) Models(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"models": m, "providers": providers})
 }
 
-var providerName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var providerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func validProviderURL(raw string) bool {
 	u, e := url.Parse(raw)
@@ -228,8 +228,15 @@ func (a *Admin) PutProvider(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if !providerName.MatchString(name) || (in.Type != "openai" && in.Type != "anthropic") || !validProviderURL(in.BaseURL) {
-		http.Error(w, "invalid provider configuration", 400)
+	switch {
+	case !providerName.MatchString(name):
+		http.Error(w, "invalid provider name: use letters, digits, '.', '-' or '_' (max 64)", 400)
+		return
+	case in.Type != "openai" && in.Type != "anthropic":
+		http.Error(w, "invalid provider type", 400)
+		return
+	case !validProviderURL(in.BaseURL):
+		http.Error(w, "invalid base URL: use http(s)://host/path without credentials or query", 400)
 		return
 	}
 	if _, ok := a.Config.Providers[name]; ok {

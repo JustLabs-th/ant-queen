@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { api, money, type Catalog, type Key, type Model } from "@/lib/api";
+import { providerPresets } from "@/lib/providers";
 export function KeysPanel({ catalog, generation }: { catalog: Catalog; generation: number }) {
   const [keys, setKeys] = useState<Key[]>([]);
   const [error, setError] = useState("");
@@ -250,22 +251,18 @@ export function ProvidersPanel({
         </table>
       </div>
       {editing !== null ? (
-        <form
+        <ProviderForm
           key={editing}
-          className="form-grid"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const d = new FormData(e.currentTarget);
-            const key = String(d.get("api_key") ?? "");
+          name={editing}
+          current={current}
+          busy={busy}
+          onCancel={() => setEditing(null)}
+          onSave={async (name, body) => {
             setBusy(true);
             try {
-              await api(`/providers/${encodeURIComponent(String(d.get("name")))}`, {
+              await api(`/providers/${encodeURIComponent(name)}`, {
                 method: "PUT",
-                body: JSON.stringify({
-                  type: String(d.get("type")),
-                  base_url: String(d.get("base_url")),
-                  ...(key ? { api_key: key } : {}),
-                }),
+                body: JSON.stringify(body),
               });
               setEditing(null);
               setError("");
@@ -276,55 +273,123 @@ export function ProvidersPanel({
               setBusy(false);
             }
           }}
-        >
-          <label>
-            Name
-            <input
-              name="name"
-              required
-              pattern="[a-z0-9][a-z0-9_-]{0,63}"
-              title="lowercase letters, digits, - and _"
-              defaultValue={editing}
-              readOnly={!!editing}
-            />
-          </label>
-          <label>
-            Type
-            <select name="type" defaultValue={current?.type ?? "openai"}>
-              <option value="openai">openai (OpenAI-compatible)</option>
-              <option value="anthropic">anthropic</option>
-            </select>
-          </label>
-          <label>
-            Base URL
-            <input
-              name="base_url"
-              type="url"
-              required
-              placeholder="https://api.openai.com/v1"
-              defaultValue={current?.base_url}
-            />
-          </label>
-          <label>
-            API key
-            <input
-              name="api_key"
-              type="password"
-              autoComplete="off"
-              placeholder={current?.configured ? "Leave blank to keep the current key" : ""}
-            />
-          </label>
-          <div className="actions">
-            <button className="primary" disabled={busy}>
-              Save provider
-            </button>
-            <button type="button" onClick={() => setEditing(null)}>
-              Cancel
-            </button>
-          </div>
-        </form>
+        />
       ) : null}
     </section>
+  );
+}
+function ProviderForm({
+  name,
+  current,
+  busy,
+  onCancel,
+  onSave,
+}: {
+  name: string;
+  current?: Catalog["providers"][string];
+  busy: boolean;
+  onCancel: () => void;
+  onSave: (
+    name: string,
+    body: { type: string; base_url: string; api_key?: string },
+  ) => Promise<void>;
+}) {
+  const adding = !name;
+  const [preset, setPreset] = useState("");
+  const [fName, setFName] = useState(name);
+  const [type, setType] = useState<string>(current?.type ?? "openai");
+  const [url, setUrl] = useState(current?.base_url ?? "");
+  const groups = ["Hosted", "Local / self-hosted", "Custom"] as const;
+  return (
+    <form
+      className="form-grid"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const key = String(new FormData(e.currentTarget).get("api_key") ?? "");
+        await onSave(fName, { type, base_url: url, ...(key ? { api_key: key } : {}) });
+      }}
+    >
+      {adding ? (
+        <label>
+          Provider
+          <select
+            value={preset}
+            onChange={(e) => {
+              const p = providerPresets.find((x) => x.id === e.target.value);
+              setPreset(e.target.value);
+              if (p) {
+                setFName(p.name);
+                setType(p.type);
+                setUrl(p.base_url);
+              }
+            }}
+          >
+            <option value="">Choose a provider…</option>
+            {groups.map((g) => (
+              <optgroup key={g} label={g}>
+                {providerPresets
+                  .filter((p) => p.group === g)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                      {p.note ? ` — ${p.note}` : ""}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <label>
+        Name
+        <input
+          required
+          pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"
+          title="letters, digits, . - and _ (max 64)"
+          value={fName}
+          onChange={(e) => setFName(e.target.value)}
+          readOnly={!adding}
+        />
+      </label>
+      <label>
+        Type
+        <select value={type} onChange={(e) => setType(e.target.value)}>
+          <option value="openai">openai (OpenAI-compatible)</option>
+          <option value="anthropic">anthropic</option>
+        </select>
+      </label>
+      <label>
+        Base URL
+        <input
+          type="url"
+          required
+          placeholder="https://api.example.com/v1"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+        />
+      </label>
+      <label>
+        API key
+        <input
+          name="api_key"
+          type="password"
+          autoComplete="off"
+          placeholder={
+            current?.configured
+              ? "Leave blank to keep the current key"
+              : "Local endpoints without auth: enter any value, e.g. none"
+          }
+        />
+      </label>
+      <div className="actions">
+        <button className="primary" disabled={busy}>
+          Save provider
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 export function ModelsPanel({
