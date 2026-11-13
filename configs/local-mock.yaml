@@ -1,0 +1,54 @@
+# Local run against deploy/mock-llm. Used by deploy/compose.local.yaml.
+listen: "127.0.0.1:8080"
+public_url: "http://localhost:8080"
+web_url: "http://127.0.0.1:3000"
+database_url: "${DATABASE_URL}"
+redis_url: "${REDIS_URL}"
+encryption_key: "${GATEWAY_ENCRYPTION_KEY}"
+max_request_bytes: 2097152
+request_timeout: 10m
+upstream_header_timeout: 60s
+max_retries: 1
+
+auth:
+  mode: disabled
+  # Only required in oidc mode. Subjects identify accounts within this issuer.
+  issuer: "${OIDC_ISSUER}"
+  client_id: "${OIDC_CLIENT_ID}"
+  client_secret: "${OIDC_CLIENT_SECRET}"
+  admin_subjects: []
+  payload_subjects: []
+  # Keycloak groups / service clients (see docs/keycloak.md)
+  groups_claim: groups
+  admin_groups: []
+  payload_groups: []
+  service_audience: ""
+  service_clients: []
+
+providers:
+  mock:
+    type: openai
+    base_url: "http://mock-llm:9000/v1"
+    api_key: "mock-upstream-key"
+
+# Seeds only missing aliases. Subsequent changes use Admin UI/API.
+# Replace model IDs and pricing with verified provider/account-specific values.
+models:
+  chat-fast:
+    provider: mock
+    model: mock-chat
+    max_input_tokens: 32768
+    max_output_tokens: 4096
+    input_usd_per_million: 1
+    output_usd_per_million: 2
+
+capture:
+  retention_days: 30
+  archive_after: 1m
+  storage: filesystem # filesystem for local development, s3 for deployment
+  directory: .data/archives
+  endpoint: "${S3_ENDPOINT}"
+  bucket: "${S3_BUCKET}"
+  access_key: "${S3_ACCESS_KEY}"
+  secret_key: "${S3_SECRET_KEY}"
+  secure: true

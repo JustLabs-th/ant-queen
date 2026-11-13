@@ -1,0 +1,8 @@
+FROM golang:1.26.10-bookworm AS build
+WORKDIR /src
+COPY deploy/mock-llm/main.go .
+RUN go mod init mockllm >/dev/null 2>&1 && CGO_ENABLED=0 go build -o /out/mock-llm .
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/mock-llm /mock-llm
+EXPOSE 9000
+ENTRYPOINT ["/mock-llm"]

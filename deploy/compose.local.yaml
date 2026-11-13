@@ -1,0 +1,19 @@
+# Local run with a mock OpenAI upstream (no provider keys needed):
+#   docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml up --build
+services:
+  mock-llm:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mock
+    restart: unless-stopped
+  migrate:
+    volumes:
+      - ../configs/local-mock.yaml:/app/configs/example.yaml:ro
+  gateway:
+    volumes:
+      - ../configs/local-mock.yaml:/app/configs/example.yaml:ro
+    depends_on:
+      - mock-llm
+  worker:
+    volumes:
+      - ../configs/local-mock.yaml:/app/configs/example.yaml:ro
