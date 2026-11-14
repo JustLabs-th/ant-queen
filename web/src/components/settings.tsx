@@ -1,20 +1,26 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { api, money, type Catalog, type Key, type Model } from "@/lib/api";
+import { api, type Catalog, type Key, type Model } from "@/lib/api";
+import { formatNumber, money } from "@/lib/format";
 import { providerPresets } from "@/lib/providers";
+import { CloseIcon, ConfirmDialog, Empty, ErrorNote, PanelHeading } from "./ui";
+
+type Pending = { kind: "rotate" | "revoke"; key: Key } | null;
+
 export function KeysPanel({ catalog, generation }: { catalog: Catalog; generation: number }) {
   const [keys, setKeys] = useState<Key[]>([]);
   const [error, setError] = useState("");
-  const [secret, setSecret] = useState("");
+  const [secret, setSecret] = useState<{ name: string; token: string } | null>(null);
+  const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<Pending>(null);
+  const [copied, setCopied] = useState("");
   const load = useCallback(async () => setKeys(await api<Key[]>("/keys")), []);
   useEffect(() => {
     const c = new AbortController();
     api<Key[]>("/keys", { signal: c.signal })
       .then(setKeys)
-      .catch((e) => {
-        if (!c.signal.aborted) setError(String(e));
-      });
+      .catch((e) => !c.signal.aborted && setError(String(e)));
     return () => c.abort();
   }, [generation]);
   async function create(e: React.FormEvent<HTMLFormElement>) {
@@ -23,19 +29,22 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
     setError("");
     const form = e.currentTarget;
     const d = new FormData(form);
+    const name = String(d.get("name"));
     try {
       const result = await api<{ token: string }>("/keys", {
         method: "POST",
         body: JSON.stringify({
-          name: d.get("name"),
+          name,
           allowed_models: d.getAll("models"),
           rpm: Number(d.get("rpm")),
           concurrency: Number(d.get("concurrency")),
-          monthly_budget_microusd: Math.round(Number(d.get("budget")) * 1e6),
+          monthly_budget_microusd: Math.round(Number(d.get("budget") || 0) * 1e6),
         }),
       });
-      setSecret(result.token);
+      setSecret({ name, token: result.token });
+      setCopied("");
       form.reset();
+      setCreating(false);
       await load();
     } catch (e) {
       setError(String(e));
@@ -43,132 +52,245 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
       setBusy(false);
     }
   }
+  async function confirm() {
+    if (!pending) return;
+    setBusy(true);
+    try {
+      if (pending.kind === "rotate") {
+        const v = await api<{ token: string }>(`/keys/${pending.key.id}/rotate`, {
+          method: "POST",
+        });
+        setSecret({ name: pending.key.name, token: v.token });
+        setCopied("");
+      } else {
+        await api(`/keys/${pending.key.id}`, { method: "DELETE" });
+      }
+      setError("");
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+      setPending(null);
+    }
+  }
   return (
-    <section className="panel">
-      <div className="panel-heading">
-        <div>
-          <h2>API keys</h2>
-          <p>Credentials appear once. Zero monthly budget means unlimited.</p>
-        </div>
-      </div>
-      {error ? (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      ) : null}
-      {secret ? (
-        <div role="status" className="secret">
-          <strong>Copy your API key now</strong>
-          <code>{secret}</code>
-          <button onClick={() => setSecret("")}>Dismiss</button>
-        </div>
-      ) : null}
-      <form className="form-grid" onSubmit={create}>
-        <label>
-          Key name
-          <input name="name" required maxLength={120} placeholder="e.g. production-chat" />
-        </label>
-        <label>
-          Requests / minute
-          <input name="rpm" type="number" min="1" max="100000" defaultValue="60" required />
-        </label>
-        <label>
-          Concurrent requests
-          <input name="concurrency" type="number" min="1" max="10000" defaultValue="5" required />
-        </label>
-        <label>
-          Monthly budget (USD)
-          <input name="budget" type="number" min="0" step="0.01" defaultValue="0" required />
-        </label>
-        <fieldset>
-          <legend>Allowed models</legend>
-          {Object.keys(catalog.models).map((n) => (
-            <label className="checkbox" key={n}>
-              <input name="models" type="checkbox" value={n} defaultChecked />
-              {n}
-            </label>
-          ))}
-        </fieldset>
-        <button className="primary" disabled={busy}>
-          {busy ? "Creating…" : "Create API key"}
-        </button>
-      </form>
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Name / ID</th>
-              <th>Models</th>
-              <th>Limits</th>
-              <th>Monthly budget</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {keys.map((k) => (
-              <tr key={k.id}>
-                <td>
-                  <strong>{k.name}</strong>
-                  <small className="mono">{k.id}</small>
-                  <small>
-                    {k.prefix}… {k.revoked_at ? "· revoked" : ""}
-                  </small>
-                </td>
-                <td>{k.allowed_models.join(", ")}</td>
-                <td>
-                  {k.rpm} RPM / {k.concurrency} concurrent
-                </td>
-                <td>
-                  {k.monthly_budget_microusd ? money(k.monthly_budget_microusd) : "Unlimited"}
-                </td>
-                <td>
-                  <div className="actions">
-                    <button
-                      disabled={!!k.revoked_at}
-                      onClick={async () => {
-                        if (
-                          !window.confirm(
-                            `Rotate ${k.name}? Its current credential will stop working.`,
-                          )
-                        )
-                          return;
-                        try {
-                          const v = await api<{ token: string }>(`/keys/${k.id}/rotate`, {
-                            method: "POST",
-                          });
-                          setSecret(v.token);
-                          await load();
-                        } catch (e) {
-                          setError(String(e));
-                        }
-                      }}
-                    >
-                      Rotate
-                    </button>
-                    <button
-                      disabled={!!k.revoked_at}
-                      onClick={async () => {
-                        if (!window.confirm(`Revoke ${k.name}?`)) return;
-                        try {
-                          await api(`/keys/${k.id}`, { method: "DELETE" });
-                          await load();
-                        } catch (e) {
-                          setError(String(e));
-                        }
-                      }}
-                    >
-                      Revoke
-                    </button>
-                  </div>
-                </td>
+    <div className="split">
+      <section className="panel split-main" aria-label="API keys">
+        <PanelHeading
+          title="Keys"
+          description="A budget of zero means the key can spend without a limit. Budgets reset monthly, in UTC."
+        >
+          {!creating ? (
+            <button className="primary" onClick={() => setCreating(true)}>
+              Create API key
+            </button>
+          ) : null}
+        </PanelHeading>
+        <ErrorNote error={error} />
+        {secret ? (
+          <div role="status" className="secret">
+            <strong>Copy the key for {secret.name} now</strong>
+            <p>
+              This is the only time it is shown. If you lose it, rotate the key to get a new one.
+            </p>
+            <div className="actions">
+              <code>{secret.token}</code>
+              <button
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(secret.token);
+                    setCopied("Copied");
+                  } catch {
+                    setCopied("Select the key above to copy it");
+                  }
+                }}
+              >
+                Copy key
+              </button>
+              <button className="quiet" onClick={() => setSecret(null)}>
+                I saved it
+              </button>
+              <span className="hint">{copied}</span>
+            </div>
+          </div>
+        ) : null}
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Key</th>
+                <th>Models</th>
+                <th>Rate limits</th>
+                <th>Monthly budget</th>
+                <th>
+                  <span className="visually-hidden">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+            </thead>
+            <tbody>
+              {keys.map((k) => (
+                <tr key={k.id} className={k.revoked_at ? "revoked" : ""}>
+                  <td>
+                    <strong>{k.name}</strong>
+                    <small className="mono">{k.prefix}…</small>
+                    <small className="mono">{k.id}</small>
+                  </td>
+                  <td>
+                    <span className="chips">
+                      {k.allowed_models.map((m) => (
+                        <span className="chip" key={m}>
+                          {m}
+                        </span>
+                      ))}
+                    </span>
+                  </td>
+                  <td>
+                    {formatNumber(k.rpm)} per minute
+                    <small>{formatNumber(k.concurrency)} at once</small>
+                  </td>
+                  <td>
+                    {k.monthly_budget_microusd ? money(k.monthly_budget_microusd) : "No limit"}
+                  </td>
+                  <td>
+                    {k.revoked_at ? (
+                      <span className="hint">Revoked</span>
+                    ) : (
+                      <div className="actions end">
+                        <button onClick={() => setPending({ kind: "rotate", key: k })}>
+                          Rotate
+                        </button>
+                        <button onClick={() => setPending({ kind: "revoke", key: k })}>
+                          Revoke
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {keys.length === 0 && !error ? (
+          <Empty title="No API keys yet.">
+            <p>
+              Create a key for each app or team so you can see and limit their usage separately.
+            </p>
+          </Empty>
+        ) : null}
+      </section>
+      {creating ? (
+        <aside className="panel side-panel" aria-labelledby="create-key-title">
+          <form onSubmit={create} className="stack">
+            <div className="side-head">
+              <h2 id="create-key-title">Create API key</h2>
+              <button
+                type="button"
+                className="icon"
+                aria-label="Close"
+                onClick={() => setCreating(false)}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+            <label className="field">
+              Key name
+              <input
+                name="name"
+                required
+                maxLength={120}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="production-chat…"
+              />
+              <small>Shown in request logs and spend reports. Use the app or team name.</small>
+            </label>
+            <fieldset>
+              <legend>Models this key can use</legend>
+              {Object.keys(catalog.models).map((n) => (
+                <label className="checkbox" key={n}>
+                  <input name="models" type="checkbox" value={n} defaultChecked />
+                  {n}
+                </label>
+              ))}
+            </fieldset>
+            <div className="form-pair">
+              <label className="field">
+                Requests per minute
+                <input
+                  name="rpm"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max="100000"
+                  defaultValue="60"
+                  required
+                />
+              </label>
+              <label className="field">
+                Requests at once
+                <input
+                  name="concurrency"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max="10000"
+                  defaultValue="5"
+                  required
+                />
+              </label>
+            </div>
+            <label className="field">
+              Monthly budget in USD
+              <input
+                name="budget"
+                type="number"
+                inputMode="decimal"
+                min="0"
+                step="0.01"
+                placeholder="No limit"
+              />
+              <small>
+                Requests are rejected once the budget is used. Leave empty for no limit.
+              </small>
+            </label>
+            <div className="actions">
+              <button className="primary" disabled={busy}>
+                {busy ? "Creating…" : "Create key"}
+              </button>
+              <button type="button" onClick={() => setCreating(false)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </aside>
+      ) : null}
+      {pending ? (
+        <ConfirmDialog
+          title={`${pending.kind === "rotate" ? "Rotate" : "Revoke"} ${pending.key.name}?`}
+          confirmLabel={pending.kind === "rotate" ? "Rotate key" : "Revoke key"}
+          cancelLabel="Keep key"
+          busy={busy}
+          onConfirm={confirm}
+          onCancel={() => setPending(null)}
+        >
+          {pending.kind === "rotate" ? (
+            <p>
+              The current key stops working right away. You’ll see the new key once, and every app
+              using this key needs it.
+            </p>
+          ) : (
+            <p>
+              Apps using this key get a 401 error on their next request. Its request history stays
+              in the logs. You can’t undo this.
+            </p>
+          )}
+        </ConfirmDialog>
+      ) : null}
+    </div>
   );
 }
+
 export function ProvidersPanel({
   catalog,
   canEdit,
@@ -179,105 +301,120 @@ export function ProvidersPanel({
   onChange: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const current = editing ? catalog.providers[editing] : undefined;
   return (
-    <section className="panel">
-      <div className="panel-heading">
-        <div>
-          <h2>Providers</h2>
-          <p>
-            Upstream LLM endpoints. API keys are encrypted on the server and never shown again.
-            Providers from the operator config are read-only.
-          </p>
-        </div>
-        {canEdit ? <button onClick={() => setEditing("")}>+ Add provider</button> : null}
-      </div>
-      {error ? (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      ) : null}
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Type</th>
-              <th>Base URL</th>
-              <th>API key</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {Object.entries(catalog.providers).map(([name, p]) => (
-              <tr key={name}>
-                <td>
-                  <strong>{name}</strong>
-                  <small>{p.source === "config" ? "Operator config" : "Admin UI"}</small>
-                </td>
-                <td>
-                  <span className="badge">{p.type}</span>
-                </td>
-                <td className="mono">{p.base_url}</td>
-                <td>{p.configured ? "Configured" : "Missing"}</td>
-                <td>
-                  {canEdit && p.source === "ui" ? (
-                    <div className="actions">
-                      <button onClick={() => setEditing(name)}>Edit</button>
-                      <button
-                        onClick={async () => {
-                          if (!window.confirm(`Delete provider ${name}?`)) return;
-                          try {
-                            await api(`/providers/${encodeURIComponent(name)}`, {
-                              method: "DELETE",
-                            });
-                            setError("");
-                            onChange();
-                          } catch (e) {
-                            setError(String(e));
-                          }
-                        }}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  ) : null}
-                </td>
+    <div className="split">
+      <section className="panel split-main">
+        <PanelHeading
+          title="Endpoints"
+          description="API keys are encrypted on the server and never shown again. Providers from the operator config file can’t be edited here."
+        >
+          {canEdit && editing === null ? (
+            <button className="primary" onClick={() => setEditing("")}>
+              Add provider
+            </button>
+          ) : null}
+        </PanelHeading>
+        <ErrorNote error={error} />
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Base URL</th>
+                <th>API key</th>
+                <th>
+                  <span className="visually-hidden">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {Object.entries(catalog.providers).map(([name, p]) => (
+                <tr key={name}>
+                  <td>
+                    <strong>{name}</strong>
+                    <small>{p.source === "config" ? "From the config file" : "Added here"}</small>
+                  </td>
+                  <td>
+                    <span className="badge">{p.type}</span>
+                  </td>
+                  <td className="mono break">{p.base_url}</td>
+                  <td>{p.configured ? "Saved" : <span className="warn-text">Missing</span>}</td>
+                  <td>
+                    {canEdit && p.source === "ui" ? (
+                      <div className="actions end">
+                        <button onClick={() => setEditing(name)}>Edit</button>
+                        <button onClick={() => setDeleting(name)}>Delete</button>
+                      </div>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
       {editing !== null ? (
-        <ProviderForm
-          key={editing}
-          name={editing}
-          current={current}
+        <aside className="panel side-panel" aria-labelledby="provider-form-title">
+          <ProviderForm
+            key={editing}
+            name={editing}
+            current={current}
+            busy={busy}
+            onCancel={() => setEditing(null)}
+            onSave={async (name, body) => {
+              setBusy(true);
+              try {
+                await api(`/providers/${encodeURIComponent(name)}`, {
+                  method: "PUT",
+                  body: JSON.stringify(body),
+                });
+                setEditing(null);
+                setError("");
+                onChange();
+              } catch (err) {
+                setError(String(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        </aside>
+      ) : null}
+      {deleting ? (
+        <ConfirmDialog
+          title={`Delete provider ${deleting}?`}
+          confirmLabel="Delete provider"
           busy={busy}
-          onCancel={() => setEditing(null)}
-          onSave={async (name, body) => {
+          onCancel={() => setDeleting(null)}
+          onConfirm={async () => {
             setBusy(true);
             try {
-              await api(`/providers/${encodeURIComponent(name)}`, {
-                method: "PUT",
-                body: JSON.stringify(body),
-              });
-              setEditing(null);
+              await api(`/providers/${encodeURIComponent(deleting)}`, { method: "DELETE" });
               setError("");
               onChange();
-            } catch (err) {
-              setError(String(err));
+            } catch (e) {
+              setError(String(e));
             } finally {
               setBusy(false);
+              setDeleting(null);
             }
           }}
-        />
+        >
+          <p>
+            Model aliases that route to {deleting} stop working until you point them at another
+            provider. Its saved API key is deleted.
+          </p>
+        </ConfirmDialog>
       ) : null}
-    </section>
+    </div>
   );
 }
+
 function ProviderForm({
   name,
   current,
@@ -299,19 +436,25 @@ function ProviderForm({
   const [fName, setFName] = useState(name);
   const [type, setType] = useState<string>(current?.type ?? "openai");
   const [url, setUrl] = useState(current?.base_url ?? "");
-  const groups = ["Hosted", "Local / self-hosted", "Custom"] as const;
+  const presetGroups = ["Hosted", "Local / self-hosted", "Custom"] as const;
   return (
     <form
-      className="form-grid"
+      className="stack"
       onSubmit={async (e) => {
         e.preventDefault();
         const key = String(new FormData(e.currentTarget).get("api_key") ?? "");
         await onSave(fName, { type, base_url: url, ...(key ? { api_key: key } : {}) });
       }}
     >
+      <div className="side-head">
+        <h2 id="provider-form-title">{adding ? "Add provider" : `Edit ${name}`}</h2>
+        <button type="button" className="icon" aria-label="Close" onClick={onCancel}>
+          <CloseIcon />
+        </button>
+      </div>
       {adding ? (
-        <label>
-          Provider
+        <label className="field">
+          Start from
           <select
             value={preset}
             onChange={(e) => {
@@ -325,14 +468,14 @@ function ProviderForm({
             }}
           >
             <option value="">Choose a provider…</option>
-            {groups.map((g) => (
+            {presetGroups.map((g) => (
               <optgroup key={g} label={g}>
                 {providerPresets
                   .filter((p) => p.group === g)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.label}
-                      {p.note ? ` — ${p.note}` : ""}
+                      {p.note ? `, ${p.note}` : ""}
                     </option>
                   ))}
               </optgroup>
@@ -340,50 +483,53 @@ function ProviderForm({
           </select>
         </label>
       ) : null}
-      <label>
+      <label className="field">
         Name
         <input
+          name="provider-name"
           required
+          autoComplete="off"
+          spellCheck={false}
           pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}"
-          title="letters, digits, . - and _ (max 64)"
+          title="Letters, digits, dots, dashes and underscores, up to 64 characters"
           value={fName}
           onChange={(e) => setFName(e.target.value)}
           readOnly={!adding}
         />
       </label>
-      <label>
-        Type
+      <label className="field">
+        API format
         <select value={type} onChange={(e) => setType(e.target.value)}>
-          <option value="openai">openai (OpenAI-compatible)</option>
-          <option value="anthropic">anthropic</option>
+          <option value="openai">OpenAI-compatible</option>
+          <option value="anthropic">Anthropic</option>
         </select>
       </label>
-      <label>
+      <label className="field">
         Base URL
         <input
+          name="base-url"
           type="url"
           required
-          placeholder="https://api.example.com/v1"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="https://api.example.com/v1…"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
         />
       </label>
-      <label>
+      <label className="field">
         API key
         <input
           name="api_key"
           type="password"
           autoComplete="off"
-          placeholder={
-            current?.configured
-              ? "Leave blank to keep the current key"
-              : "Local endpoints without auth: enter any value, e.g. none"
-          }
+          placeholder={current?.configured ? "Leave empty to keep the saved key…" : "sk-…"}
         />
+        <small>For a local endpoint without auth, enter any value, such as “none”.</small>
       </label>
       <div className="actions">
         <button className="primary" disabled={busy}>
-          Save provider
+          {busy ? "Saving…" : "Save provider"}
         </button>
         <button type="button" onClick={onCancel}>
           Cancel
@@ -392,6 +538,7 @@ function ProviderForm({
     </form>
   );
 }
+
 export function ModelsPanel({
   catalog,
   canEdit,
@@ -404,84 +551,101 @@ export function ModelsPanel({
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState("");
   return (
-    <section className="panel">
-      <div className="panel-heading">
-        <div>
-          <h2>Model aliases</h2>
-          <p>Applications use aliases. Provider credentials stay on the server.</p>
-        </div>
-        {canEdit ? <button onClick={() => setEditing("")}>+ Add alias</button> : null}
-      </div>
-      {error ? (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      ) : null}
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Alias</th>
-              <th>Provider model</th>
-              <th>Input / Output per 1M</th>
-              <th>Provider</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {Object.entries(catalog.models).map(([name, m]) => (
-              <tr key={name}>
-                <td>
-                  <strong>{name}</strong>
-                </td>
-                <td className="mono">
-                  {m.model}
-                  <small>
-                    Input bound {m.max_input_tokens} / output {m.max_output_tokens}
-                  </small>
-                </td>
-                <td>
-                  ${m.input_usd_per_million} / ${m.output_usd_per_million}
-                </td>
-                <td>
-                  <span className="badge">{m.provider}</span>
-                  <small>
-                    {catalog.providers[m.provider]?.configured
-                      ? "Credentials configured"
-                      : "Credentials needed"}
-                  </small>
-                </td>
-                <td>{canEdit ? <button onClick={() => setEditing(name)}>Edit</button> : null}</td>
+    <div className="split">
+      <section className="panel split-main">
+        <PanelHeading
+          title="Model aliases"
+          description="Apps call an alias. The gateway maps it to a provider model, so you can switch providers without changing app code."
+        >
+          {canEdit && editing === null ? (
+            <button className="primary" onClick={() => setEditing("")}>
+              Add alias
+            </button>
+          ) : null}
+        </PanelHeading>
+        <ErrorNote error={error} />
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Alias</th>
+                <th>Provider model</th>
+                <th className="num">Input / output per 1M tokens</th>
+                <th>Provider</th>
+                <th>
+                  <span className="visually-hidden">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {Object.entries(catalog.models).map(([name, m]) => (
+                <tr key={name}>
+                  <td>
+                    <strong>{name}</strong>
+                  </td>
+                  <td className="mono">
+                    {m.model}
+                    <small>
+                      Up to {formatNumber(m.max_input_tokens)} in,{" "}
+                      {formatNumber(m.max_output_tokens)} out
+                    </small>
+                  </td>
+                  <td className="num">
+                    ${m.input_usd_per_million} / ${m.output_usd_per_million}
+                  </td>
+                  <td>
+                    <span className="badge">{m.provider}</span>
+                    <small>
+                      {catalog.providers[m.provider]?.configured ? (
+                        "Key saved"
+                      ) : (
+                        <span className="warn-text">Provider key missing</span>
+                      )}
+                    </small>
+                  </td>
+                  <td>
+                    {canEdit ? (
+                      <div className="actions end">
+                        <button onClick={() => setEditing(name)} aria-label={`Edit ${name}`}>
+                          Edit
+                        </button>
+                      </div>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
       {editing !== null ? (
-        <ModelEditor
-          key={editing}
-          name={editing}
-          model={catalog.models[editing]}
-          providers={Object.keys(catalog.providers)}
-          onCancel={() => setEditing(null)}
-          onSave={async (name, model) => {
-            try {
-              await api(`/models/${encodeURIComponent(name)}`, {
-                method: "PUT",
-                body: JSON.stringify(model),
-              });
-              setEditing(null);
-              setError("");
-              onChange();
-            } catch (e) {
-              setError(String(e));
-            }
-          }}
-        />
+        <aside className="panel side-panel" aria-labelledby="model-form-title">
+          <ModelEditor
+            key={editing}
+            name={editing}
+            model={catalog.models[editing]}
+            providers={Object.keys(catalog.providers)}
+            onCancel={() => setEditing(null)}
+            onSave={async (name, model) => {
+              try {
+                await api(`/models/${encodeURIComponent(name)}`, {
+                  method: "PUT",
+                  body: JSON.stringify(model),
+                });
+                setEditing(null);
+                setError("");
+                onChange();
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
+          />
+        </aside>
       ) : null}
-    </section>
+    </div>
   );
 }
+
 function ModelEditor({
   name,
   model,
@@ -498,7 +662,7 @@ function ModelEditor({
   const [busy, setBusy] = useState(false);
   return (
     <form
-      className="form-grid"
+      className="stack"
       onSubmit={async (e) => {
         e.preventDefault();
         const d = new FormData(e.currentTarget);
@@ -517,11 +681,26 @@ function ModelEditor({
         }
       }}
     >
-      <label>
+      <div className="side-head">
+        <h2 id="model-form-title">{name ? `Edit ${name}` : "Add alias"}</h2>
+        <button type="button" className="icon" aria-label="Close" onClick={onCancel}>
+          <CloseIcon />
+        </button>
+      </div>
+      <label className="field">
         Alias
-        <input name="name" required maxLength={120} defaultValue={name} readOnly={!!name} />
+        <input
+          name="name"
+          required
+          maxLength={120}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="fast…"
+          defaultValue={name}
+          readOnly={!!name}
+        />
       </label>
-      <label>
+      <label className="field">
         Provider
         <select name="provider" defaultValue={model?.provider}>
           {providers.map((p) => (
@@ -529,55 +708,71 @@ function ModelEditor({
           ))}
         </select>
       </label>
-      <label>
+      <label className="field">
         Provider model ID
-        <input name="model" required defaultValue={model?.model} />
-      </label>
-      <label>
-        Input token reservation bound
         <input
-          name="input"
-          type="number"
-          min="1"
+          name="model"
           required
-          defaultValue={model?.max_input_tokens ?? 32768}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="gpt-4o-mini…"
+          defaultValue={model?.model}
         />
       </label>
-      <label>
-        Max output tokens
-        <input
-          name="output"
-          type="number"
-          min="1"
-          required
-          defaultValue={model?.max_output_tokens ?? 4096}
-        />
-      </label>
-      <label>
-        Input USD / million tokens
-        <input
-          name="input_price"
-          type="number"
-          min="0"
-          step="any"
-          required
-          defaultValue={model?.input_usd_per_million ?? 0}
-        />
-      </label>
-      <label>
-        Output USD / million tokens
-        <input
-          name="output_price"
-          type="number"
-          min="0"
-          step="any"
-          required
-          defaultValue={model?.output_usd_per_million ?? 0}
-        />
-      </label>
+      <div className="form-pair">
+        <label className="field">
+          Max input tokens
+          <input
+            name="input"
+            type="number"
+            inputMode="numeric"
+            min="1"
+            required
+            defaultValue={model?.max_input_tokens ?? 32768}
+          />
+        </label>
+        <label className="field">
+          Max output tokens
+          <input
+            name="output"
+            type="number"
+            inputMode="numeric"
+            min="1"
+            required
+            defaultValue={model?.max_output_tokens ?? 4096}
+          />
+        </label>
+      </div>
+      <small className="hint">The input bound reserves quota before a request runs.</small>
+      <div className="form-pair">
+        <label className="field">
+          Input USD per 1M tokens
+          <input
+            name="input_price"
+            type="number"
+            inputMode="decimal"
+            min="0"
+            step="any"
+            required
+            defaultValue={model?.input_usd_per_million ?? 0}
+          />
+        </label>
+        <label className="field">
+          Output USD per 1M tokens
+          <input
+            name="output_price"
+            type="number"
+            inputMode="decimal"
+            min="0"
+            step="any"
+            required
+            defaultValue={model?.output_usd_per_million ?? 0}
+          />
+        </label>
+      </div>
       <div className="actions">
         <button className="primary" disabled={busy}>
-          Save alias
+          {busy ? "Saving…" : "Save alias"}
         </button>
         <button type="button" onClick={onCancel}>
           Cancel

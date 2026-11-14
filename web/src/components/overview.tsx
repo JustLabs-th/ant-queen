@@ -1,13 +1,18 @@
 "use client";
 import { useEffect, useState } from "react";
+import { api, type Analytics, type AnalyticsRow, type Catalog } from "@/lib/api";
 import {
-  api,
-  money,
+  formatDateTime,
+  formatNumber,
+  formatPercent,
   milliseconds,
-  type Analytics,
-  type AnalyticsRow,
-  type Catalog,
-} from "@/lib/api";
+  money,
+  plural,
+} from "@/lib/format";
+import type { ParamPatch, Params } from "@/lib/url-state";
+import { KeyFilter, ModelFilter, RangePicker } from "./filters";
+import { Empty, ErrorNote } from "./ui";
+
 type Metric = "requests" | "errors" | "p95_latency_ms" | "cost_microusd";
 const metricLabels: Record<Metric, string> = {
   requests: "Traffic",
@@ -15,169 +20,218 @@ const metricLabels: Record<Metric, string> = {
   p95_latency_ms: "P95 latency",
   cost_microusd: "Estimated spend",
 };
+const metricKeys = Object.keys(metricLabels) as Metric[];
+
 export function OverviewPanel({
   catalog,
   generation,
+  params,
+  setParams,
   onInspectRequests,
 }: {
   catalog: Catalog;
   generation: number;
+  params: Params;
+  setParams: (patch: ParamPatch) => void;
   onInspectRequests: (model: string, keyID: string) => void;
 }) {
-  const [range, setRange] = useState("24h"),
-    [model, setModel] = useState(""),
-    [key, setKey] = useState("");
+  const range = ["24h", "7d", "30d"].includes(params.range) ? params.range : "24h",
+    model = params.model ?? "",
+    key = params.key ?? "";
+  const metric: Metric = metricKeys.includes(params.metric as Metric)
+    ? (params.metric as Metric)
+    : "requests";
   const [data, setData] = useState<Analytics | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
-  const [metric, setMetric] = useState<Metric>("requests");
   useEffect(() => {
     const c = new AbortController();
     setLoading(true);
     setError("");
-    const params = new URLSearchParams({ range, model, key_id: key });
-    api<Analytics>(`/analytics?${params}`, { signal: c.signal })
-      .then((v) => {
-        if (!c.signal.aborted) setData(v);
-      })
-      .catch((e) => {
-        if (!c.signal.aborted) setError(String(e));
-      })
-      .finally(() => {
-        if (!c.signal.aborted) setLoading(false);
-      });
+    const q = new URLSearchParams({ range, model, key_id: key });
+    api<Analytics>(`/analytics?${q}`, { signal: c.signal })
+      .then((v) => !c.signal.aborted && setData(v))
+      .catch((e) => !c.signal.aborted && setError(String(e)))
+      .finally(() => !c.signal.aborted && setLoading(false));
     return () => c.abort();
   }, [range, model, key, generation]);
   const s = data?.summary;
+  const stats: Record<Metric, { value: string; detail: string }> = {
+    requests: {
+      value: formatNumber(s?.requests),
+      detail: `${formatNumber(s?.running ?? 0)} running, ${formatNumber(s?.completed ?? 0)} completed`,
+    },
+    errors: {
+      value: s ? formatPercent(s.error_rate) : "—",
+      detail: `${formatNumber(s?.errors ?? 0)} failed or rejected`,
+    },
+    p95_latency_ms: {
+      value: milliseconds(s?.p95_latency_ms),
+      detail: `Median ${milliseconds(s?.p50_latency_ms)}, first output ${milliseconds(s?.avg_ttft_ms)}`,
+    },
+    cost_microusd: {
+      value: s ? money(s.cost_microusd) : "—",
+      detail: `${formatNumber(s?.tokens ?? 0)} tokens, ${formatNumber(s?.estimated_requests ?? 0)} with estimated usage`,
+    },
+  };
   return (
     <div className="overview">
-      <div className="overview-filters">
-        <div className="range-control" aria-label="Analytics time range">
-          {[
-            ["24h", "Last 24 hours"],
-            ["7d", "Last 7 days"],
-            ["30d", "Last 30 days"],
-          ].map(([v, label]) => (
-            <button
-              key={v}
-              aria-pressed={range === v}
-              className={range === v ? "selected" : ""}
-              onClick={() => setRange(v)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <label>
-          Model
-          <select value={model} onChange={(e) => setModel(e.target.value)}>
-            <option value="">All models</option>
-            {Object.keys(catalog.models).map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          API key ID
-          <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="All keys" />
-        </label>
+      <div className="toolbar">
+        <RangePicker value={range} onChange={(v) => setParams({ range: v === "24h" ? null : v })} />
+        <ModelFilter catalog={catalog} value={model} onChange={(v) => setParams({ model: v })} />
+        <KeyFilter value={key} onChange={(v) => setParams({ key: v })} />
       </div>
-      {error ? (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      ) : null}
-      <div className="stats analytics-stats">
-        <MetricCard
-          title="INFERENCE REQUESTS"
-          value={s?.requests.toLocaleString() ?? "—"}
-          detail={`${s?.running ?? 0} in progress · ${s?.completed ?? 0} completed`}
-        />
-        <MetricCard
-          title="ERROR RATE"
-          value={s ? `${(s.error_rate * 100).toFixed(1)}%` : "—"}
-          detail={`${s?.errors ?? 0} failed or rejected requests`}
-        />
-        <MetricCard
-          title="P95 LATENCY"
-          value={milliseconds(s?.p95_latency_ms)}
-          detail={`Median ${milliseconds(s?.p50_latency_ms)} · completed lifecycle`}
-        />
-        <MetricCard
-          title="ESTIMATED SPEND"
-          value={s ? money(s.cost_microusd) : "—"}
-          detail={`${s?.estimated_requests ?? 0} requests with uncertain usage`}
-        />
-      </div>
-      <section className="panel chart-panel" aria-busy={loading}>
-        <div className="panel-heading">
-          <div>
-            <h2>Gateway activity</h2>
-            <p>
-              Actual inference traffic. Empty buckets show zero; missing latency stays unavailable.
-            </p>
-          </div>
-          <div className="chart-summary">
-            <strong>{s?.tokens.toLocaleString() ?? "—"}</strong>
-            <small>total tokens · avg first output {milliseconds(s?.avg_ttft_ms)}</small>
-          </div>
-        </div>
-        <div className="chart-tabs">
-          {(Object.keys(metricLabels) as Metric[]).map((m) => (
+      <ErrorNote error={error} />
+      <section className="panel chart-panel" aria-busy={loading} aria-labelledby="activity-title">
+        <h2 id="activity-title" className="visually-hidden">
+          Gateway activity
+        </h2>
+        <div className="metric-picker" role="group" aria-label="Metric to chart">
+          {metricKeys.map((m) => (
             <button
               key={m}
-              className={metric === m ? "selected" : ""}
+              className="stat"
               aria-pressed={metric === m}
-              onClick={() => setMetric(m)}
+              onClick={() => setParams({ metric: m === "requests" ? null : m })}
             >
-              {metricLabels[m]}
+              <span className="stat-label">{metricLabels[m]}</span>
+              <strong>{stats[m].value}</strong>
+              <small>{stats[m].detail}</small>
             </button>
           ))}
-          {loading ? <span role="status">Updating…</span> : null}
         </div>
-        {data ? (
-          <ActivityChart
-            key={`${range}-${model}-${key}-${metric}-${data.since}-${data.until}`}
-            data={data}
-            metric={metric}
-          />
-        ) : (
-          <div className="empty" role="status">
-            {error ? "Activity could not be loaded." : "Loading activity…"}
-          </div>
-        )}
+        <div className="chart-body">
+          {data ? (
+            <ActivityChart
+              key={`${range}-${model}-${key}-${metric}-${data.since}-${data.until}`}
+              data={data}
+              metric={metric}
+            />
+          ) : (
+            <div className="empty" role="status">
+              {error
+                ? "Activity could not be loaded. Use Refresh to try again."
+                : "Loading activity…"}
+            </div>
+          )}
+          {loading && data ? (
+            <span className="hint" role="status">
+              Updating…
+            </span>
+          ) : null}
+        </div>
       </section>
-      <div className="breakdown-grid">
-        <Breakdown
-          title="Usage by model"
-          rows={data?.by_model ?? []}
-          onSelect={(r) => onInspectRequests(r.name, key)}
+      <div className="overview-grid">
+        <Attention
+          data={data}
+          onInspect={(m, k) => onInspectRequests(m, k)}
+          model={model}
+          keyID={key}
         />
-        <Breakdown
-          title="Usage by API key"
-          rows={data?.by_key ?? []}
-          onSelect={(r) => onInspectRequests(model, r.id ?? "")}
-        />
+        <div className="breakdowns">
+          <Breakdown
+            title="Usage by model"
+            rows={data?.by_model ?? []}
+            total={s?.cost_microusd ?? 0}
+            onSelect={(r) => onInspectRequests(r.name, key)}
+          />
+          <Breakdown
+            title="Usage by API key"
+            rows={data?.by_key ?? []}
+            total={s?.cost_microusd ?? 0}
+            onSelect={(r) => onInspectRequests(model, r.id ?? "")}
+          />
+        </div>
       </div>
-      <p className="analytics-note">
-        {data
-          ? `${new Date(data.since).toLocaleString()} — ${new Date(data.until).toLocaleString()}. `
-          : ""}
-        Inference requests only; /v1/models is excluded. Spend uses configured rates. Statistics
-        cover retained request records.
+      <p className="footnote">
+        {data ? `${formatDateTime(data.since)} to ${formatDateTime(data.until)}. ` : ""}
+        Counts inference requests only. Spend is estimated from each model’s token prices and may
+        differ from your provider’s invoice.
       </p>
     </div>
   );
 }
-function MetricCard({ title, value, detail }: { title: string; value: string; detail: string }) {
+
+function Attention({
+  data,
+  onInspect,
+  model,
+  keyID,
+}: {
+  data: Analytics | null;
+  onInspect: (model: string, keyID: string) => void;
+  model: string;
+  keyID: string;
+}) {
+  const items: {
+    tone: string;
+    title: string;
+    body: string;
+    action?: () => void;
+    label?: string;
+  }[] = [];
+  if (data) {
+    const rate = (r: AnalyticsRow) => (r.requests ? r.errors / r.requests : 0);
+    data.by_model
+      .filter((r) => r.errors > 0 && r.name)
+      .sort((a, b) => rate(b) - rate(a))
+      .slice(0, 2)
+      .forEach((r) =>
+        items.push({
+          tone: rate(r) >= 0.05 ? "bad" : "warn",
+          title: `${r.name}: ${formatNumber(r.errors)} of ${plural(r.requests, "request")} failed`,
+          body: `${formatPercent(rate(r))} error rate in this range.`,
+          action: () => onInspect(r.name, keyID),
+          label: `Show ${r.name} requests`,
+        }),
+      );
+    data.by_key
+      .filter((r) => r.errors > 0 && r.id)
+      .sort((a, b) => rate(b) - rate(a))
+      .slice(0, 1)
+      .forEach((r) =>
+        items.push({
+          tone: "warn",
+          title: `${r.name || "A key"} had ${plural(r.errors, "failed or rejected request")}`,
+          body: "Rejections often mean the key hit its rate, concurrency or budget limit.",
+          action: () => onInspect(model, r.id!),
+          label: `Show ${r.name || "these"} requests`,
+        }),
+      );
+    if (data.summary.estimated_requests > 0)
+      items.push({
+        tone: "warn",
+        title: `${plural(data.summary.estimated_requests, "request has", "requests have")} estimated usage`,
+        body: "Their provider didn’t report token usage, so spend for them is an estimate.",
+      });
+  }
   return (
-    <div className="stat">
-      <div>{title}</div>
-      <strong>{value}</strong>
-      <small>{detail}</small>
-    </div>
+    <section className="attention" aria-labelledby="attention-title">
+      <h2 id="attention-title">Needs attention</h2>
+      {!data ? null : items.length ? (
+        <ul>
+          {items.map((i) => (
+            <li key={i.title}>
+              <span className={`sev ${i.tone}`} aria-hidden="true" />
+              <div>
+                <strong>{i.title}</strong>
+                <p>{i.body}</p>
+                {i.action ? (
+                  <button className="text-link" onClick={i.action}>
+                    {i.label}
+                  </button>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="hint">Nothing needs attention in this range.</p>
+      )}
+    </section>
   );
 }
+
 function ActivityChart({ data, metric }: { data: Analytics; metric: Metric }) {
   const points = data.series;
   const [active, setActive] = useState(() => {
@@ -194,18 +248,11 @@ function ActivityChart({ data, metric }: { data: Analytics; metric: Metric }) {
   const path = values
     .map((v, i) => (v == null ? null : { x: x(i), y: y(v) }))
     .reduce(
-      (all, p, i, arr) => (p ? `${all} ${i === 0 || !arr[i - 1] ? "M" : "L"}${p.x},${p.y}` : all),
+      (all, p, i, arr) =>
+        p ? `${all} ${i === 0 || !arr[i - 1] ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}` : all,
       "",
     );
   const current = points[active];
-  const color =
-    metric === "errors"
-      ? "#bc6d45"
-      : metric === "p95_latency_ms"
-        ? "#637fbd"
-        : metric === "cost_microusd"
-          ? "#8a6dae"
-          : "#22846b";
   const format = (v: number | null | undefined) =>
     v == null
       ? "—"
@@ -213,11 +260,11 @@ function ActivityChart({ data, metric }: { data: Analytics; metric: Metric }) {
         ? money(v)
         : metric === "p95_latency_ms"
           ? milliseconds(v)
-          : v.toLocaleString();
+          : formatNumber(v);
   return (
-    <div className="activity-chart">
+    <div className={`activity-chart metric-${metric}`}>
       <div className="chart-readout">
-        <span>{current ? new Date(current.time).toLocaleString() : "No data"}</span>
+        <span>{current ? formatDateTime(current.time) : "No data"}</span>
         <strong>
           {format(current?.[metric])} <small>{metricLabels[metric]}</small>
         </strong>
@@ -233,44 +280,30 @@ function ActivityChart({ data, metric }: { data: Analytics; metric: Metric }) {
         {[0, 0.25, 0.5, 0.75, 1].map((n) => (
           <line
             key={n}
+            className="grid"
             x1={pad}
             x2={width - pad}
             y1={y(max * n)}
             y2={y(max * n)}
-            stroke="#e6eeea"
-            strokeDasharray="4 5"
           />
         ))}
-        <path
-          d={path}
-          stroke={color}
-          strokeWidth="2.5"
-          fill="none"
-          vectorEffect="non-scaling-stroke"
-        />
+        <path className="line" d={path} vectorEffect="non-scaling-stroke" />
         {values.map((v, i) =>
           v == null ? null : (
             <circle
+              className="point"
               data-sample="true"
               key={points[i].time}
               cx={x(i)}
               cy={y(v)}
               r="3"
-              fill={color}
             />
           ),
         )}
         {current && current[metric] != null ? (
           <>
-            <line
-              x1={x(active)}
-              x2={x(active)}
-              y1={pad}
-              y2={height - pad}
-              stroke={color}
-              opacity=".3"
-            />
-            <circle cx={x(active)} cy={y(current[metric]!)} r="5" fill={color} />
+            <line className="cursor" x1={x(active)} x2={x(active)} y1={pad} y2={height - pad} />
+            <circle className="point" cx={x(active)} cy={y(current[metric]!)} r="5" />
           </>
         ) : null}
         {points.map((p, i) => (
@@ -284,14 +317,14 @@ function ActivityChart({ data, metric }: { data: Analytics; metric: Metric }) {
             onMouseEnter={() => setActive(i)}
           >
             <title>
-              {new Date(p.time).toLocaleString()}: {format(p[metric])}
+              {formatDateTime(p.time)}: {format(p[metric])}
             </title>
           </rect>
         ))}
       </svg>
       <div className="chart-axis">
-        <span>{points[0] ? new Date(points[0].time).toLocaleString() : ""}</span>
-        <span>{points.at(-1) ? new Date(points.at(-1)!.time).toLocaleString() : ""}</span>
+        <span>{points[0] ? formatDateTime(points[0].time) : ""}</span>
+        <span>{points.at(-1) ? formatDateTime(points.at(-1)!.time) : ""}</span>
       </div>
       <label className="chart-scrubber">
         Inspect time bucket
@@ -304,26 +337,26 @@ function ActivityChart({ data, metric }: { data: Analytics; metric: Metric }) {
         />
       </label>
       <details className="chart-data">
-        <summary>View chart data</summary>
+        <summary>Show chart data as a table</summary>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>Time</th>
-                <th>Requests</th>
-                <th>Errors</th>
-                <th>P95 latency</th>
-                <th>Est. spend</th>
+                <th className="num">Requests</th>
+                <th className="num">Errors</th>
+                <th className="num">P95 latency</th>
+                <th className="num">Est. spend</th>
               </tr>
             </thead>
             <tbody>
               {points.map((p) => (
                 <tr key={p.time}>
-                  <td>{new Date(p.time).toLocaleString()}</td>
-                  <td>{p.requests}</td>
-                  <td>{p.errors}</td>
-                  <td>{milliseconds(p.p95_latency_ms)}</td>
-                  <td>{money(p.cost_microusd)}</td>
+                  <td>{formatDateTime(p.time)}</td>
+                  <td className="num">{formatNumber(p.requests)}</td>
+                  <td className="num">{formatNumber(p.errors)}</td>
+                  <td className="num">{milliseconds(p.p95_latency_ms)}</td>
+                  <td className="num">{money(p.cost_microusd)}</td>
                 </tr>
               ))}
             </tbody>
@@ -333,30 +366,31 @@ function ActivityChart({ data, metric }: { data: Analytics; metric: Metric }) {
     </div>
   );
 }
+
 function Breakdown({
   title,
   rows,
+  total,
   onSelect,
 }: {
   title: string;
   rows: AnalyticsRow[];
+  total: number;
   onSelect: (row: AnalyticsRow) => void;
 }) {
   return (
-    <section className="panel">
-      <div className="panel-heading">
-        <h2>{title}</h2>
-        <span className="count">{rows.length} groups</span>
-      </div>
+    <section className="breakdown" aria-label={title}>
+      <h2>{title}</h2>
       {rows.length ? (
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Traffic</th>
-                <th>Tokens</th>
-                <th>Est. spend</th>
+                <th className="num">Requests</th>
+                <th className="num">Tokens</th>
+                <th className="num">Est. spend</th>
+                <th className="share-col">Share of spend</th>
               </tr>
             </thead>
             <tbody>
@@ -368,26 +402,30 @@ function Breakdown({
                       disabled={r.id === undefined ? !r.name : !r.id}
                       onClick={() => onSelect(r)}
                     >
-                      {r.name || "Unrouted"}
+                      {r.name || "Not routed"}
                     </button>
                     <small>P95 {milliseconds(r.p95_latency_ms)}</small>
                   </td>
-                  <td>
-                    {r.requests}
-                    <small>{r.errors} errors</small>
+                  <td className="num">
+                    {formatNumber(r.requests)}
+                    <small>{plural(r.errors, "error")}</small>
                   </td>
-                  <td>{r.tokens.toLocaleString()}</td>
-                  <td>{money(r.cost_microusd)}</td>
+                  <td className="num">{formatNumber(r.tokens)}</td>
+                  <td className="num">{money(r.cost_microusd)}</td>
+                  <td>
+                    <span className="share" aria-hidden="true">
+                      <span style={{ width: `${total ? (r.cost_microusd / total) * 100 : 0}%` }} />
+                    </span>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       ) : (
-        <div className="empty">
-          <h3>No inference traffic in this range.</h3>
+        <Empty title="No inference traffic in this range.">
           <p>Send a request from Playground to see usage here.</p>
-        </div>
+        </Empty>
       )}
     </section>
   );

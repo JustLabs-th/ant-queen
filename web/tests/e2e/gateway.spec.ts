@@ -6,17 +6,19 @@ test("open admin → create key → inference → full payload → rotate and re
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/admin");
-  await page.getByRole("button", { name: "Request history", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Every request, in view." })).toBeVisible();
-  await expect(page.getByText("SSO disabled · Open access")).toBeVisible();
-  await page.getByRole("button", { name: "API keys", exact: true }).click();
+  await page.getByRole("link", { name: "Requests", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Requests" })).toBeVisible();
+  await expect(page).toHaveURL(/view=requests/);
+  await expect(page.getByText("Open access", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "API keys", exact: true }).click();
   const keyName = `browser-${Date.now()}`;
-  await page.getByLabel("Key name").fill(keyName);
   await page.getByRole("button", { name: "Create API key", exact: true }).click();
-  await expect(page.getByText("Copy your API key now")).toBeVisible();
+  await page.getByLabel("Key name").fill(keyName);
+  await page.getByRole("button", { name: "Create key", exact: true }).click();
+  await expect(page.getByText(`Copy the key for ${keyName} now`)).toBeVisible();
   const token = (await page.locator(".secret code").textContent())!;
   expect(token).toMatch(/^gw_/);
-  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await page.getByRole("button", { name: "I saved it", exact: true }).click();
   const response = await request.post("/v1/chat/completions", {
     headers: { Authorization: `Bearer ${token}` },
     data: {
@@ -28,10 +30,11 @@ test("open admin → create key → inference → full payload → rotate and re
   expect(response.status()).toBe(200);
   expect((await response.json()).choices[0].message.content).toBe("Hello OpenAI");
   const id = response.headers()["x-request-id"];
-  await page.getByRole("button", { name: "Request history", exact: true }).click();
-  await page.getByRole("button", { name: /Refresh/ }).click();
+  await page.getByRole("link", { name: "Requests", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByRole("button", { name: `${id.slice(0, 14)}…`, exact: true }).click();
-  await page.getByRole("button", { name: "Load full request & response" }).click();
+  await expect(page).toHaveURL(new RegExp(`request=${id}`));
+  await page.getByRole("button", { name: "Show request and response" }).click();
   await page.getByRole("tab", { name: "Raw JSON", exact: true }).click();
   const input = page
     .locator("details")
@@ -51,11 +54,12 @@ test("open admin → create key → inference → full payload → rotate and re
   await page.screenshot({ path: testInfo.outputPath("request-mobile.png"), fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("button", { name: "Close inspector", exact: true }).click();
-  await page.getByRole("button", { name: "API keys", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("link", { name: "API keys", exact: true }).click();
   const row = page.getByRole("row").filter({ hasText: keyName });
-  page.once("dialog", (dialog) => dialog.accept());
   await row.getByRole("button", { name: "Rotate", exact: true }).click();
-  await expect(page.getByText("Copy your API key now")).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Rotate key", exact: true }).click();
+  await expect(page.getByText(`Copy the key for ${keyName} now`)).toBeVisible();
   const rotated = (await page.locator(".secret code").textContent())!;
   expect(rotated).not.toBe(token);
   expect(
@@ -64,14 +68,16 @@ test("open admin → create key → inference → full payload → rotate and re
   expect(
     (await request.get("/v1/models", { headers: { Authorization: `Bearer ${rotated}` } })).status(),
   ).toBe(200);
-  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
-  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "I saved it", exact: true }).click();
   await row.getByRole("button", { name: "Revoke", exact: true }).click();
-  await expect(row.getByRole("button", { name: "Revoke", exact: true })).toBeDisabled();
+  await expect(page.getByRole("heading", { name: `Revoke ${keyName}?` })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Revoke key", exact: true }).click();
+  await expect(row.getByText("Revoked", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Revoke", exact: true })).toHaveCount(0);
   expect(
     (await request.get("/v1/models", { headers: { Authorization: `Bearer ${rotated}` } })).status(),
   ).toBe(401);
-  await page.getByRole("button", { name: "Audit trail", exact: true }).click();
+  await page.getByRole("link", { name: "Audit log", exact: true }).click();
   await expect(
     page.getByRole("cell", { name: "key.revoke_attempt", exact: true }).first(),
   ).toBeVisible();
