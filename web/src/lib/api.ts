@@ -80,13 +80,6 @@ export type Overview = {
   cost_microusd: number;
   estimated_requests: number;
 };
-export const money = (micro: number) =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 6,
-  }).format(micro / 1_000_000);
-
 export type Attempt = {
   id: string;
   request_id: string;
@@ -136,5 +129,4 @@ export type Analytics = {
   by_model: AnalyticsRow[];
   by_key: AnalyticsRow[];
 };
-export const milliseconds = (n: number | null | undefined) =>
-  n == null ? "—" : n >= 1000 ? `${(n / 1000).toFixed(2)} s` : `${Math.round(n)} ms`;
+export { money, milliseconds } from "./format";

@@ -1,82 +1,74 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { api, APIError, money, type Catalog, type Principal, type Overview } from "@/lib/api";
+import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import { api, APIError, type Catalog, type Principal } from "@/lib/api";
 import type { PlaygroundDraft } from "@/lib/inference";
+import { hrefWith, useUrlState, type ParamPatch } from "@/lib/url-state";
 import { KeysPanel, ModelsPanel, ProvidersPanel } from "./settings";
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
-type Tab = "overview" | "requests" | "playground" | "keys" | "models" | "users" | "audit";
-const navigation: Record<Tab, { name: string; icon: string; title: string; description: string }> =
-  {
-    overview: {
-      name: "Overview",
-      icon: "▥",
-      title: "Your gateway, at a glance.",
-      description: "Follow traffic, reliability and spend across every model and API key.",
-    },
-    requests: {
-      name: "Request history",
-      icon: "◷",
-      title: "Every request, in view.",
-      description: "Read conversations, trace attempts, and understand where time is spent.",
-    },
-    playground: {
-      name: "Playground",
-      icon: "▷",
-      title: "From prompt to production.",
-      description: "Try models, stream answers, and follow the same request into your logs.",
-    },
-    keys: {
-      name: "API keys",
-      icon: "⌘",
-      title: "Access, on your terms.",
-      description: "Manage credentials, model permissions and usage limits.",
-    },
-    models: {
-      name: "Models",
-      icon: "◇",
-      title: "One API. Your models.",
-      description: "Configure model aliases and estimated token pricing.",
-    },
-    users: {
-      name: "Users",
-      icon: "♧",
-      title: "People & permissions.",
-      description: "Manage SSO accounts and access to captured content.",
-    },
-    audit: {
-      name: "Audit trail",
-      icon: "≡",
-      title: "A record of every action.",
-      description: "Inspect administrative actions and payload access.",
-    },
-  };
+import { ThemePicker } from "./theme";
+
+type View =
+  "overview" | "requests" | "playground" | "keys" | "people" | "audit" | "providers" | "models";
+const pages: Record<View, { name: string; description: string }> = {
+  overview: {
+    name: "Overview",
+    description: "Traffic, errors, latency and estimated spend for inference requests.",
+  },
+  requests: {
+    name: "Requests",
+    description: "Every request through the gateway, with each upstream attempt.",
+  },
+  playground: {
+    name: "Playground",
+    description: "Send a request with a gateway API key. It is logged like any other request.",
+  },
+  keys: {
+    name: "API keys",
+    description:
+      "Apps send these keys to call models through the gateway. Keys are stored as hashes.",
+  },
+  people: { name: "People", description: "Accounts appear here after their first SSO sign-in." },
+  audit: {
+    name: "Audit log",
+    description: "Administrative actions and payload access, newest first.",
+  },
+  providers: { name: "Providers", description: "Upstream LLM endpoints the gateway can route to." },
+  models: {
+    name: "Models",
+    description: "Aliases your apps call, mapped to provider models and token prices.",
+  },
+};
+const groups: { name: string; views: View[]; admin?: boolean }[] = [
+  { name: "Traffic", views: ["overview", "requests", "playground"] },
+  { name: "Access", views: ["keys", "people", "audit"], admin: true },
+  { name: "Setup", views: ["providers", "models"] },
+];
+// Filters that follow you between Overview and Requests; everything else belongs to one view.
+const viewScoped = ["request", "state", "owner", "from", "until", "before", "tab"];
+const clearScoped = Object.fromEntries(viewScoped.map((k) => [k, null]));
+
 export function Dashboard() {
   const [me, setMe] = useState<Principal | null>(null),
-    [overview, setOverview] = useState<Overview | null>(null),
     [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [tab, setTab] = useState<Tab>("overview"),
-    [error, setError] = useState(""),
+  const [error, setError] = useState(""),
     [login, setLogin] = useState(false),
     [generation, setGeneration] = useState(0);
-  const [draft, setDraft] = useState<PlaygroundDraft | null>(null),
-    [selectedID, setSelectedID] = useState<string | null>(null),
-    [filters, setFilters] = useState<{ model: string; keyID: string } | null>(null);
+  const [draft, setDraft] = useState<PlaygroundDraft | null>(null);
+  const [params, setParams] = useUrlState();
   const refresh = useCallback(() => setGeneration((n) => n + 1), []);
   useEffect(() => {
     const c = new AbortController();
     setError("");
     Promise.all([
       api<Principal>("/me", { signal: c.signal }),
-      api<Overview>("/overview", { signal: c.signal }),
       api<Catalog>("/models", { signal: c.signal }),
     ])
-      .then(([p, s, m]) => {
+      .then(([p, m]) => {
         if (c.signal.aborted) return;
         setMe(p);
-        setOverview(s);
         setCatalog(m);
         setLogin(false);
       })
@@ -87,85 +79,90 @@ export function Dashboard() {
       });
     return () => c.abort();
   }, [generation]);
-  function navigate(t: Tab) {
-    setTab(t);
-    setSelectedID(null);
-    if (t === "requests") setFilters(null);
-    if (t === "playground") setDraft(null);
+
+  const admin = me?.role === "admin";
+  const allowed = groups.flatMap((g) => (g.admin && !admin ? [] : g.views));
+  const view: View = allowed.includes(params.view as View) ? (params.view as View) : "overview";
+
+  function go(patch: ParamPatch) {
+    setParams(patch, "push");
   }
-  function inspect(id: string) {
-    setSelectedID(id);
-    setFilters(null);
-    setTab("requests");
-    refresh();
+  function navLink(v: View) {
+    const patch = { ...clearScoped, view: v === "overview" ? null : v };
+    return {
+      href: hrefWith(patch, new URLSearchParams(params).toString()),
+      "aria-current": view === v ? ("page" as const) : undefined,
+      onClick: (e: MouseEvent<HTMLAnchorElement>) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        if (v === "playground") setDraft(null);
+        go(patch);
+      },
+    };
   }
-  function replay(v: PlaygroundDraft) {
-    setDraft(v);
-    setTab("playground");
-  }
-  function filteredRequests(model: string, keyID: string) {
-    setFilters({ model, keyID });
-    setSelectedID(null);
-    setTab("requests");
-  }
+
   if (login)
     return (
       <main className="login">
-        <span className="brand">↗ relay</span>
-        <h1>
-          Your models.
-          <br />
-          One gateway.
-        </h1>
-        <p>Sign in with your organization to continue.</p>
+        <Brand />
+        <h1>Sign in to Ant Queen</h1>
+        <p>Use your organization’s single sign-on to manage the gateway.</p>
         <a className="button primary" href="/auth/login">
-          Continue with SSO →
+          Continue with SSO
         </a>
       </main>
     );
-  const tabs: Tab[] =
-    me?.role === "admin"
-      ? ["overview", "requests", "playground", "keys", "models", "users", "audit"]
-      : ["overview", "requests", "playground", "models"];
+
   return (
     <div className="shell">
-      <aside>
-        <a className="brand" href="/admin">
-          ↗ relay<span>LLM GATEWAY</span>
+      <a className="skip" href="#main">
+        Skip to content
+      </a>
+      <aside className="sidebar">
+        <a className="brand-link" {...navLink("overview")} aria-current={undefined}>
+          <Brand />
         </a>
-        <div className="workspace">
-          <span className="workspace-icon">R</span>
-          <div>
-            Gateway workspace<small>Phase 1 · Self hosted</small>
-          </div>
-        </div>
-        <div className="nav-label">WORKSPACE</div>
-        <nav aria-label="Main navigation">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              className={tab === t ? "active" : ""}
-              aria-current={tab === t ? "page" : undefined}
-              onClick={() => navigate(t)}
-            >
-              <span aria-hidden="true">{navigation[t].icon}</span>
-              {navigation[t].name}
-            </button>
-          ))}
+        <nav aria-label="Main">
+          {groups
+            .filter((g) => !g.admin || admin)
+            .map((g) => (
+              <div className="nav-group" key={g.name}>
+                <div className="nav-label" id={`nav-${g.name}`}>
+                  {g.name}
+                </div>
+                <ul aria-labelledby={`nav-${g.name}`}>
+                  {g.views.map((v) => (
+                    <li key={v}>
+                      <a {...navLink(v)}>{pages[v].name}</a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
         </nav>
-        <div className="aside-footer">
-          <span className="dot" />
-          {me?.auth_mode === "disabled" ? "SSO disabled · Open access" : "SSO connected"}
-          <small>{me?.email || "Local administrator"}</small>
+        <div className="sidebar-footer">
+          {me?.auth_mode === "disabled" ? (
+            <>
+              <strong>Open access</strong>
+              <small>SSO is off. Everyone is an administrator.</small>
+            </>
+          ) : (
+            <>
+              <strong className="truncate">{me?.email || "Signed in"}</strong>
+              <small>{admin ? "Admin" : "Viewer"}, signed in with SSO</small>
+            </>
+          )}
+          <ThemePicker />
           {me?.auth_mode === "oidc" ? (
             <button
+              className="quiet"
               onClick={async () => {
                 try {
                   const r = await fetch("/auth/logout", {
                     method: "POST",
                     headers: { "X-Gateway-Admin": "1" },
                   });
-                  if (!r.ok) throw new Error("Sign out failed");
+                  if (!r.ok) throw new Error("Sign out failed. Try again.");
                   window.location.assign("/auth/login");
                 } catch (e) {
                   setError(String(e));
@@ -177,102 +174,95 @@ export function Dashboard() {
           ) : null}
         </div>
       </aside>
-      <main>
-        <header>
-          <span>
-            Workspace <span className="separator">/</span>
-            <strong>{navigation[tab].name}</strong>
-          </span>
-          <button onClick={refresh}>↻ Refresh</button>
-        </header>
-        <section className="page">
-          <div className="eyebrow">OBSERVE · CONTROL · CONNECT</div>
-          <div className="page-heading">
-            <div>
-              <h1>{navigation[tab].title}</h1>
-              <p>{navigation[tab].description}</p>
-            </div>
-            <span className="badge">● {me ? "Gateway connected" : "Connecting"}</span>
+      <main id="main" tabIndex={-1}>
+        <header className="page-header">
+          <div>
+            <h1>{pages[view].name}</h1>
+            <p>{pages[view].description}</p>
           </div>
-          {error ? (
-            <div role="alert" className="error">
-              {error}
-            </div>
-          ) : null}
-          {tab !== "overview" && tab !== "playground" ? (
-            <div className="stats">
-              <Stat
-                title="REQUESTS THIS MONTH"
-                value={overview?.requests.toLocaleString() ?? "—"}
-                detail="UTC calendar month"
-              />
-              <Stat
-                title="TOKENS PROCESSED"
-                value={overview?.tokens.toLocaleString() ?? "—"}
-                detail="Provider reported usage"
-              />
-              <Stat
-                title="ESTIMATED SPEND"
-                value={overview ? money(overview.cost_microusd) : "—"}
-                detail={`${overview?.estimated_requests ?? 0} requests with uncertain usage`}
-              />
-              <Stat
-                title="MODEL ALIASES"
-                value={catalog ? String(Object.keys(catalog.models).length) : "—"}
-                detail="Across configured providers"
-              />
-            </div>
-          ) : null}
+          <div className="actions">
+            <span className="connection" role="status">
+              <span className={`signal ${me ? "on" : ""}`} aria-hidden="true" />
+              {me ? "Gateway connected" : error ? "Gateway unreachable" : "Connecting…"}
+            </span>
+            <button onClick={refresh}>Refresh</button>
+          </div>
+        </header>
+        {error ? (
+          <div role="alert" className="error page-error">
+            {error}
+          </div>
+        ) : null}
+        <div className="page">
           {!me || !catalog ? (
-            <p role="status">Connecting to gateway…</p>
-          ) : tab === "overview" ? (
+            <p role="status" className="loading">
+              Connecting to the gateway…
+            </p>
+          ) : view === "overview" ? (
             <OverviewPanel
               catalog={catalog}
               generation={generation}
-              onInspectRequests={filteredRequests}
+              params={params}
+              setParams={setParams}
+              onInspectRequests={(model, key) =>
+                go({ ...clearScoped, view: "requests", model, key })
+              }
             />
-          ) : tab === "requests" ? (
+          ) : view === "requests" ? (
             <RequestsPanel
               principal={me}
               catalog={catalog}
               generation={generation}
-              initialID={selectedID}
-              initialFilters={filters}
-              onReplay={replay}
+              params={params}
+              setParams={setParams}
+              onReplay={(d) => {
+                setDraft(d);
+                go({ ...clearScoped, view: "playground" });
+              }}
             />
-          ) : tab === "playground" ? (
+          ) : view === "playground" ? (
             <PlaygroundPanel
               key={draft?.requestID ?? "new"}
               catalog={catalog}
               draft={draft}
-              onInspect={inspect}
+              onInspect={(id) => {
+                refresh();
+                go({ ...clearScoped, view: "requests", model: null, key: null, request: id });
+              }}
             />
-          ) : tab === "keys" ? (
+          ) : view === "keys" ? (
             <KeysPanel catalog={catalog} generation={generation} />
-          ) : tab === "models" ? (
-            <>
-              <ProvidersPanel catalog={catalog} canEdit={me.role === "admin"} onChange={refresh} />
-              <ModelsPanel catalog={catalog} canEdit={me.role === "admin"} onChange={refresh} />
-            </>
-          ) : tab === "users" ? (
+          ) : view === "providers" ? (
+            <ProvidersPanel catalog={catalog} canEdit={admin} onChange={refresh} />
+          ) : view === "models" ? (
+            <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
+          ) : view === "people" ? (
             <UsersPanel key={generation} currentID={me.id} />
           ) : (
             <AuditPanel key={generation} />
           )}
-          <footer>
-            Ant Queen gateway <span>Payloads encrypted at rest · API keys stored as hashes</span>
-          </footer>
-        </section>
+        </div>
       </main>
     </div>
   );
 }
-function Stat({ title, value, detail }: { title: string; value: string; detail: string }) {
+
+function Brand() {
   return (
-    <div className="stat">
-      <div>{title}</div>
-      <strong>{value}</strong>
-      <small>{detail}</small>
-    </div>
+    <span className="brand">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+        <path
+          d="M13 2 23 7.5v11L13 24 3 18.5v-11Z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+        />
+        <circle cx="13" cy="13" r="4" fill="currentColor" />
+      </svg>
+      <span>
+        <strong translate="no">Ant Queen</strong>
+        <small>LLM gateway</small>
+      </span>
+    </span>
   );
 }

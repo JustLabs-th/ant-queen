@@ -11,6 +11,7 @@ import {
   type ChatMessage,
 } from "@/lib/inference";
 import { Conversation } from "./conversation";
+import { StatusPill } from "./ui";
 function initialRequest(catalog: Catalog): ChatRequest {
   return {
     model: Object.keys(catalog.models)[0] ?? "",
@@ -192,13 +193,13 @@ export function PlaygroundPanel({
         <div className="panel-heading">
           <div>
             <h2>Compose a request</h2>
-            <p>Uses the same gateway, quotas and durable logging as your applications.</p>
+            <p>Goes through the same limits and logging as your apps.</p>
           </div>
-          <span className="badge">Chat Completions</span>
+          <span className="badge">Chat completions</span>
         </div>
         {draft ? (
           <div className="notice">
-            Draft from request <code>{draft.requestID.slice(0, 14)}…</code>. Sending creates a new
+            Copied from request <code>{draft.requestID.slice(0, 14)}…</code>. Sending creates a new
             request.
           </div>
         ) : null}
@@ -212,12 +213,14 @@ export function PlaygroundPanel({
                 aria-describedby="playground-key-help"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
-                placeholder="gw_…"
+                placeholder="gw_live_…"
+                name="gateway-key"
+                spellCheck={false}
                 autoComplete="off"
                 required
               />
               <small id="playground-key-help">
-                Held in component memory only. Not saved or included in copied cURL.
+                Kept on this page only. It isn’t saved or included in the copied cURL command.
               </small>
             </label>
             <div className="form-pair">
@@ -288,12 +291,12 @@ export function PlaygroundPanel({
                 rows={5}
                 value={user}
                 onChange={(e) => setUser(e.target.value)}
-                placeholder="Ask something, then run through your gateway…"
+                placeholder="Ask the model something…"
                 required
               />
             </label>
             <details className="advanced-request">
-              <summary>Advanced request JSON · tools & conversation history</summary>
+              <summary>Edit the request as JSON, including tools and earlier messages</summary>
               <textarea
                 aria-label="Advanced request JSON"
                 className="mono"
@@ -317,13 +320,14 @@ export function PlaygroundPanel({
                 Apply JSON
               </button>
               <small>
-                Apply changes before running. The gateway validates the supported parameters.
+                Apply your changes before you run the request. The gateway checks the parameters it
+                supports.
               </small>
             </details>
           </fieldset>
           <div className="playground-actions">
             <button className="primary" disabled={running || !token.trim()}>
-              {running ? "Generating…" : "Run request ↗"}
+              {running ? "Generating…" : "Run request"}
             </button>
             {running ? (
               <button type="button" onClick={() => controller.current?.abort()}>
@@ -351,7 +355,7 @@ export function PlaygroundPanel({
           </div>
         </form>
         <details className="curl-example">
-          <summary>cURL request</summary>
+          <summary>cURL command</summary>
           <pre>{curl}</pre>
           <button
             onClick={async () => {
@@ -374,13 +378,24 @@ export function PlaygroundPanel({
             <h2>Response</h2>
             <p>
               {status === "idle"
-                ? "Your model’s answer will appear here."
+                ? "The answer appears here."
                 : status === "running"
                   ? "Streaming through the gateway…"
-                  : `Request ${status}`}
+                  : `Request ${status}.`}
             </p>
           </div>
-          <span className={`status ${status === "completed" ? "success" : ""}`}>{status}</span>
+          <StatusPill
+            state={
+              status === "error"
+                ? "failed"
+                : status === "cancelled"
+                  ? "interrupted"
+                  : status === "idle"
+                    ? ""
+                    : status
+            }
+            label={status[0].toUpperCase() + status.slice(1)}
+          />
         </div>
         {error ? (
           <p role="alert" className="error">
@@ -415,33 +430,29 @@ export function PlaygroundPanel({
           <Conversation messages={[responseMessage]} streaming={running} />
         ) : (
           <div className="empty">
-            <span>↗</span>
-            <h3>
-              {running ? "Waiting for the first output…" : "Try a model. Follow every request."}
-            </h3>
+            <h3>{running ? "Waiting for the first output…" : "No response yet."}</h3>
             <p>
-              Use a gateway API key with access to the selected alias.
-              <br />
-              Requests and responses are captured automatically.
+              Enter a gateway API key that can use the selected model, write a message and run the
+              request.
             </p>
           </div>
         )}
         {record ? (
           <p className="usage-note">
-            Usage: {record.request.usage_status} · Gateway first output:{" "}
+            Usage {record.request.usage_status.replace(/_/g, " ")}. Gateway first output{" "}
             {milliseconds(
               record.request.first_output_at
                 ? Date.parse(record.request.first_output_at) - Date.parse(record.request.started_at)
                 : null,
             )}
-            {!record.request.finished_at ? " · Settling…" : ""}
+            {!record.request.finished_at ? ". Settling usage…" : ""}
           </p>
         ) : null}
         {requestID ? (
           <div className="result-request">
             <code>{requestID}</code>
             <button disabled={running} onClick={() => onInspect(requestID)}>
-              Inspect request →
+              View in Requests
             </button>
           </div>
         ) : null}
@@ -468,7 +479,7 @@ export function PlaygroundPanel({
         ) : null}
         {messages.length > 2 ? (
           <details className="history-preview">
-            <summary>Conversation sent · {messages.length} messages</summary>
+            <summary>Conversation sent, {messages.length} messages</summary>
             <Conversation messages={messages} />
           </details>
         ) : null}

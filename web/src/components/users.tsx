@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { formatDateTime } from "@/lib/format";
+import { Empty, ErrorNote, PanelHeading } from "./ui";
 type User = {
   id: string;
   email: string;
@@ -35,27 +37,18 @@ export function UsersPanel({ currentID }: { currentID: string }) {
   }
   return (
     <section className="panel">
-      <div className="panel-heading">
-        <div>
-          <h2>People & permissions</h2>
-          <p>
-            SSO accounts appear after their first sign in. Open access uses an anonymous
-            administrator.
-          </p>
-        </div>
-      </div>
-      {error ? (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      ) : null}
+      <PanelHeading
+        title="Accounts"
+        description="Viewers can see traffic and settings. Admins can change them. Request bodies need payload access, whatever the role."
+      />
+      <ErrorNote error={error} />
       <div className="table-scroll">
         <table>
           <thead>
             <tr>
               <th>User</th>
               <th>Role</th>
-              <th>Read request / response bodies</th>
+              <th>Payload access</th>
             </tr>
           </thead>
           <tbody>
@@ -91,10 +84,9 @@ export function UsersPanel({ currentID }: { currentID: string }) {
         </table>
       </div>
       {users.length === 0 ? (
-        <div className="empty">
-          <h3>No SSO accounts yet.</h3>
-          <p>SSO is optional. You can continue using the gateway without signing in.</p>
-        </div>
+        <Empty title="No SSO accounts yet.">
+          <p>With SSO off, everyone has open admin access. Turn on SSO to manage people here.</p>
+        </Empty>
       ) : null}
     </section>
   );
@@ -115,17 +107,11 @@ export function AuditPanel() {
   }, []);
   return (
     <section className="panel">
-      <div className="panel-heading">
-        <div>
-          <h2>Audit trail</h2>
-          <p>Latest 100 actions. Mutation attempts are recorded before execution.</p>
-        </div>
-      </div>
-      {error ? (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      ) : null}
+      <PanelHeading
+        title="Latest 100 actions"
+        description="Every change is recorded before it runs, so failed attempts appear too."
+      />
+      <ErrorNote error={error} />
       <div className="table-scroll">
         <table>
           <thead>
@@ -139,7 +125,7 @@ export function AuditPanel() {
           <tbody>
             {rows.map((v) => (
               <tr key={v.id}>
-                <td>{new Date(v.created_at).toLocaleString()}</td>
+                <td>{formatDateTime(v.created_at)}</td>
                 <td className="mono">{v.actor}</td>
                 <td>{v.action}</td>
                 <td className="mono">{v.target}</td>

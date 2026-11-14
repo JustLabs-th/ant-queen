@@ -147,11 +147,15 @@ go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 
 ดู [architecture](docs/architecture.md), [API compatibility](docs/compatibility.md), [OpenAPI](api/openapi.yaml) และ [verification](docs/verification.md)
 
-## ใช้สามหน้าใหม่
+## ใช้งาน Admin UI
 
-- **Overview** เลือกช่วงเวลาและ model/key ได้ คลิกชื่อใน breakdown เพื่อเปิด Request history ที่กรองแล้ว กราฟใช้ inference requests เท่านั้น ไม่นับ `/v1/models` และไม่มีการสร้าง sample traffic อัตโนมัติ
-- **Request history** อัปเดตทุก 3 วินาทีเมื่อเปิด Live และไม่ได้ดูหน้าประวัติย้อนหลัง เปิด request เพื่อดู Inspector; การโหลดเนื้อหายังคงตรวจ payload permission และบันทึก audit ทุกครั้ง
-- **Inspector** อ่านบทสนทนา, JSON/events, function arguments/results, retry attempts และ timing ได้ ใช้ Open in Playground เพื่อนำ request มาเป็น draft โดยไม่ส่งซ้ำทันที
-- **Playground** ใส่ gateway API key ที่มีสิทธิ์ใช้ alias (เก็บเฉพาะใน memory ของหน้านี้), ปรับ system/user message และ parameters แล้วกด Run รองรับ Stop generation และ Continue conversation; tool calls แสดงผลให้ตรวจสอบ ไม่ได้ execute tools อัตโนมัติ
-- Copy cURL ใช้ `$GATEWAY_API_KEY` แทน credential จริง ส่วน Advanced request JSON ต้องกด Apply JSON ก่อน Run
+- เมนูแบ่งเป็น 3 กลุ่ม: **Traffic** (Overview, Requests, Playground), **Access** (API keys, People, Audit log สำหรับ admin) และ **Setup** (Providers, Models)
+- หน้า, ตัวกรอง และ request ที่เปิดอยู่เก็บไว้ใน URL จึงแชร์ลิงก์, bookmark และกด Back ได้ เช่น `/admin?view=requests&request=<id>&tab=timing`
+- **Overview** ตัวเลขสรุปแต่ละตัวเป็นปุ่มเลือกกราฟ มีส่วน Needs attention ที่ชี้ model/key ที่มี error พร้อมลิงก์ไปดู request ที่กรองแล้ว กราฟใช้ inference requests เท่านั้น ไม่นับ `/v1/models`
+- **Requests** อัปเดตทุก 3 วินาทีเมื่อเปิด Live updates แต่ละแถวมี timeline แสดงช่วงรอ output แรก ช่วง output และจุดที่จบด้วย error เปิด request แล้ว Inspector จะอยู่ข้างรายการ (เต็มจอบนมือถือ) การโหลดเนื้อหายังตรวจ payload permission และบันทึก audit ทุกครั้ง
+- **Inspector** อ่านบทสนทนา, attempts, timing, function arguments/results และ JSON/events ได้ ใช้ Open in Playground เพื่อนำ request มาเป็น draft โดยไม่ส่งซ้ำทันที
+- **Playground** ใส่ gateway API key ที่มีสิทธิ์ใช้ alias (เก็บเฉพาะในหน้านี้), ปรับ system/user message และ parameters แล้วกด Run request รองรับ Stop generation และ Continue conversation; tool calls แสดงผลให้ตรวจสอบ ไม่ได้ execute tools อัตโนมัติ
+- cURL command ใช้ `$GATEWAY_API_KEY` แทน credential จริง ส่วน JSON ขั้นสูงต้องกด Apply JSON ก่อน Run
+- Rotate, Revoke และลบ provider ต้องยืนยันใน dialog ที่บอกผลกระทบก่อนทุกครั้ง
+- ธีมตามระบบ (สว่าง/มืด) หรือเลือกเองได้ที่ Theme ด้านล่างเมนู ฟอนต์ถูกดาวน์โหลดตอน build และเสิร์ฟจาก console เอง ไม่มี request ไป Google ตอนใช้งาน
 - เมื่ออัปเกรด ให้รัน migration ก่อนเริ่ม backend เพื่อเพิ่ม `operation` และ `first_output_at` ข้อมูล timing เดิมที่ไม่มีการวัดจะแสดงเป็น “—”
