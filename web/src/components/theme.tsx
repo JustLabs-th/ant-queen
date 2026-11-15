@@ -27,9 +27,9 @@ export function ThemePicker() {
   }
   return (
     <label className="theme-picker">
-      Theme
+      <span className="visually-hidden">Theme</span>
       <select value={theme} onChange={(e) => choose(e.target.value as Theme)}>
-        <option value="system">Match system</option>
+        <option value="system">System theme</option>
         <option value="light">Light</option>
         <option value="dark">Dark</option>
       </select>
