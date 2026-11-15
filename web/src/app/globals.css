@@ -603,6 +603,7 @@ legend {
 }
 .rail {
   grid-area: rail;
+  min-width: 0; /* on phones the nav strip scrolls inside the rail instead of widening the page */
   position: sticky;
   top: var(--topbar-h);
   height: calc(100vh - var(--topbar-h));
@@ -623,8 +624,8 @@ legend {
     width 0.18s ease,
     box-shadow 0.18s ease;
 }
-.rail nav:hover,
-.rail nav:focus-within {
+.rail nav:not([data-rest]):hover,
+.rail nav:has(:focus-visible) {
   width: 220px;
   box-shadow: 8px 0 24px rgb(0 0 0 / 0.18);
 }
@@ -672,8 +673,8 @@ legend {
   opacity: 0;
   transition: opacity 0.12s;
 }
-.rail nav:hover .nav-text,
-.rail nav:focus-within .nav-text {
+.rail nav:not([data-rest]):hover .nav-text,
+.rail nav:has(:focus-visible) .nav-text {
   opacity: 1;
 }
 #main {
@@ -1797,9 +1798,9 @@ dialog.confirm h2 {
     height: auto;
   }
   .rail nav,
-  .rail nav:hover,
-  .rail nav:focus-within {
-    position: static;
+  .rail nav:not([data-rest]):hover,
+  .rail nav:has(:focus-visible) {
+    position: relative; /* contain the visually hidden group labels inside the scroll strip */
     width: auto;
     box-shadow: none;
     flex-direction: row;

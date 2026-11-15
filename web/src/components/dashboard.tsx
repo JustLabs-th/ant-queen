@@ -97,6 +97,8 @@ export function Dashboard() {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         e.preventDefault();
         if (v === "playground") setDraft(null);
+        // Fold the hover-expanded rail back so it doesn't cover the page just opened.
+        e.currentTarget.closest("nav")?.setAttribute("data-rest", "");
         go(patch);
       },
     };
@@ -185,7 +187,7 @@ export function Dashboard() {
         </div>
       </header>
       <aside className="rail">
-        <nav aria-label="Main">
+        <nav aria-label="Main" onMouseLeave={(e) => e.currentTarget.removeAttribute("data-rest")}>
           {groups
             .filter((g) => !g.admin || admin)
             .map((g) => (
