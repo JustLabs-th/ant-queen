@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -104,7 +105,8 @@ func TestSSOBackchannelLogoutEndsSessions(t *testing.T) {
 		t.Fatal("session should be valid before logout", code)
 	}
 
-	logout := m.sign(t, map[string]any{"sub": "user-1", "jti": "j-1", "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}})
+	jti := fmt.Sprintf("j-%d", time.Now().UnixNano())
+	logout := m.sign(t, map[string]any{"sub": "user-1", "jti": jti, "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}})
 	resp, e := http.PostForm(f.server.URL+"/auth/backchannel-logout", url.Values{"logout_token": {logout}})
 	if e != nil {
 		t.Fatal(e)
@@ -115,6 +117,23 @@ func TestSSOBackchannelLogoutEndsSessions(t *testing.T) {
 	}
 	if code, _ := me(t, f, client); code != 401 {
 		t.Fatalf("session must be gone after back-channel logout, got %d", code)
+	}
+
+	// The same token again is a replay: refused, and the user's new session survives.
+	client, status = oidcLogin(t, f, m)
+	if status != 303 {
+		t.Fatal("second login", status)
+	}
+	resp, e = http.PostForm(f.server.URL+"/auth/backchannel-logout", url.Values{"logout_token": {logout}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("replayed logout token must be 400, got %d", resp.StatusCode)
+	}
+	if code, _ := me(t, f, client); code != 200 {
+		t.Fatalf("a replay must not end the new session, got %d", code)
 	}
 
 	resp, e = http.PostForm(f.server.URL+"/auth/backchannel-logout", url.Values{"logout_token": {"garbage"}})
