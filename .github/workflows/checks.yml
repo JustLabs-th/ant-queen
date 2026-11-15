@@ -31,7 +31,7 @@ jobs:
       - run: corepack enable && corepack prepare pnpm@11.25.0 --activate
       - run: pnpm install --frozen-lockfile
         working-directory: web
-      - run: pnpm test:unit && pnpm typecheck && pnpm build
+      - run: pnpm format:check && pnpm test:unit && pnpm typecheck && pnpm build
         working-directory: web
       - run: pnpm exec playwright install --with-deps chromium
         working-directory: web
