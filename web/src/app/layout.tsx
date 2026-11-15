@@ -1,11 +1,11 @@
 import type { Metadata, Viewport } from "next";
-import { IBM_Plex_Sans_Thai, JetBrains_Mono, Schibsted_Grotesk } from "next/font/google";
+import { IBM_Plex_Sans_Thai, Inter, JetBrains_Mono } from "next/font/google";
 import { themeScript } from "@/components/theme";
 import "./globals.css";
 
 // Fonts are downloaded at build time and served by the console itself: no request to Google
 // at runtime, which matters for a self-hosted gateway.
-const sans = Schibsted_Grotesk({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
+const sans = Inter({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
 const thai = IBM_Plex_Sans_Thai({
   subsets: ["thai"],
   weight: ["400", "500", "600"],
@@ -20,8 +20,8 @@ export const metadata: Metadata = {
 };
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f2f3ef" },
-    { media: "(prefers-color-scheme: dark)", color: "#1b1713" },
+    { media: "(prefers-color-scheme: light)", color: "#fcfcfc" },
+    { media: "(prefers-color-scheme: dark)", color: "#121212" },
   ],
 };
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

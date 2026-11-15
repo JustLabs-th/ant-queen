@@ -9,6 +9,7 @@ import { UsersPanel, AuditPanel } from "./users";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
 import { ThemePicker } from "./theme";
+import { Icon } from "./icons";
 
 type View =
   "overview" | "requests" | "playground" | "keys" | "people" | "audit" | "providers" | "models";
@@ -104,7 +105,7 @@ export function Dashboard() {
   if (login)
     return (
       <main className="login">
-        <Brand />
+        <BrandMark />
         <h1>Sign in to Ant Queen</h1>
         <p>Use your organization’s single sign-on to manage the gateway.</p>
         <a className="button primary" href="/auth/login">
@@ -118,74 +119,99 @@ export function Dashboard() {
       <a className="skip" href="#main">
         Skip to content
       </a>
-      <aside className="sidebar">
+      <header className="topbar">
         <a className="brand-link" {...navLink("overview")} aria-current={undefined}>
-          <Brand />
+          <BrandMark />
+          <span className="visually-hidden">Ant Queen</span>
         </a>
+        <ol className="crumbs" aria-label="Location">
+          <li>
+            <strong translate="no">Ant Queen</strong>
+            <span className="tag">LLM gateway</span>
+          </li>
+          <li aria-current="page">{pages[view].name}</li>
+        </ol>
+        <div className="topbar-actions">
+          <span className="connection" role="status">
+            <span className={`signal ${me ? "on" : ""}`} aria-hidden="true" />
+            <span className="compact-hide">
+              {me ? "Gateway connected" : error ? "Gateway unreachable" : "Connecting…"}
+            </span>
+          </span>
+          <button onClick={refresh} aria-label="Refresh">
+            <Icon name="refresh" size={14} />
+            <span className="compact-hide">Refresh</span>
+          </button>
+          <ThemePicker />
+          <div className="account">
+            <span className="avatar" aria-hidden="true">
+              {me?.auth_mode === "disabled" ? "OA" : (me?.email || "?").slice(0, 2)}
+            </span>
+            <span className="account-text">
+              {me?.auth_mode === "disabled" ? (
+                <>
+                  <strong>Open access</strong>
+                  <small title="SSO is off. Everyone is an administrator.">
+                    SSO off, everyone is admin
+                  </small>
+                </>
+              ) : (
+                <>
+                  <strong className="truncate">{me?.email || "Signed in"}</strong>
+                  <small>{admin ? "Admin" : "Viewer"}, signed in with SSO</small>
+                </>
+              )}
+            </span>
+            {me?.auth_mode === "oidc" ? (
+              <button
+                className="quiet"
+                onClick={async () => {
+                  try {
+                    const r = await fetch("/auth/logout", {
+                      method: "POST",
+                      headers: { "X-Gateway-Admin": "1" },
+                    });
+                    if (!r.ok) throw new Error("Sign out failed. Try again.");
+                    window.location.assign("/auth/login");
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+              >
+                Sign out
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </header>
+      <aside className="rail">
         <nav aria-label="Main">
           {groups
             .filter((g) => !g.admin || admin)
             .map((g) => (
               <div className="nav-group" key={g.name}>
-                <div className="nav-label" id={`nav-${g.name}`}>
+                <span className="visually-hidden" id={`nav-${g.name}`}>
                   {g.name}
-                </div>
+                </span>
                 <ul aria-labelledby={`nav-${g.name}`}>
                   {g.views.map((v) => (
                     <li key={v}>
-                      <a {...navLink(v)}>{pages[v].name}</a>
+                      <a {...navLink(v)}>
+                        <Icon name={v} />
+                        <span className="nav-text">{pages[v].name}</span>
+                      </a>
                     </li>
                   ))}
                 </ul>
               </div>
             ))}
         </nav>
-        <div className="sidebar-footer">
-          {me?.auth_mode === "disabled" ? (
-            <>
-              <strong>Open access</strong>
-              <small>SSO is off. Everyone is an administrator.</small>
-            </>
-          ) : (
-            <>
-              <strong className="truncate">{me?.email || "Signed in"}</strong>
-              <small>{admin ? "Admin" : "Viewer"}, signed in with SSO</small>
-            </>
-          )}
-          <ThemePicker />
-          {me?.auth_mode === "oidc" ? (
-            <button
-              className="quiet"
-              onClick={async () => {
-                try {
-                  const r = await fetch("/auth/logout", {
-                    method: "POST",
-                    headers: { "X-Gateway-Admin": "1" },
-                  });
-                  if (!r.ok) throw new Error("Sign out failed. Try again.");
-                  window.location.assign("/auth/login");
-                } catch (e) {
-                  setError(String(e));
-                }
-              }}
-            >
-              Sign out
-            </button>
-          ) : null}
-        </div>
       </aside>
       <main id="main" tabIndex={-1}>
         <header className="page-header">
           <div>
             <h1>{pages[view].name}</h1>
             <p>{pages[view].description}</p>
-          </div>
-          <div className="actions">
-            <span className="connection" role="status">
-              <span className={`signal ${me ? "on" : ""}`} aria-hidden="true" />
-              {me ? "Gateway connected" : error ? "Gateway unreachable" : "Connecting…"}
-            </span>
-            <button onClick={refresh}>Refresh</button>
           </div>
         </header>
         {error ? (
@@ -247,22 +273,16 @@ export function Dashboard() {
   );
 }
 
-function Brand() {
+function BrandMark() {
   return (
-    <span className="brand">
-      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-        <path
-          d="M13 2 23 7.5v11L13 24 3 18.5v-11Z"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-        />
-        <circle cx="13" cy="13" r="4" fill="currentColor" />
-      </svg>
-      <span>
-        <strong translate="no">Ant Queen</strong>
-        <small>LLM gateway</small>
-      </span>
-    </span>
+    <svg className="brand-mark" width="22" height="22" viewBox="0 0 26 26" aria-hidden="true">
+      <path
+        d="M13 2 23 7.5v11L13 24 3 18.5v-11Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <circle cx="13" cy="13" r="4" fill="currentColor" />
+    </svg>
   );
 }
