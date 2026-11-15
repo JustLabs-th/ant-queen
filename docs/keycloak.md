@@ -48,7 +48,7 @@ curl -X DELETE "$QUEEN/admin/api/policies?name=llm-users" -H "Authorization: Bea
   policy on every request, so policy edits apply immediately.
 - Revoke that key (`DELETE /admin/api/keys/{id}`) to block one identity; its token alone is no longer enough.
 - The identity key has an unknowable token hash and cannot be used as an API key.
-- Policy names are group names as in the token (a leading `/` is ignored). Policies are not yet editable in the web UI.
+- Policy names are group names as in the token (a leading `/` is ignored). Admins can also manage policies on the **Policies** page of the Admin UI.
 
 ## 4. Gateway config
 

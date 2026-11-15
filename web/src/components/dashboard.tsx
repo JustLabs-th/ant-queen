@@ -8,11 +8,20 @@ import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
+import { PoliciesPanel } from "./policies";
 import { ThemePicker } from "./theme";
 import { Icon } from "./icons";
 
 type View =
-  "overview" | "requests" | "playground" | "keys" | "people" | "audit" | "providers" | "models";
+  | "overview"
+  | "requests"
+  | "playground"
+  | "keys"
+  | "policies"
+  | "people"
+  | "audit"
+  | "providers"
+  | "models";
 const pages: Record<View, { name: string; description: string }> = {
   overview: {
     name: "Overview",
@@ -31,6 +40,10 @@ const pages: Record<View, { name: string; description: string }> = {
     description:
       "Apps send these keys to call models through the gateway. Keys are stored as hashes.",
   },
+  policies: {
+    name: "Policies",
+    description: "Which SSO groups and service clients can call models with their own token.",
+  },
   people: { name: "People", description: "Accounts appear here after their first SSO sign-in." },
   audit: {
     name: "Audit log",
@@ -44,7 +57,7 @@ const pages: Record<View, { name: string; description: string }> = {
 };
 const groups: { name: string; views: View[]; admin?: boolean }[] = [
   { name: "Traffic", views: ["overview", "requests", "playground"] },
-  { name: "Access", views: ["keys", "people", "audit"], admin: true },
+  { name: "Access", views: ["keys", "policies", "people", "audit"], admin: true },
   { name: "Setup", views: ["providers", "models"] },
 ];
 // Filters that follow you between Overview and Requests; everything else belongs to one view.
@@ -260,6 +273,12 @@ export function Dashboard() {
             />
           ) : view === "keys" ? (
             <KeysPanel catalog={catalog} generation={generation} />
+          ) : view === "policies" ? (
+            <PoliciesPanel
+              catalog={catalog}
+              ssoOn={me.auth_mode === "oidc"}
+              generation={generation}
+            />
           ) : view === "providers" ? (
             <ProvidersPanel catalog={catalog} canEdit={admin} onChange={refresh} />
           ) : view === "models" ? (

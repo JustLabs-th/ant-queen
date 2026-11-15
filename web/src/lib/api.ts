@@ -33,6 +33,13 @@ export type Key = {
   monthly_budget_microusd: number;
   revoked_at: string | null;
 };
+export type Policy = {
+  name: string;
+  allowed_models: string[];
+  rpm: number;
+  concurrency: number;
+  monthly_budget_microusd: number;
+};
 export type Model = {
   provider: string;
   model: string;

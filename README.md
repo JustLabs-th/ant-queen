@@ -95,7 +95,7 @@ auth:
 ตั้ง redirect URI ใน IdP เป็น `<public_url>/auth/callback` แล้ว restart gateway
 ผู้ใช้ที่เข้าครั้งแรกจะเป็น Viewer ยกเว้น subject ที่อยู่ใน `admin_subjects` ซึ่งจะได้สิทธิ์ Admin และอ่าน payload ได้ การกำหนดใน config ใช้ตอนสร้าง account ครั้งแรก; หลังจากนั้นแก้สิทธิ์ผ่านหน้า Users
 
-โหมด `disabled` ใช้ actor `anonymous` ที่มีสิทธิ์ Admin และอ่าน payload ได้ ไม่ต้องสร้าง user/session ส่วน `/v1/*` ใช้ gateway API key เสมอ ไม่ขึ้นกับ SSO
+โหมด `disabled` ใช้ actor `anonymous` ที่มีสิทธิ์ Admin และอ่าน payload ได้ ไม่ต้องสร้าง user/session ส่วน `/v1/*` รับ gateway API key เสมอ และเมื่อเปิด `oidc` ยังรับ access token จาก IdP ได้ด้วย ตาม policy ของ group (ดู [Keycloak setup](docs/keycloak.md))
 
 OIDC ใช้ authorization code + PKCE + state + nonce, session อายุ 8 ชั่วโมง และ HttpOnly/SameSite cookie (Secure เมื่อ public URL เป็น HTTPS) Logout ลบ local session; ไม่ได้ logout จาก IdP ทั้งองค์กร
 
@@ -149,13 +149,14 @@ go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 
 ## ใช้งาน Admin UI
 
-- เมนูแบ่งเป็น 3 กลุ่ม: **Traffic** (Overview, Requests, Playground), **Access** (API keys, People, Audit log สำหรับ admin) และ **Setup** (Providers, Models)
+- เมนูแบ่งเป็น 3 กลุ่ม: **Traffic** (Overview, Requests, Playground), **Access** (API keys, Policies, People, Audit log สำหรับ admin) และ **Setup** (Providers, Models)
 - หน้า, ตัวกรอง และ request ที่เปิดอยู่เก็บไว้ใน URL จึงแชร์ลิงก์, bookmark และกด Back ได้ เช่น `/admin?view=requests&request=<id>&tab=timing`
 - **Overview** ตัวเลขสรุปแต่ละตัวเป็นปุ่มเลือกกราฟ มีส่วน Needs attention ที่ชี้ model/key ที่มี error พร้อมลิงก์ไปดู request ที่กรองแล้ว กราฟใช้ inference requests เท่านั้น ไม่นับ `/v1/models`
 - **Requests** อัปเดตทุก 3 วินาทีเมื่อเปิด Live updates แต่ละแถวมี timeline แสดงช่วงรอ output แรก ช่วง output และจุดที่จบด้วย error เปิด request แล้ว Inspector จะอยู่ข้างรายการ (เต็มจอบนมือถือ) การโหลดเนื้อหายังตรวจ payload permission และบันทึก audit ทุกครั้ง
 - **Inspector** อ่านบทสนทนา, attempts, timing, function arguments/results และ JSON/events ได้ ใช้ Open in Playground เพื่อนำ request มาเป็น draft โดยไม่ส่งซ้ำทันที
 - **Playground** ใส่ gateway API key ที่มีสิทธิ์ใช้ alias (เก็บเฉพาะในหน้านี้), ปรับ system/user message และ parameters แล้วกด Run request รองรับ Stop generation และ Continue conversation; tool calls แสดงผลให้ตรวจสอบ ไม่ได้ execute tools อัตโนมัติ
 - cURL command ใช้ `$GATEWAY_API_KEY` แทน credential จริง ส่วน JSON ขั้นสูงต้องกด Apply JSON ก่อน Run
-- Rotate, Revoke และลบ provider ต้องยืนยันใน dialog ที่บอกผลกระทบก่อนทุกครั้ง
-- ธีมตามระบบ (สว่าง/มืด) หรือเลือกเองได้ที่ Theme ด้านล่างเมนู ฟอนต์ถูกดาวน์โหลดตอน build และเสิร์ฟจาก console เอง ไม่มี request ไป Google ตอนใช้งาน
+- **Policies** กำหนดว่า IdP group หรือ `client:<client id>` ใดเรียก `/v1` ด้วย token ของตัวเองได้ เลือก models, rate limit และงบต่อคน ถ้าไม่มี policy ที่ตรง token จะถูกปฏิเสธ
+- Rotate, Revoke, ลบ policy และลบ provider ต้องยืนยันใน dialog ที่บอกผลกระทบก่อนทุกครั้ง
+- ธีมตามระบบ (สว่าง/มืด) หรือเลือกเองได้ที่ตัวเลือกธีมบนแถบด้านบน ฟอนต์ถูกดาวน์โหลดตอน build และเสิร์ฟจาก console เอง ไม่มี request ไป Google ตอนใช้งาน
 - เมื่ออัปเกรด ให้รัน migration ก่อนเริ่ม backend เพื่อเพิ่ม `operation` และ `first_output_at` ข้อมูล timing เดิมที่ไม่มีการวัดจะแสดงเป็น “—”
