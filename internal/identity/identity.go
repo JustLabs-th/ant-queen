@@ -52,7 +52,7 @@ func New(ctx context.Context, c config.Config, s *store.Store) (*Auth, error) {
 func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		p := Principal{ID: "anonymous", Role: "admin", CanReadPayload: true, AuthMode: a.Config.Auth.Mode}
+		p := Principal{ID: "anonymous", Role: RoleOwner, CanReadPayload: true, AuthMode: a.Config.Auth.Mode}
 		if raw, ok := bearerToken(r); ok && a.Config.Auth.Mode == "oidc" {
 			bp, e := a.BearerPrincipal(r.Context(), raw)
 			if e != nil {
@@ -75,10 +75,31 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextKey{}, p)))
 	})
 }
+
+// Roles, from most to least access. Owner is Admin plus providers (upstream
+// credentials) and people's roles.
+const (
+	RoleOwner  = "owner"
+	RoleAdmin  = "admin"
+	RoleViewer = "viewer"
+)
+
+// Admin lets Admins and Owners through.
 func Admin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if From(r.Context()).Role != "admin" {
+		if role := From(r.Context()).Role; role != RoleAdmin && role != RoleOwner {
 			http.Error(w, "admin permission required", 403)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Owner lets only Owners through.
+func Owner(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if From(r.Context()).Role != RoleOwner {
+			http.Error(w, "owner permission required", 403)
 			return
 		}
 		next.ServeHTTP(w, r)

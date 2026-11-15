@@ -59,20 +59,32 @@ auth:
   client_id: "ant-queen"
   client_secret: "${ANT_QUEEN_OIDC_CLIENT_SECRET}"
   groups_claim: groups
-  admin_groups: ["org-owners", "org-admins"]   # -> Admin + payload read
+  owner_groups: ["org-owners"]                 # -> Owner + payload read
+  admin_groups: ["org-admins"]                 # -> Admin + payload read
   payload_groups: []                           # -> payload read only
   service_audience: "ant-queen"                # defaults to client_id
   service_clients: ["ai-service"]
 ```
 
-When `admin_groups` or `payload_groups` is set, Keycloak is authoritative: roles are rewritten on every login
+Roles:
+
+| Role | Can do |
+|---|---|
+| Owner | Everything an Admin can, plus add, edit and delete providers (upstream API keys) and change people's roles and payload access |
+| Admin | Manage API keys, model aliases and policies; read the audit log and the people list |
+| Viewer | See traffic and settings |
+
+Without `owner_groups` or `owner_subjects`, `admin_groups` and `admin_subjects` grant Owner, as they did before the
+roles were split. Upgrading turns every stored Admin into an Owner, so nobody loses access.
+
+When `owner_groups`, `admin_groups` or `payload_groups` is set, Keycloak is authoritative: roles are rewritten on every login
 (a user removed from the group becomes Viewer at next login, and immediately on back-channel logout).
 Without them the first-login role stays editable on the Users page as before.
 
 ## Behaviour notes
 
 - Bearer tokens skip the CSRF header check (no ambient cookie); cookie sessions still require it.
-- Service principals have no `users` row, so keys they create have no owner.
+- Service principals have no `users` row, so keys they create have no owner. They act as Admin, not Owner, so they
+  cannot change providers or roles.
 - Back-channel logout deletes all local sessions of the subject. Each logout token works once: a replayed `jti` is refused with 400.
-- Gateway roles are still `admin` / `viewer`. Mapping `org-owners` and `org-admins` to distinct roles needs a schema change.
 - The issuer string must match the token `iss` exactly (Keycloak `KC_HOSTNAME` is `https://sso.digitalx.srt/auth`).

@@ -33,19 +33,23 @@ type Auth struct {
 	Issuer          string   `yaml:"issuer" json:"issuer"`
 	ClientID        string   `yaml:"client_id" json:"client_id"`
 	ClientSecret    string   `yaml:"client_secret" json:"client_secret"`
+	OwnerSubjects   []string `yaml:"owner_subjects" json:"owner_subjects"`
 	AdminSubjects   []string `yaml:"admin_subjects" json:"admin_subjects"`
 	PayloadSubjects []string `yaml:"payload_subjects" json:"payload_subjects"`
 	// GroupsClaim names the ID/access-token claim that lists the user's groups
 	// (Keycloak "Group Membership" mapper). Leading "/" of group paths is ignored.
 	GroupsClaim string `yaml:"groups_claim" json:"groups_claim"`
-	// AdminGroups / PayloadGroups grant Admin and payload-read from IdP groups.
-	// When either is set the IdP is authoritative: roles are re-derived on every login.
+	// OwnerGroups / AdminGroups / PayloadGroups grant Owner, Admin and payload-read
+	// from IdP groups. When any is set the IdP is authoritative: roles are
+	// re-derived on every login. With no owner_groups or owner_subjects, the
+	// admin groups and subjects grant Owner, as before the roles were split.
+	OwnerGroups   []string `yaml:"owner_groups" json:"owner_groups"`
 	AdminGroups   []string `yaml:"admin_groups" json:"admin_groups"`
 	PayloadGroups []string `yaml:"payload_groups" json:"payload_groups"`
 	// ServiceAudience is the "aud" a bearer access token must carry (default: client_id).
 	ServiceAudience string `yaml:"service_audience" json:"service_audience"`
 	// ServiceClients lists OAuth clients (token "azp") whose client-credentials
-	// tokens act as Admin on /admin/api, e.g. ai-service or provisioning jobs.
+	// tokens act as Admin (not Owner) on /admin/api, e.g. ai-service or provisioning jobs.
 	ServiceClients []string `yaml:"service_clients" json:"service_clients"`
 }
 type Provider struct {
@@ -139,7 +143,7 @@ func (c Config) Validate() error {
 	if c.Auth.Mode == "oidc" && (c.Auth.Issuer == "" || c.Auth.ClientID == "" || c.Auth.ClientSecret == "") {
 		return errors.New("OIDC issuer, client_id and client_secret required")
 	}
-	if c.Auth.Mode != "oidc" && (len(c.Auth.ServiceClients) > 0 || len(c.Auth.AdminGroups) > 0 || len(c.Auth.PayloadGroups) > 0) {
+	if c.Auth.Mode != "oidc" && (len(c.Auth.ServiceClients) > 0 || len(c.Auth.OwnerGroups) > 0 || len(c.Auth.AdminGroups) > 0 || len(c.Auth.PayloadGroups) > 0) {
 		return errors.New("auth groups and service_clients require auth.mode oidc")
 	}
 	if c.DatabaseURL == "" || c.RedisURL == "" {

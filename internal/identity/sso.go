@@ -50,12 +50,18 @@ func anyIn(have, want []string) bool {
 // roles are rewritten on each login instead of only on first sign-in.
 func (a *Auth) RolesFor(subject string, groups []string) (role string, payload, managed bool) {
 	c := a.Config.Auth
-	role = "viewer"
-	if slices.Contains(c.AdminSubjects, subject) || anyIn(groups, c.AdminGroups) {
-		role = "admin"
+	split := len(c.OwnerSubjects) > 0 || len(c.OwnerGroups) > 0
+	isAdmin := slices.Contains(c.AdminSubjects, subject) || anyIn(groups, c.AdminGroups)
+	switch {
+	case slices.Contains(c.OwnerSubjects, subject) || anyIn(groups, c.OwnerGroups) || (isAdmin && !split):
+		role = RoleOwner
+	case isAdmin:
+		role = RoleAdmin
+	default:
+		role = RoleViewer
 	}
-	payload = role == "admin" || slices.Contains(c.PayloadSubjects, subject) || anyIn(groups, c.PayloadGroups)
-	managed = len(c.AdminGroups) > 0 || len(c.PayloadGroups) > 0
+	payload = role != RoleViewer || slices.Contains(c.PayloadSubjects, subject) || anyIn(groups, c.PayloadGroups)
+	managed = len(c.OwnerGroups) > 0 || len(c.AdminGroups) > 0 || len(c.PayloadGroups) > 0
 	return role, payload, managed
 }
 
@@ -84,7 +90,7 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 	groups := groupsFrom(all, a.Config.Auth.GroupsClaim)
 	p := Principal{Email: email, AuthMode: a.Config.Auth.Mode, External: true, Groups: groups}
 	if azp != "" && slices.Contains(a.Config.Auth.ServiceClients, azp) {
-		p.ID, p.Role, p.Client = "svc:"+azp, "admin", azp
+		p.ID, p.Role, p.Client = "svc:"+azp, RoleAdmin, azp
 		return p, nil
 	}
 	role, payload, _ := a.RolesFor(tok.Subject, groups)

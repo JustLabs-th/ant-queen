@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,7 +15,7 @@ import (
 
 func ssoFixture(t *testing.T, m *oidcMock) *fixture {
 	return newFixture(t, func(c *config.Config) {
-		c.Auth = config.Auth{Mode: "oidc", Issuer: m.server.URL, ClientID: "gateway-test", ClientSecret: "secret", GroupsClaim: "groups", ServiceAudience: "gateway-test", AdminGroups: []string{"org-admins"}, PayloadGroups: []string{"auditors"}, ServiceClients: []string{"ai-service"}}
+		c.Auth = config.Auth{Mode: "oidc", Issuer: m.server.URL, ClientID: "gateway-test", ClientSecret: "secret", GroupsClaim: "groups", ServiceAudience: "gateway-test", OwnerGroups: []string{"org-owners"}, AdminGroups: []string{"org-admins"}, PayloadGroups: []string{"auditors"}, ServiceClients: []string{"ai-service"}}
 	})
 }
 
@@ -57,6 +58,62 @@ func TestSSOGroupsDriveRoleAndAreRefreshedOnLogin(t *testing.T) {
 	client, _ = oidcLogin(t, f, m)
 	if _, body := me(t, f, client); !strings.Contains(body, `"role":"viewer"`) || !strings.Contains(body, `"can_read_payload":true`) {
 		t.Fatalf("auditor: %s", body)
+	}
+}
+
+func TestSSOOwnersAloneChangeProvidersAndRoles(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	send := func(c *http.Client, method, path, body string) int {
+		t.Helper()
+		req, _ := http.NewRequest(method, f.server.URL+path, strings.NewReader(body))
+		req.Header.Set("X-Gateway-Admin", "1")
+		resp, e := c.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	provider := `{"type":"openai","base_url":"https://upstream.test/v1","api_key":"sk-test"}`
+
+	// user-2 signs in first so there is someone whose role can be changed.
+	m.setSubject("user-2")
+	m.setGroups("/llm-users")
+	if _, status := oidcLogin(t, f, m); status != 303 {
+		t.Fatal("login", status)
+	}
+	var other string
+	if e := f.rt.Store.DB.QueryRow(context.Background(), `SELECT id FROM users WHERE subject='user-2'`).Scan(&other); e != nil {
+		t.Fatal(e)
+	}
+
+	m.setSubject("user-1")
+	m.setGroups("/org-admins")
+	admin, _ := oidcLogin(t, f, m)
+	if _, body := me(t, f, admin); !strings.Contains(body, `"role":"admin"`) {
+		t.Fatalf("admin group: %s", body)
+	}
+	if code := send(admin, "GET", "/admin/api/keys", ""); code != 200 {
+		t.Errorf("admin reads keys: %d", code)
+	}
+	if code := send(admin, "PUT", "/admin/api/providers/extra", provider); code != 403 {
+		t.Errorf("admin changes a provider: want 403, got %d", code)
+	}
+	if code := send(admin, "PATCH", "/admin/api/users/"+other, `{"role":"owner","can_read_payload":true}`); code != 403 {
+		t.Errorf("admin changes a role: want 403, got %d", code)
+	}
+
+	m.setGroups("/org-owners")
+	owner, _ := oidcLogin(t, f, m)
+	if _, body := me(t, f, owner); !strings.Contains(body, `"role":"owner"`) || !strings.Contains(body, `"can_read_payload":true`) {
+		t.Fatalf("owner group: %s", body)
+	}
+	if code := send(owner, "PUT", "/admin/api/providers/extra", provider); code != 204 && code != 200 {
+		t.Errorf("owner changes a provider: %d", code)
+	}
+	if code := send(owner, "PATCH", "/admin/api/users/"+other, `{"role":"admin","can_read_payload":false}`); code != 204 {
+		t.Errorf("owner changes a role: %d", code)
 	}
 }
 

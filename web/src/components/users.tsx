@@ -1,16 +1,16 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { api, roleLabel, type Role } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { Empty, ErrorNote, PanelHeading } from "./ui";
 type User = {
   id: string;
   email: string;
   subject: string;
-  role: "admin" | "viewer";
+  role: Role;
   can_read_payload: boolean;
 };
-export function UsersPanel({ currentID }: { currentID: string }) {
+export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -39,8 +39,13 @@ export function UsersPanel({ currentID }: { currentID: string }) {
     <section className="panel">
       <PanelHeading
         title="Accounts"
-        description="Viewers can see traffic and settings. Admins can change them. Request bodies need payload access, whatever the role."
+        description="Viewers can see traffic and settings. Admins can change keys, models and policies. Owners can also change providers and people’s roles. Request bodies need payload access, whatever the role."
       />
+      {!canEdit ? (
+        <p className="notice" role="note">
+          Only owners can change roles and payload access.
+        </p>
+      ) : null}
       <ErrorNote error={error} />
       <div className="table-scroll">
         <table>
@@ -61,12 +66,15 @@ export function UsersPanel({ currentID }: { currentID: string }) {
                 <td>
                   <select
                     aria-label={`Role for ${u.email || u.subject}`}
-                    disabled={u.id === currentID}
+                    disabled={!canEdit || u.id === currentID}
                     value={u.role}
-                    onChange={(e) => update(u, { role: e.target.value as User["role"] })}
+                    onChange={(e) => update(u, { role: e.target.value as Role })}
                   >
-                    <option value="viewer">Viewer</option>
-                    <option value="admin">Admin</option>
+                    {(["viewer", "admin", "owner"] as const).map((r) => (
+                      <option key={r} value={r}>
+                        {roleLabel[r]}
+                      </option>
+                    ))}
                   </select>
                 </td>
                 <td>
@@ -74,7 +82,7 @@ export function UsersPanel({ currentID }: { currentID: string }) {
                     aria-label={`Payload access for ${u.email || u.subject}`}
                     type="checkbox"
                     checked={u.can_read_payload}
-                    disabled={u.id === currentID}
+                    disabled={!canEdit || u.id === currentID}
                     onChange={(e) => update(u, { can_read_payload: e.target.checked })}
                   />
                 </td>
