@@ -206,6 +206,7 @@ func TestBackchannelLogoutRejectsInvalidTokens(t *testing.T) {
 		"no events claim": logoutToken(t, p, map[string]any{"events": map[string]any{}}),
 		"has nonce":       logoutToken(t, p, map[string]any{"nonce": "n"}),
 		"no subject":      logoutToken(t, p, map[string]any{"sub": ""}),
+		"no jti":          logoutToken(t, p, map[string]any{"jti": ""}),
 		"wrong audience":  logoutToken(t, p, map[string]any{"aud": "other"}),
 		"stale iat":       logoutToken(t, p, map[string]any{"iat": time.Now().Add(-time.Hour).Unix()}),
 		"foreign issuer":  logoutToken(t, p, map[string]any{"iss": "https://evil.test"}),

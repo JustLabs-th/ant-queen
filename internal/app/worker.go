@@ -80,7 +80,10 @@ func (w *Worker) Tick(ctx context.Context) error {
 			break
 		}
 	}
-	_, e = w.Store.DB.Exec(ctx, `DELETE FROM sessions WHERE expires_at<now()`)
+	if _, e = w.Store.DB.Exec(ctx, `DELETE FROM sessions WHERE expires_at<now()`); e != nil {
+		return e
+	}
+	_, e = w.Store.DB.Exec(ctx, `DELETE FROM logout_tokens WHERE seen_at<now()-interval '10 minutes'`)
 	return e
 }
 func (w *Worker) archiveOne(ctx context.Context) (bool, error) {

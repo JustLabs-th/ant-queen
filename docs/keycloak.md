@@ -73,6 +73,6 @@ Without them the first-login role stays editable on the Users page as before.
 
 - Bearer tokens skip the CSRF header check (no ambient cookie); cookie sessions still require it.
 - Service principals have no `users` row, so keys they create have no owner.
-- Back-channel logout deletes all local sessions of the subject; it does not replay-check `jti`.
+- Back-channel logout deletes all local sessions of the subject. Each logout token works once: a replayed `jti` is refused with 400.
 - Gateway roles are still `admin` / `viewer`. Mapping `org-owners` and `org-admins` to distinct roles needs a schema change.
 - The issuer string must match the token `iss` exactly (Keycloak `KC_HOSTNAME` is `https://sso.digitalx.srt/auth`).
