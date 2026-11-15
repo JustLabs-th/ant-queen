@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState, type MouseEvent } from "react";
-import { api, APIError, type Catalog, type Principal } from "@/lib/api";
+import { api, APIError, roleLabel, type Catalog, type Principal } from "@/lib/api";
 import type { PlaygroundDraft } from "@/lib/inference";
 import { hrefWith, useUrlState, type ParamPatch } from "@/lib/url-state";
 import { KeysPanel, ModelsPanel, ProvidersPanel } from "./settings";
@@ -94,7 +94,8 @@ export function Dashboard() {
     return () => c.abort();
   }, [generation]);
 
-  const admin = me?.role === "admin";
+  const owner = me?.role === "owner";
+  const admin = owner || me?.role === "admin";
   const allowed = groups.flatMap((g) => (g.admin && !admin ? [] : g.views));
   const view: View = allowed.includes(params.view as View) ? (params.view as View) : "overview";
 
@@ -166,14 +167,14 @@ export function Dashboard() {
               {me?.auth_mode === "disabled" ? (
                 <>
                   <strong>Open access</strong>
-                  <small title="SSO is off. Everyone is an administrator.">
-                    SSO off, everyone is admin
+                  <small title="SSO is off. Everyone is an owner, with full access.">
+                    SSO off, everyone is owner
                   </small>
                 </>
               ) : (
                 <>
                   <strong className="truncate">{me?.email || "Signed in"}</strong>
-                  <small>{admin ? "Admin" : "Viewer"}, signed in with SSO</small>
+                  <small>{me ? roleLabel[me.role] : "Viewer"}, signed in with SSO</small>
                 </>
               )}
             </span>
@@ -280,11 +281,11 @@ export function Dashboard() {
               generation={generation}
             />
           ) : view === "providers" ? (
-            <ProvidersPanel catalog={catalog} canEdit={admin} onChange={refresh} />
+            <ProvidersPanel catalog={catalog} canEdit={owner} onChange={refresh} />
           ) : view === "models" ? (
             <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
           ) : view === "people" ? (
-            <UsersPanel key={generation} currentID={me.id} />
+            <UsersPanel key={generation} currentID={me.id} canEdit={owner} />
           ) : (
             <AuditPanel key={generation} />
           )}

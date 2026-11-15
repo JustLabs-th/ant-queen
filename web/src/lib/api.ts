@@ -16,10 +16,13 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
+/** Owner is Admin plus providers (upstream credentials) and people's roles. */
+export type Role = "owner" | "admin" | "viewer";
+export const roleLabel: Record<Role, string> = { owner: "Owner", admin: "Admin", viewer: "Viewer" };
 export type Principal = {
   id: string;
   email: string;
-  role: "admin" | "viewer";
+  role: Role;
   can_read_payload: boolean;
   auth_mode: "disabled" | "oidc";
 };

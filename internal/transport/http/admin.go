@@ -428,7 +428,7 @@ func (a *Admin) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Role != "admin" && in.Role != "viewer" {
+	if in.Role != identity.RoleOwner && in.Role != identity.RoleAdmin && in.Role != identity.RoleViewer {
 		http.Error(w, "invalid role", 400)
 		return
 	}

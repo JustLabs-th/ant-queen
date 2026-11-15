@@ -76,7 +76,7 @@ func newAuth(t *testing.T, p *idp, mutate func(*config.Auth)) *Auth {
 }
 
 func TestRolesForGroups(t *testing.T) {
-	a := &Auth{Config: config.Config{Auth: config.Auth{AdminGroups: []string{"org-admins", "/org-owners"}, PayloadGroups: []string{"auditors"}, AdminSubjects: []string{"boot"}}}}
+	a := &Auth{Config: config.Config{Auth: config.Auth{OwnerGroups: []string{"/org-owners"}, AdminGroups: []string{"org-admins"}, PayloadGroups: []string{"auditors"}, OwnerSubjects: []string{"boot"}, AdminSubjects: []string{"ops"}}}}
 	cases := []struct {
 		name            string
 		sub             string
@@ -86,14 +86,23 @@ func TestRolesForGroups(t *testing.T) {
 	}{
 		{"plain user is viewer", "u1", []string{"llm-users"}, "viewer", false, true},
 		{"admin group", "u2", []string{"org-admins"}, "admin", true, true},
-		{"owner group with slash in config", "u3", []string{"org-owners"}, "admin", true, true},
+		{"owner group with slash in config", "u3", []string{"org-owners"}, "owner", true, true},
+		{"owner wins over admin", "u5", []string{"org-admins", "org-owners"}, "owner", true, true},
 		{"payload group only", "u4", []string{"auditors"}, "viewer", true, true},
-		{"bootstrap subject stays admin", "boot", nil, "admin", true, true},
+		{"bootstrap subject is owner", "boot", nil, "owner", true, true},
+		{"admin subject", "ops", nil, "admin", true, true},
 	}
 	for _, c := range cases {
 		role, payload, managed := a.RolesFor(c.sub, c.groups)
 		if role != c.role || payload != c.payload || managed != c.manage {
 			t.Errorf("%s: got %s/%v/%v", c.name, role, payload, managed)
+		}
+	}
+	// Before owner_groups/owner_subjects existed, admin config meant full access: keep that.
+	legacy := &Auth{Config: config.Config{Auth: config.Auth{AdminGroups: []string{"org-owners", "org-admins"}, AdminSubjects: []string{"boot"}}}}
+	for _, sub := range []string{"boot", "u1"} {
+		if role, _, _ := legacy.RolesFor(sub, []string{"org-admins"}); role != "owner" {
+			t.Errorf("legacy admin config %s: want owner, got %s", sub, role)
 		}
 	}
 	unmanaged := &Auth{Config: config.Config{Auth: config.Auth{AdminSubjects: []string{"boot"}}}}
@@ -128,7 +137,7 @@ func TestBearerPrincipal(t *testing.T) {
 		t.Error("service tokens must not read payloads")
 	}
 	adm, e := a.BearerPrincipal(ctx, p.token(t, map[string]any{"sub": "u1", "aud": []string{"ant-queen", "account"}, "azp": "ant-code", "groups": []string{"/org-admins"}}))
-	if e != nil || adm.Role != "admin" || adm.ID != "sub:u1" {
+	if e != nil || adm.Role != "owner" || adm.ID != "sub:u1" {
 		t.Fatalf("admin via group: %+v %v", adm, e)
 	}
 	usr, e := a.BearerPrincipal(ctx, p.token(t, map[string]any{"sub": "u2", "aud": "ant-queen", "azp": "ant-code", "groups": []string{"/llm-users"}}))

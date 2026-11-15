@@ -32,6 +32,7 @@ type oidcMock struct {
 	nonce, challenge string
 	badNonce         bool
 	groups           []string
+	subject          string // "" means user-1
 }
 
 func newOIDCMock(t *testing.T) *oidcMock {
@@ -65,7 +66,8 @@ func newOIDCMock(t *testing.T) *oidcMock {
 			if bad {
 				nonce = "wrong"
 			}
-			token, e := jwt.Signed(m.signer).Claims(map[string]any{"iss": m.server.URL, "sub": "user-1", "aud": "gateway-test", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": nonce, "email": "user@example.test", "groups": m.groupList()}).Serialize()
+			sub, email := m.who()
+			token, e := jwt.Signed(m.signer).Claims(map[string]any{"iss": m.server.URL, "sub": sub, "aud": "gateway-test", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": nonce, "email": email, "groups": m.groupList()}).Serialize()
 			if e != nil {
 				http.Error(w, "signing failed", 500)
 				return
@@ -82,6 +84,19 @@ func (m *oidcMock) groupList() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.groups
+}
+func (m *oidcMock) who() (sub, email string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.subject == "" {
+		return "user-1", "user@example.test"
+	}
+	return m.subject, m.subject + "@example.test"
+}
+func (m *oidcMock) setSubject(s string) {
+	m.mu.Lock()
+	m.subject = s
+	m.mu.Unlock()
 }
 func (m *oidcMock) setGroups(g ...string) {
 	m.mu.Lock()
@@ -223,7 +238,7 @@ func TestOIDCRejectsStateNonceAndBootstrapsAdmin(t *testing.T) {
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(b), `"role":"admin"`) || !strings.Contains(string(b), `"can_read_payload":true`) {
+	if !strings.Contains(string(b), `"role":"owner"`) || !strings.Contains(string(b), `"can_read_payload":true`) {
 		t.Fatal(string(b))
 	}
 	// Revoking payload permission takes effect on an existing session.

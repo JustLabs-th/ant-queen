@@ -15,10 +15,12 @@ auth:
   issuer: "${OIDC_ISSUER}"
   client_id: "${OIDC_CLIENT_ID}"
   client_secret: "${OIDC_CLIENT_SECRET}"
+  owner_subjects: []
   admin_subjects: []
   payload_subjects: []
   # Keycloak groups / service clients (see docs/keycloak.md)
   groups_claim: groups
+  owner_groups: []
   admin_groups: []
   payload_groups: []
   service_audience: ""
