@@ -7,6 +7,8 @@
 /web/node_modules/
 /web/.next/
 /web/tsconfig.tsbuildinfo
+# Written by `next dev` on every start; not part of the project.
+/web/AGENTS.md
 /coverage.out
 
 /web/test-results/
