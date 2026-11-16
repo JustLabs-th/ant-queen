@@ -321,9 +321,10 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Gateway-Max-Tokens-Clamped", fmt.Sprintf("%d->%d", request.MaxTokens, model.MaxOutputTokens))
 		request.MaxTokens = model.MaxOutputTokens
 	}
-	// Raw byte count is a conservative admission heuristic, not a tokenizer.
-	if int64(len(raw)) > model.MaxInputTokens {
-		fail(400, "input_limit", "Request exceeds conservative input byte limit")
+	// A high estimate, not a tokenizer: it refuses only prompts that clearly do not fit, and
+	// the provider remains the authority on its exact context.
+	if est := provider.EstimateInputTokens(request); est > model.MaxInputTokens {
+		fail(400, "input_limit", fmt.Sprintf("Request is about %d input tokens, above this model's limit of %d", est, model.MaxInputTokens))
 		return
 	}
 	p, e := g.lookupProvider(ctx, model.Provider)

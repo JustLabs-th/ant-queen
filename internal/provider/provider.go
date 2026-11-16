@@ -479,3 +479,40 @@ func HasOutput(b []byte) bool {
 	}
 	return false
 }
+
+// EstimateInputTokens is a deliberately high estimate of a request's prompt tokens, used to
+// refuse requests that cannot fit the model before they reach the provider. It counts the
+// decoded text (so JSON escaping does not inflate it): ASCII at three characters per token,
+// below the usual four, and every other character as a token of its own, which covers Thai
+// and other scripts that tokenizers split finely. The provider's own tokenizer stays the
+// authority; this only catches requests that are clearly too large.
+func EstimateInputTokens(r Request) int64 {
+	var ascii, other, n int64
+	add := func(s string) {
+		for _, c := range s {
+			if c < 0x80 {
+				ascii++
+			} else {
+				other++
+			}
+		}
+	}
+	for _, m := range r.Messages {
+		n += 4 // role and message framing
+		if m.Content != nil {
+			add(*m.Content)
+		}
+		for _, t := range m.ToolCalls {
+			n += 4
+			add(t.Function.Name)
+			add(t.Function.Arguments)
+		}
+	}
+	for _, t := range r.Tools {
+		n += 8
+		add(t.Function.Name)
+		add(t.Function.Description)
+		add(string(t.Function.Parameters))
+	}
+	return n + (ascii+2)/3 + other
+}

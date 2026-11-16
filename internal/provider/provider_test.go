@@ -128,3 +128,23 @@ func TestFirstOutputIgnoresRoleAndUsageChunks(t *testing.T) {
 		}
 	}
 }
+
+func TestEstimateInputTokens(t *testing.T) {
+	text := func(s string) *string { return &s }
+	r := Request{Messages: []Message{{Role: "user", Content: text(strings.Repeat("abc", 1000))}}}
+	if got := EstimateInputTokens(r); got != 4+1000 {
+		t.Fatalf("ascii: got %d", got)
+	}
+	r.Messages[0].Content = text(strings.Repeat("สวัสดี", 100)) // 6 characters, 18 bytes each
+	if got := EstimateInputTokens(r); got != 4+600 {
+		t.Fatalf("thai: got %d", got)
+	}
+	r.Messages[0].Content = text(strings.Repeat("\"\n", 300)) // escapes in JSON count once
+	if got := EstimateInputTokens(r); got != 4+200 {
+		t.Fatalf("escaped: got %d", got)
+	}
+	r.Tools = []Tool{{Type: "function", Function: Function{Name: "read", Description: "Read a file", Parameters: json.RawMessage(`{"type":"object"}`)}}}
+	if got := EstimateInputTokens(r); got != 4+8+(600+4+11+17+2)/3 {
+		t.Fatalf("tools: got %d", got)
+	}
+}

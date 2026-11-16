@@ -97,7 +97,7 @@ Admission reserves:
 
 The key row and monthly period aggregate are locked transactionally. Simultaneous requests cannot independently reserve the same remaining budget. Periods are UTC calendar months, and settlement uses the original reservation period even across a month boundary. Budget 0 means unlimited monetary allowance, with usage still tracked. Zero-priced models cannot be used by budget-limited keys.
 
-Raw request bytes are used as a conservative input admission heuristic; this is not a provider tokenizer. The configured input reservation bound must reflect the selected provider/model. A provider reporting usage beyond the bound can exceed the estimated reservation, so this is not an invoice-grade hard spend cap.
+Admission refuses a request whose estimated input tokens exceed the model's `max_input_tokens` (`input_limit`). The estimate counts decoded message text, tool calls and tool definitions, ASCII at three characters per token and every other character as one token, so it errs high; it is not a provider tokenizer, and the provider still refuses prompts that exceed its real context. The configured input reservation bound must reflect the selected provider/model. A provider reporting usage beyond the bound can exceed the estimated reservation, so this is not an invoice-grade hard spend cap.
 
 Successful reported usage settles estimated costs and releases unused reservation. Interrupted/unknown usage conservatively consumes the reservation; retrying an upstream 5xx also retains an uncertainty estimate for that attempt. This prevents disconnects from silently freeing potentially charged spend, but can overestimate costs. Settlement is idempotent. Provider invoice reconciliation/manual balance correction is future work.
 
