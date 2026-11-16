@@ -130,7 +130,10 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 			list := []any{}
 			for _, n := range names {
 				if slices.Contains(k.Models, n) {
-					list = append(list, map[string]any{"id": n, "object": "model", "owned_by": "gateway"})
+					// context_window and max_output_tokens let clients size their prompts from the
+					// gateway instead of repeating the numbers in their own settings.
+					m := models[n]
+					list = append(list, map[string]any{"id": n, "object": "model", "owned_by": "gateway", "context_window": m.MaxInputTokens, "max_output_tokens": m.MaxOutputTokens})
 				}
 			}
 			body, _ = json.Marshal(map[string]any{"object": "list", "data": list})

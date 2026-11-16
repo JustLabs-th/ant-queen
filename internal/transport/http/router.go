@@ -53,6 +53,15 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		respond(w, map[string]string{"status": "ready"})
 	})
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin", http.StatusSeeOther) })
+	// Public discovery for desktop/CLI tools: where to sign in and where the API lives.
+	r.Get("/.well-known/ant-queen", func(w http.ResponseWriter, r *http.Request) {
+		if c.Auth.Mode != "oidc" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		respond(w, map[string]string{"issuer": c.Auth.Issuer, "client_id": c.Auth.DeviceClientID, "api_base": c.PublicURL + "/v1", "audience": c.Auth.ServiceAudience})
+	})
 	r.Get("/auth/login", auth.Login)
 	r.Get("/auth/callback", auth.Callback)
 	r.Post("/auth/backchannel-logout", auth.BackchannelLogout)

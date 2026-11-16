@@ -48,6 +48,9 @@ type Auth struct {
 	PayloadGroups []string `yaml:"payload_groups" json:"payload_groups"`
 	// ServiceAudience is the "aud" a bearer access token must carry (default: client_id).
 	ServiceAudience string `yaml:"service_audience" json:"service_audience"`
+	// DeviceClientID is the public Keycloak client desktop and CLI tools sign in with (device
+	// code). It is published at /.well-known/ant-queen so those tools need only the gateway URL.
+	DeviceClientID string `yaml:"device_client_id" json:"device_client_id"`
 	// ServiceClients lists OAuth clients (token "azp") whose client-credentials
 	// tokens act as Admin (not Owner) on /admin/api, e.g. ai-service or provisioning jobs.
 	ServiceClients []string `yaml:"service_clients" json:"service_clients"`
@@ -102,6 +105,9 @@ func Load(path string) (Config, error) {
 	}
 	if c.Auth.GroupsClaim == "" {
 		c.Auth.GroupsClaim = "groups"
+	}
+	if c.Auth.DeviceClientID == "" {
+		c.Auth.DeviceClientID = "ant-code"
 	}
 	if c.Auth.ServiceAudience == "" {
 		c.Auth.ServiceAudience = c.Auth.ClientID
