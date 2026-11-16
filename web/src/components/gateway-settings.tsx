@@ -23,6 +23,8 @@ type Client = {
 type Settings = Lists & {
   client: Client;
   capture_encryption: boolean;
+  /** Keep connector tool arguments and results with each /v1/mcp call. */
+  connector_capture: boolean;
   /** 0 means the value from the config file. */
   retention_days: number;
   config: Lists & {
@@ -188,6 +190,13 @@ function CurrentSettings({ settings }: { settings: Settings }) {
         : "New conversations are stored as plain text.",
     },
     {
+      name: "Capture connector payloads",
+      value: <strong>{settings.connector_capture ? "On" : "Off"}</strong>,
+      note: settings.connector_capture
+        ? "Connector tool arguments and results are kept with each call."
+        : "Only who called which connector tool, and the outcome.",
+    },
+    {
       name: "Keep conversations for",
       value: (
         <strong>
@@ -298,6 +307,22 @@ function ConversationSettings({ settings, canEdit, busy, save }: Props) {
             {on
               ? "Prompts, replies and tool traffic are encrypted with the gateway encryption key before they are written to the database and archive. Without that key they cannot be read, even from a stolen backup."
               : "New conversations are stored as plain text. Anyone who can read the database, the archive files or a backup can read them, without the gateway encryption key and without an audit record."}
+          </p>
+        </div>
+        <div className="option">
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={settings.connector_capture}
+              disabled={!canEdit || busy}
+              onChange={(e) => save({ connector_capture: e.target.checked })}
+            />
+            Capture connector payloads
+          </label>
+          <p className="hint">
+            {settings.connector_capture
+              ? "The arguments and results of connector tool calls (POST /v1/mcp) are kept with each call, encrypted when the setting above is on. They can hold whatever the connected systems return."
+              : "Connector tool calls record who called which tool, when, and whether it worked; not the arguments or the results."}
           </p>
         </div>
         <form

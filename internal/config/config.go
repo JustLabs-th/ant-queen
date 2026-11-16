@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"net/url"
 	"os"
 	"time"
@@ -23,6 +24,7 @@ type Config struct {
 	Providers       map[string]Provider `yaml:"providers" json:"providers"`
 	Models          map[string]Model    `yaml:"models" json:"models"`
 	Capture         Capture             `yaml:"capture" json:"capture"`
+	Connectors      Connectors          `yaml:"connectors" json:"connectors"`
 	MaxRequestBytes int64               `yaml:"max_request_bytes" json:"max_request_bytes"`
 	RequestTimeout  time.Duration       `yaml:"request_timeout" json:"request_timeout"`
 	HeaderTimeout   time.Duration       `yaml:"upstream_header_timeout" json:"upstream_header_timeout"`
@@ -76,6 +78,30 @@ type Model struct {
 	ThinkingBudget   int64 `yaml:"thinking_budget,omitempty" json:"thinking_budget,omitempty"`
 	DefaultMaxTokens int64 `yaml:"default_max_tokens,omitempty" json:"default_max_tokens,omitempty"`
 }
+
+// Connectors limits how the gateway reaches connector servers (POST /v1/mcp).
+type Connectors struct {
+	// Timeout bounds each upstream MCP request; MaxResponseBytes each upstream response.
+	Timeout          time.Duration `yaml:"timeout" json:"timeout"`
+	MaxResponseBytes int64         `yaml:"max_response_bytes" json:"max_response_bytes"`
+	// AllowedCIDRs lists private networks connectors may live in, e.g. "192.168.100.0/24".
+	// Without an entry, private, loopback, link-local and metadata addresses are refused.
+	AllowedCIDRs []string `yaml:"allowed_cidrs" json:"allowed_cidrs"`
+	// AllowInsecureLocalhost permits http:// to localhost, for development only.
+	AllowInsecureLocalhost bool `yaml:"allow_insecure_localhost" json:"allow_insecure_localhost"`
+}
+
+// WithDefaults fills unset limits: 30s and 1 MiB.
+func (c Connectors) WithDefaults() Connectors {
+	if c.Timeout == 0 {
+		c.Timeout = 30 * time.Second
+	}
+	if c.MaxResponseBytes == 0 {
+		c.MaxResponseBytes = 1 << 20
+	}
+	return c
+}
+
 type Capture struct {
 	RetentionDays int           `yaml:"retention_days" json:"retention_days"`
 	ArchiveAfter  time.Duration `yaml:"archive_after" json:"archive_after"`
@@ -135,12 +161,21 @@ func Load(path string) (Config, error) {
 	if c.Capture.RetentionDays == 0 {
 		c.Capture.RetentionDays = 30
 	}
+	c.Connectors = c.Connectors.WithDefaults()
 	if c.Capture.ArchiveAfter == 0 {
 		c.Capture.ArchiveAfter = time.Minute
 	}
 	return c, c.Validate()
 }
 func (c Config) Validate() error {
+	if c.Connectors.Timeout < 0 || c.Connectors.Timeout > 10*time.Minute || c.Connectors.MaxResponseBytes < 0 || c.Connectors.MaxResponseBytes > 64<<20 {
+		return errors.New("connectors: timeout up to 10m and max_response_bytes up to 64 MiB")
+	}
+	for _, cidr := range c.Connectors.AllowedCIDRs {
+		if _, e := netip.ParsePrefix(cidr); e != nil {
+			return fmt.Errorf("connectors.allowed_cidrs: %q is not a CIDR", cidr)
+		}
+	}
 	if c.Auth.Mode != "disabled" && c.Auth.Mode != "oidc" {
 		return errors.New("auth.mode must be disabled or oidc")
 	}

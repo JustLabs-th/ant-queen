@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { api, type Catalog, type Policy } from "@/lib/api";
+import { api, type Catalog, type Connector, type Policy } from "@/lib/api";
 import { formatNumber, money } from "@/lib/format";
 import { CloseIcon, ConfirmDialog, Empty, ErrorNote, PanelHeading } from "./ui";
 
@@ -23,11 +23,15 @@ export function PoliciesPanel({
   const [editing, setEditing] = useState<Editing>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<Policy | null>(null);
+  const [connectors, setConnectors] = useState<Connector[]>([]);
   const load = useCallback(async () => setPolicies(await api<Policy[]>("/policies")), []);
   useEffect(() => {
     const c = new AbortController();
     api<Policy[]>("/policies", { signal: c.signal })
       .then(setPolicies)
+      .catch((e) => !c.signal.aborted && setError(String(e)));
+    api<Connector[]>("/connectors", { signal: c.signal })
+      .then(setConnectors)
       .catch((e) => !c.signal.aborted && setError(String(e)));
     return () => c.abort();
   }, [generation]);
@@ -37,6 +41,7 @@ export function PoliciesPanel({
     const d = new FormData(e.currentTarget);
     const name = editing?.mode === "edit" ? editing.policy.name : normalize(String(d.get("name")));
     const models = d.getAll("models").map(String);
+    const allowedConnectors = d.getAll("connectors").map(String);
     if (models.length === 0) {
       setError("Pick at least one model.");
       return;
@@ -53,6 +58,7 @@ export function PoliciesPanel({
         body: JSON.stringify({
           name,
           allowed_models: models,
+          allowed_connectors: allowedConnectors,
           rpm: Number(d.get("rpm")),
           concurrency: Number(d.get("concurrency")),
           monthly_budget_microusd: Math.round(Number(d.get("budget") || 0) * 1e6),
@@ -115,6 +121,7 @@ export function PoliciesPanel({
               <tr>
                 <th>Group or client</th>
                 <th>Models</th>
+                <th>Connectors</th>
                 <th>Rate limits</th>
                 <th>Monthly budget, per person</th>
                 <th>
@@ -137,6 +144,22 @@ export function PoliciesPanel({
                         </span>
                       ))}
                     </span>
+                  </td>
+                  <td>
+                    {p.allowed_connectors.length ? (
+                      <span className="chips">
+                        {p.allowed_connectors.map((c) => (
+                          <span
+                            className={`chip ${connectors.some((x) => x.name === c) ? "" : "warn-text"}`}
+                            key={c}
+                          >
+                            {c}
+                          </span>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="hint">None</span>
+                    )}
                   </td>
                   <td>
                     {formatNumber(p.rpm)} per minute
@@ -208,6 +231,25 @@ export function PoliciesPanel({
                   {n}
                 </label>
               ))}
+            </fieldset>
+            <fieldset>
+              <legend>Connectors</legend>
+              {connectors.length ? (
+                connectors.map((c) => (
+                  <label className="checkbox" key={c.name}>
+                    <input
+                      name="connectors"
+                      type="checkbox"
+                      value={c.name}
+                      defaultChecked={current ? current.allowed_connectors.includes(c.name) : false}
+                    />
+                    {c.name}
+                    {c.enabled ? null : <span className="hint"> (off)</span>}
+                  </label>
+                ))
+              ) : (
+                <small className="hint">No connectors yet. An Owner adds them on Connectors.</small>
+              )}
             </fieldset>
             <div className="form-pair">
               <label className="field">

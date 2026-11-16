@@ -8,13 +8,13 @@ import (
 
 func TestMergePoliciesIsMostPermissive(t *testing.T) {
 	got, e := MergePolicies([]Policy{
-		{Name: "llm-users", Models: []string{"fast"}, RPM: 20, Concurrency: 1, Budget: 5_000_000},
-		{Name: "org-admins", Models: []string{"quality", "fast"}, RPM: 60, Concurrency: 4, Budget: 2_000_000},
+		{Name: "llm-users", Models: []string{"fast"}, RPM: 20, Concurrency: 1, Budget: 5_000_000, Connectors: []string{"rag"}},
+		{Name: "org-admins", Models: []string{"quality", "fast"}, RPM: 60, Concurrency: 4, Budget: 2_000_000, Connectors: []string{"jira", "rag"}},
 	})
 	if e != nil {
 		t.Fatal(e)
 	}
-	want := Policy{Name: "llm-users+org-admins", Models: []string{"fast", "quality"}, RPM: 60, Concurrency: 4, Budget: 5_000_000}
+	want := Policy{Name: "llm-users+org-admins", Models: []string{"fast", "quality"}, RPM: 60, Concurrency: 4, Budget: 5_000_000, Connectors: []string{"jira", "rag"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v want %+v", got, want)
 	}

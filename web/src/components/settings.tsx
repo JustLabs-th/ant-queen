@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { api, type Catalog, type Key, type Model } from "@/lib/api";
+import { api, type Catalog, type Connector, type Key, type Model } from "@/lib/api";
 import { formatNumber, money } from "@/lib/format";
 import { providerPresets } from "@/lib/providers";
 import { CloseIcon, ConfirmDialog, Empty, ErrorNote, PanelHeading } from "./ui";
@@ -841,3 +841,259 @@ const stated = (key: string, v: FormDataEntryValue | null) =>
   v === "yes" ? { [key]: true } : v === "no" ? { [key]: false } : {};
 const positive = (key: string, v: FormDataEntryValue | null) =>
   Number(v) > 0 ? { [key]: Number(v) } : {};
+
+/** Connectors: external MCP servers reached through /v1/mcp. Owners edit; everyone else reads. */
+export function ConnectorsPanel({ canEdit, generation }: { canEdit: boolean; generation: number }) {
+  const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    const c = new AbortController();
+    api<Connector[]>("/connectors", { signal: c.signal })
+      .then((v) => {
+        setConnectors(v);
+        setError("");
+      })
+      .catch((e) => !c.signal.aborted && setError(String(e)));
+    return () => c.abort();
+  }, [generation, reload]);
+  const current = editing ? connectors.find((c) => c.name === editing) : undefined;
+  async function put(name: string, body: Record<string, unknown>) {
+    setBusy(true);
+    try {
+      await api(`/connectors/${encodeURIComponent(name)}`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      setEditing(null);
+      setError("");
+      setReload((n) => n + 1);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="split">
+      <section className="panel split-main">
+        <PanelHeading
+          title="Connectors"
+          description="Ant Code calls these through POST /v1/mcp. Credentials are encrypted here and never sent to anyone's computer. Grant a connector to a group on Policies."
+        >
+          {canEdit && editing === null ? (
+            <button className="primary" onClick={() => setEditing("")}>
+              Add connector
+            </button>
+          ) : null}
+        </PanelHeading>
+        <ErrorNote error={error} />
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>URL</th>
+                <th>Credential</th>
+                <th>Status</th>
+                <th>
+                  <span className="visually-hidden">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {connectors.map((c) => (
+                <tr key={c.name}>
+                  <td>
+                    <strong>{c.name}</strong>
+                    <small>Remote MCP · tools appear as {c.name}__&lt;tool&gt;</small>
+                  </td>
+                  <td className="mono break">{c.url}</td>
+                  <td>{c.credential_configured ? "Saved" : <span className="hint">None</span>}</td>
+                  <td>
+                    {canEdit ? (
+                      <label className="checkbox">
+                        <input
+                          type="checkbox"
+                          checked={c.enabled}
+                          disabled={busy}
+                          aria-label={`${c.name} enabled`}
+                          onChange={(e) =>
+                            put(c.name, { kind: c.kind, url: c.url, enabled: e.target.checked })
+                          }
+                        />
+                        {c.enabled ? "On" : "Off"}
+                      </label>
+                    ) : c.enabled ? (
+                      "On"
+                    ) : (
+                      "Off"
+                    )}
+                  </td>
+                  <td>
+                    {canEdit ? (
+                      <div className="actions end">
+                        <button onClick={() => setEditing(c.name)}>Edit</button>
+                        <button onClick={() => setDeleting(c.name)}>Delete</button>
+                      </div>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {connectors.length === 0 && !error ? (
+          <Empty title="No connectors yet.">
+            <p>Add a remote MCP server, then grant it to a group on Policies.</p>
+          </Empty>
+        ) : null}
+      </section>
+      {editing !== null ? (
+        <aside className="panel side-panel" aria-labelledby="connector-form-title">
+          <ConnectorForm
+            key={editing}
+            name={editing}
+            current={current}
+            busy={busy}
+            onCancel={() => setEditing(null)}
+            onSave={(name, body) => put(name, body)}
+          />
+        </aside>
+      ) : null}
+      {deleting ? (
+        <ConfirmDialog
+          title={`Delete connector ${deleting}?`}
+          confirmLabel="Delete connector"
+          busy={busy}
+          onCancel={() => setDeleting(null)}
+          onConfirm={async () => {
+            setBusy(true);
+            try {
+              await api(`/connectors/${encodeURIComponent(deleting)}`, { method: "DELETE" });
+              setError("");
+              setReload((n) => n + 1);
+            } catch (e) {
+              setError(String(e));
+            } finally {
+              setBusy(false);
+              setDeleting(null);
+            }
+          }}
+        >
+          <p>
+            Its tools disappear from Ant Code and its saved credential is deleted. A connector that
+            a policy still grants cannot be deleted; remove it from the policy first.
+          </p>
+        </ConfirmDialog>
+      ) : null}
+    </div>
+  );
+}
+
+function ConnectorForm({
+  name,
+  current,
+  busy,
+  onCancel,
+  onSave,
+}: {
+  name: string;
+  current?: Connector;
+  busy: boolean;
+  onCancel: () => void;
+  onSave: (name: string, body: Record<string, unknown>) => Promise<void>;
+}) {
+  const adding = !name;
+  const [removeCredential, setRemoveCredential] = useState(false);
+  return (
+    <form
+      className="stack"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const d = new FormData(e.currentTarget);
+        const credential = String(d.get("credential") ?? "");
+        await onSave(adding ? String(d.get("name")) : name, {
+          kind: "remote_mcp",
+          url: String(d.get("url")),
+          enabled: d.get("enabled") === "on",
+          ...(removeCredential ? { credential: "" } : credential ? { credential } : {}),
+        });
+      }}
+    >
+      <div className="side-head">
+        <h2 id="connector-form-title">{adding ? "Add connector" : `Edit ${name}`}</h2>
+        <button type="button" className="icon" aria-label="Close" onClick={onCancel}>
+          <CloseIcon />
+        </button>
+      </div>
+      <label className="field">
+        Name
+        <input
+          name="name"
+          required
+          pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}"
+          title="letters, digits, - and _ (max 64), no double underscore"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="rag…"
+          defaultValue={name}
+          readOnly={!adding}
+        />
+        <small>Tools show up in Ant Code as name__tool, so keep it short.</small>
+      </label>
+      <label className="field">
+        MCP server URL
+        <input
+          name="url"
+          type="url"
+          required
+          spellCheck={false}
+          placeholder="https://tools.example/mcp"
+          defaultValue={current?.url}
+        />
+        <small>
+          https only. Servers on the internal network need their range in connectors.allowed_cidrs.
+        </small>
+      </label>
+      <label className="field">
+        Credential
+        <input
+          name="credential"
+          type="password"
+          autoComplete="off"
+          disabled={removeCredential}
+          placeholder={
+            current?.credential_configured ? "Leave empty to keep the saved credential…" : "Token…"
+          }
+        />
+        <small>Sent to the server as Authorization: Bearer. Never shown again.</small>
+      </label>
+      {current?.credential_configured ? (
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={removeCredential}
+            onChange={(e) => setRemoveCredential(e.target.checked)}
+          />
+          Remove the saved credential
+        </label>
+      ) : null}
+      <label className="checkbox">
+        <input name="enabled" type="checkbox" defaultChecked={current ? current.enabled : true} />
+        Enabled
+      </label>
+      <div className="actions">
+        <button className="primary" disabled={busy}>
+          {busy ? "Saving…" : "Save connector"}
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}

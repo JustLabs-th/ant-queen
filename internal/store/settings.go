@@ -16,6 +16,7 @@ const (
 	PayloadGroupsKey     = "payload_groups"
 	ServiceClientsKey    = "service_clients"
 	ClientKey            = "client"
+	ConnectorCaptureKey  = "connector_capture"
 )
 
 // ClientSettings are what Ant Code reads from GET /v1/client-config. Empty values leave the
@@ -50,6 +51,9 @@ type Settings struct {
 	PayloadGroups  []string       `json:"payload_groups"`
 	ServiceClients []string       `json:"service_clients"`
 	Client         ClientSettings `json:"client"`
+	// ConnectorCapture stores connector tool arguments and results with each /v1/mcp call
+	// (sealed when capture_encryption is on). Off by default: only who called what, and the outcome.
+	ConnectorCapture bool `json:"connector_capture"`
 }
 
 // captureEncryptedSQL is the current capture mode as an SQL expression: on unless an
@@ -108,6 +112,8 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.ServiceClients
 		case ClientKey:
 			target = &out.Client
+		case ConnectorCaptureKey:
+			target = &out.ConnectorCapture
 		default:
 			continue
 		}

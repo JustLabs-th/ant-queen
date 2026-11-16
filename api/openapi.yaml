@@ -83,6 +83,133 @@ paths:
           description: No access policy
         '503':
           description: Infrastructure unavailable
+  /v1/mcp:
+    post:
+      summary: MCP server over the caller's connectors (streamable HTTP, JSON responses, stateless)
+      description: One JSON-RPC 2.0 request per POST. Methods initialize, ping, tools/list and
+        tools/call; notifications get 202 with no body. Tools are named <connector>__<tool>.
+        Same authentication as /v1/chat/completions. See docs/architecture.md, Connectors.
+      security:
+      - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc:
+                  const: '2.0'
+                id: {}
+                method:
+                  type: string
+                params:
+                  type: object
+      responses:
+        '200':
+          description: JSON-RPC response (result or error).
+        '202':
+          description: Notification accepted.
+        '401':
+          description: Authentication required
+        '403':
+          description: No access policy
+        '405':
+          description: Only POST is supported
+        '413':
+          description: Message too large
+        '429':
+          description: Rate or concurrency limit exceeded (tools/call)
+  /admin/api/connectors:
+    get:
+      summary: List connectors (any signed-in role); credentials are never returned
+      security:
+      - admin: []
+      responses:
+        '200':
+          description: Array of Connector.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Connector'
+        '401':
+          description: Authentication required
+  /admin/api/connectors/{name}:
+    put:
+      summary: Create or change a connector (Owner, audited)
+      security:
+      - admin: []
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'
+      - name: X-Gateway-Admin
+        in: header
+        required: true
+        schema:
+          type: string
+          const: '1'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              additionalProperties: false
+              properties:
+                kind:
+                  enum: [remote_mcp]
+                url:
+                  type: string
+                  description: https URL of the MCP endpoint
+                enabled:
+                  type: boolean
+                  default: true
+                credential:
+                  type: string
+                  description: Sent upstream as an Authorization Bearer token. Omit to keep the
+                    stored one; an empty string removes it.
+      responses:
+        '200':
+          description: The saved Connector.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Connector'
+        '400':
+          description: Invalid name, kind or URL
+        '403':
+          description: Owner and X-Gateway-Admin required
+    delete:
+      summary: Delete a connector (Owner, audited)
+      security:
+      - admin: []
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Gateway-Admin
+        in: header
+        required: true
+        schema:
+          type: string
+          const: '1'
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          description: No such connector
+        '409':
+          description: Still granted by a policy or an API key
   /admin/api/me:
     get:
       summary: Current principal and auth mode
@@ -702,6 +829,25 @@ components:
           type: integer
           minimum: 0
           description: 0 means unlimited
+    Connector:
+      type: object
+      properties:
+        name:
+          type: string
+        kind:
+          enum: [remote_mcp]
+        url:
+          type: string
+        enabled:
+          type: boolean
+        credential_configured:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
     Settings:
       type: object
       description: Settings an Owner changes in the Admin UI. In a PUT every field is optional
@@ -742,6 +888,9 @@ components:
           items:
             type: string
             maxLength: 200
+        connector_capture:
+          type: boolean
+          description: Keep connector tool arguments and results with each /v1/mcp call (default false).
         client:
           type: object
           description: Ant Code settings served on /v1/client-config. A PUT replaces the whole object.

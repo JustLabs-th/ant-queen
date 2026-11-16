@@ -41,23 +41,25 @@ func ID() string           { return rand.Text() }
 func Hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 type Key struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Prefix      string     `json:"prefix"`
-	Owner       *string    `json:"owner_user_id"`
-	Models      []string   `json:"allowed_models"`
-	RPM         int        `json:"rpm"`
-	Concurrency int        `json:"concurrency"`
-	Budget      int64      `json:"monthly_budget_microusd"`
-	RevokedAt   *time.Time `json:"revoked_at"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Prefix      string   `json:"prefix"`
+	Owner       *string  `json:"owner_user_id"`
+	Models      []string `json:"allowed_models"`
+	RPM         int      `json:"rpm"`
+	Concurrency int      `json:"concurrency"`
+	Budget      int64    `json:"monthly_budget_microusd"`
+	// Connectors this key may call through /v1/mcp (from the policy for SSO identities).
+	Connectors []string   `json:"allowed_connectors"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+	CreatedAt  time.Time  `json:"created_at"`
 }
 
-const keyColumns = `id,name,prefix,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd,revoked_at,created_at`
+const keyColumns = `id,name,prefix,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors,revoked_at,created_at`
 
 func scanKey(row pgx.Row) (Key, error) {
 	var k Key
-	e := row.Scan(&k.ID, &k.Name, &k.Prefix, &k.Owner, &k.Models, &k.RPM, &k.Concurrency, &k.Budget, &k.RevokedAt, &k.CreatedAt)
+	e := row.Scan(&k.ID, &k.Name, &k.Prefix, &k.Owner, &k.Models, &k.RPM, &k.Concurrency, &k.Budget, &k.Connectors, &k.RevokedAt, &k.CreatedAt)
 	return k, e
 }
 func (s *Store) FindKey(ctx context.Context, token string) (Key, error) {

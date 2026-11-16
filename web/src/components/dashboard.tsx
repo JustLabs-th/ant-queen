@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import { api, APIError, roleLabel, type Catalog, type Principal } from "@/lib/api";
 import type { PlaygroundDraft } from "@/lib/inference";
 import { hrefWith, useUrlState, type ParamPatch } from "@/lib/url-state";
-import { KeysPanel, ModelsPanel, ProvidersPanel } from "./settings";
+import { ConnectorsPanel, KeysPanel, ModelsPanel, ProvidersPanel } from "./settings";
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
 import { OverviewPanel } from "./overview";
@@ -23,6 +23,7 @@ type View =
   | "audit"
   | "providers"
   | "models"
+  | "connectors"
   | "settings";
 const pages: Record<View, { name: string; description: string }> = {
   overview: {
@@ -56,6 +57,11 @@ const pages: Record<View, { name: string; description: string }> = {
     name: "Models",
     description: "Aliases your apps call, mapped to provider models and token prices.",
   },
+  connectors: {
+    name: "Connectors",
+    description:
+      "External tool servers Ant Code reaches through the gateway. Credentials stay here.",
+  },
   settings: {
     name: "Settings",
     description: "Gateway-wide settings, such as how conversations are stored.",
@@ -64,7 +70,7 @@ const pages: Record<View, { name: string; description: string }> = {
 const groups: { name: string; views: View[]; admin?: boolean }[] = [
   { name: "Traffic", views: ["overview", "requests", "playground"] },
   { name: "Access", views: ["keys", "policies", "people", "audit"], admin: true },
-  { name: "Setup", views: ["providers", "models"] },
+  { name: "Setup", views: ["providers", "models", "connectors"] },
   { name: "Settings", views: ["settings"], admin: true },
 ];
 // Filters that follow you between Overview and Requests; everything else belongs to one view.
@@ -291,6 +297,8 @@ export function Dashboard() {
             <ProvidersPanel catalog={catalog} canEdit={owner} onChange={refresh} />
           ) : view === "models" ? (
             <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
+          ) : view === "connectors" ? (
+            <ConnectorsPanel canEdit={owner} generation={generation} />
           ) : view === "settings" ? (
             <SettingsPanel canEdit={owner} generation={generation} catalog={catalog} />
           ) : view === "people" ? (

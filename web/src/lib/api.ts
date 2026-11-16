@@ -42,6 +42,18 @@ export type Policy = {
   rpm: number;
   concurrency: number;
   monthly_budget_microusd: number;
+  /** Connectors the matching identities may call through /v1/mcp. */
+  allowed_connectors: string[];
+};
+/** An external tool server reached through /v1/mcp. The credential itself is never returned. */
+export type Connector = {
+  name: string;
+  kind: "remote_mcp";
+  url: string;
+  enabled: boolean;
+  credential_configured: boolean;
+  created_at: string;
+  updated_at: string;
 };
 export type Model = {
   provider: string;

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -44,14 +45,18 @@ func authFailure(e error) (int, string, string) {
 }
 
 type Gateway struct {
-	Tokens   TokenKeys
-	TTFT     prometheus.Histogram
-	Config   config.Config
-	Store    *store.Store
-	Quota    *quota.Limiter
-	Client   *http.Client
-	Requests *prometheus.CounterVec
-	Latency  prometheus.Histogram
+	Tokens TokenKeys
+	TTFT   prometheus.Histogram
+	Config config.Config
+	Store  *store.Store
+	Quota  *quota.Limiter
+	// Connector (MCP) state: the cached tool lists and the SSRF-checked HTTP client.
+	mcpTools      toolCache
+	mcpClient     *http.Client
+	mcpClientOnce sync.Once
+	Client        *http.Client
+	Requests      *prometheus.CounterVec
+	Latency       prometheus.Histogram
 }
 
 func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Registry) *Gateway {
@@ -67,6 +72,7 @@ func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Regi
 	reg.MustRegister(g.Requests, g.Latency, g.TTFT)
 	return g
 }
+
 // lookupProvider prefers operator config; otherwise it uses a provider added in the Admin UI.
 func (g *Gateway) lookupProvider(ctx context.Context, name string) (config.Provider, error) {
 	if p, ok := g.Config.Providers[name]; ok {
@@ -171,6 +177,7 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }
+
 // ClientConfig gives Ant Code the company's settings for the caller (see store.ClientSettings),
 // plus how conversations are kept so the app can tell people. It is authenticated like
 // /v1/models and is not captured: it carries no conversation.

@@ -19,10 +19,12 @@ type Policy struct {
 	RPM         int      `json:"rpm"`
 	Concurrency int      `json:"concurrency"`
 	Budget      int64    `json:"monthly_budget_microusd"`
+	// Connectors the matching identities may call through /v1/mcp.
+	Connectors []string `json:"allowed_connectors"`
 }
 
 func (s *Store) Policies(ctx context.Context) ([]Policy, error) {
-	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd FROM policies ORDER BY name`)
+	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors FROM policies ORDER BY name`)
 	if e != nil {
 		return nil, e
 	}
@@ -30,7 +32,7 @@ func (s *Store) Policies(ctx context.Context) ([]Policy, error) {
 	out := []Policy{}
 	for rows.Next() {
 		var p Policy
-		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget); e != nil {
+		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget, &p.Connectors); e != nil {
 			return nil, e
 		}
 		out = append(out, p)
@@ -39,9 +41,12 @@ func (s *Store) Policies(ctx context.Context) ([]Policy, error) {
 }
 
 func (s *Store) PutPolicy(ctx context.Context, p Policy) error {
-	_, e := s.DB.Exec(ctx, `INSERT INTO policies(name,allowed_models,rpm,concurrency,monthly_budget_microusd) VALUES($1,$2,$3,$4,$5)
-ON CONFLICT(name) DO UPDATE SET allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,updated_at=now()`,
-		p.Name, p.Models, p.RPM, p.Concurrency, p.Budget)
+	if p.Connectors == nil {
+		p.Connectors = []string{}
+	}
+	_, e := s.DB.Exec(ctx, `INSERT INTO policies(name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors) VALUES($1,$2,$3,$4,$5,$6)
+ON CONFLICT(name) DO UPDATE SET allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,allowed_connectors=EXCLUDED.allowed_connectors,updated_at=now()`,
+		p.Name, p.Models, p.RPM, p.Concurrency, p.Budget, p.Connectors)
 	return e
 }
 
@@ -54,19 +59,24 @@ func (s *Store) DeletePolicy(ctx context.Context, name string) error {
 }
 
 // MergePolicies combines matching policies, most permissive first: union of
-// models, highest rate and concurrency, and unlimited budget (0) if any policy
-// is unlimited.
+// models and connectors, highest rate and concurrency, and unlimited budget (0)
+// if any policy is unlimited.
 func MergePolicies(ps []Policy) (Policy, error) {
 	if len(ps) == 0 {
 		return Policy{}, ErrNoPolicy
 	}
-	out := Policy{Budget: ps[0].Budget}
+	out := Policy{Budget: ps[0].Budget, Connectors: []string{}}
 	names := make([]string, 0, len(ps))
 	for _, p := range ps {
 		names = append(names, p.Name)
 		for _, m := range p.Models {
 			if !slices.Contains(out.Models, m) {
 				out.Models = append(out.Models, m)
+			}
+		}
+		for _, c := range p.Connectors {
+			if !slices.Contains(out.Connectors, c) {
+				out.Connectors = append(out.Connectors, c)
 			}
 		}
 		out.RPM = max(out.RPM, p.RPM)
@@ -78,6 +88,7 @@ func MergePolicies(ps []Policy) (Policy, error) {
 		}
 	}
 	slices.Sort(out.Models)
+	slices.Sort(out.Connectors)
 	out.Name = strings.Join(names, "+")
 	return out, nil
 }
@@ -87,7 +98,7 @@ func (s *Store) ResolvePolicy(ctx context.Context, names []string) (Policy, erro
 	if len(names) == 0 {
 		return Policy{}, ErrNoPolicy
 	}
-	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd FROM policies WHERE name=ANY($1)`, names)
+	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors FROM policies WHERE name=ANY($1)`, names)
 	if e != nil {
 		return Policy{}, e
 	}
@@ -95,7 +106,7 @@ func (s *Store) ResolvePolicy(ctx context.Context, names []string) (Policy, erro
 	var ps []Policy
 	for rows.Next() {
 		var p Policy
-		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget); e != nil {
+		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget, &p.Connectors); e != nil {
 			return Policy{}, e
 		}
 		ps = append(ps, p)
@@ -111,9 +122,9 @@ func (s *Store) ResolvePolicy(ctx context.Context, names []string) (Policy, erro
 // knows, so it can never authenticate as an API key; an administrator can still revoke it.
 func (s *Store) IdentityKey(ctx context.Context, id, name string, owner *string, p Policy) (Key, error) {
 	unusable := Hash("sso-unusable:" + ID() + ID())
-	k, e := scanKey(s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,allowed_models,rpm,concurrency,monthly_budget_microusd,owner_user_id) VALUES($1,$2,'sso',$3,$4,$5,$6,$7,$8)
-ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,owner_user_id=EXCLUDED.owner_user_id
-RETURNING `+keyColumns, id, name, unusable, p.Models, p.RPM, p.Concurrency, p.Budget, owner))
+	k, e := scanKey(s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,allowed_models,rpm,concurrency,monthly_budget_microusd,owner_user_id,allowed_connectors) VALUES($1,$2,'sso',$3,$4,$5,$6,$7,$8,$9)
+ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,allowed_models=EXCLUDED.allowed_models,allowed_connectors=EXCLUDED.allowed_connectors,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,owner_user_id=EXCLUDED.owner_user_id
+RETURNING `+keyColumns, id, name, unusable, p.Models, p.RPM, p.Concurrency, p.Budget, owner, connectorsOrEmpty(p.Connectors)))
 	if e != nil {
 		return Key{}, e
 	}
@@ -121,4 +132,11 @@ RETURNING `+keyColumns, id, name, unusable, p.Models, p.RPM, p.Concurrency, p.Bu
 		return Key{}, ErrRevoked
 	}
 	return k, nil
+}
+
+func connectorsOrEmpty(c []string) []string {
+	if c == nil {
+		return []string{}
+	}
+	return c
 }

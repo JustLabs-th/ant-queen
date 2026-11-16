@@ -19,6 +19,7 @@ import (
 
 	"ant-queen/internal/capture"
 	"ant-queen/internal/config"
+	"ant-queen/internal/gateway"
 	"ant-queen/internal/identity"
 	"ant-queen/internal/store"
 )
@@ -120,6 +121,16 @@ func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if len(in.Connectors) > 100 {
+		http.Error(w, "too many connectors", 400)
+		return
+	}
+	for _, c := range in.Connectors {
+		if _, e := a.Store.Connector(r.Context(), c); e != nil {
+			http.Error(w, "unknown connector", 400)
+			return
+		}
+	}
 	if !a.audit(w, r, "policy.put", in.Name) {
 		return
 	}
@@ -179,6 +190,7 @@ func (a *Admin) RotateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, map[string]string{"token": token})
 }
+
 // providerMap returns operator-config providers plus those added from the UI, with source and key status only.
 func (a *Admin) providerMap(ctx context.Context) (map[string]config.Provider, map[string]map[string]any, error) {
 	full := map[string]config.Provider{}
@@ -275,6 +287,97 @@ func (a *Admin) DeleteProvider(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 	}
 }
+
+// connectorName is the provider rule without "." and "__": a connector name prefixes its tool
+// names as <connector>__<tool>, which must stay unambiguous and survive clients that keep only
+// [A-Za-z0-9_-] in tool names.
+var connectorName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+func validConnectorName(n string) bool {
+	return connectorName.MatchString(n) && !strings.Contains(n, "__") && !strings.HasSuffix(n, "_")
+}
+
+func (a *Admin) Connectors(w http.ResponseWriter, r *http.Request) {
+	v, e := a.Store.Connectors(r.Context())
+	if e != nil {
+		http.Error(w, "connectors unavailable", 503)
+		return
+	}
+	respond(w, v)
+}
+
+// PutConnector creates or changes a connector (Owner). The credential is sealed and never
+// returned: omit it to keep the stored one, send "" to remove it.
+func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	var in struct {
+		Kind       string  `json:"kind"`
+		URL        string  `json:"url"`
+		Enabled    *bool   `json:"enabled"`
+		Credential *string `json:"credential"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Kind == "" {
+		in.Kind = "remote_mcp"
+	}
+	in.URL = strings.TrimSpace(in.URL)
+	switch {
+	case !validConnectorName(name):
+		http.Error(w, "invalid connector name: letters, digits, - and _ (max 64), no \"__\", not ending in _", 400)
+		return
+	case in.Kind != "remote_mcp":
+		http.Error(w, "invalid connector kind: remote_mcp is the only kind", 400)
+		return
+	case in.Credential != nil && len(*in.Credential) > 8192:
+		http.Error(w, "credential too long", 400)
+		return
+	}
+	if e := gateway.NewConnectorNet(a.Config.Connectors).CheckURL(in.URL); e != nil {
+		http.Error(w, "invalid connector URL: "+e.Error(), 400)
+		return
+	}
+	enabled := in.Enabled == nil || *in.Enabled
+	credential := "kept"
+	if in.Credential != nil {
+		credential = "set"
+		if *in.Credential == "" {
+			credential = "removed"
+		}
+	}
+	if !a.audit(w, r, "connector.put", fmt.Sprintf("%s enabled=%t credential=%s", name, enabled, credential)) {
+		return
+	}
+	if e := a.Store.PutConnector(r.Context(), store.Connector{Name: name, Kind: in.Kind, URL: in.URL, Enabled: enabled}, in.Credential); e != nil {
+		http.Error(w, "connector update failed", 503)
+		return
+	}
+	c, e := a.Store.Connector(r.Context(), name)
+	if e != nil {
+		http.Error(w, "connector update failed", 503)
+		return
+	}
+	respond(w, c)
+}
+
+func (a *Admin) DeleteConnector(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if !a.audit(w, r, "connector.delete", name) {
+		return
+	}
+	switch e := a.Store.DeleteConnector(r.Context(), name); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(e, store.ErrInUse):
+		http.Error(w, "connector is granted by a policy or an API key; remove it there first", 409)
+	case e != nil:
+		http.Error(w, "connector delete failed", 503)
+	default:
+		w.WriteHeader(204)
+	}
+}
+
 func (a *Admin) PutModel(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	if len(name) < 1 || len(name) > 120 {
@@ -476,6 +579,7 @@ func (a *Admin) settingsView(v store.Settings) map[string]any {
 	}
 	return map[string]any{
 		"capture_encryption": v.CaptureEncryption,
+		"connector_capture":  v.ConnectorCapture,
 		"retention_days":     v.RetentionDays,
 		"owner_groups":       list(v.OwnerGroups),
 		"admin_groups":       list(v.AdminGroups),
@@ -584,13 +688,14 @@ func cleanNames(field string, in []string) ([]string, error) {
 // role mapping applies at each person's next sign-in, and to SSO tokens on their next request.
 func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		CaptureEncryption *bool     `json:"capture_encryption"`
-		RetentionDays     *int      `json:"retention_days"`
-		OwnerGroups       *[]string `json:"owner_groups"`
-		AdminGroups       *[]string `json:"admin_groups"`
-		PayloadGroups     *[]string `json:"payload_groups"`
-		ServiceClients    *[]string `json:"service_clients"`
+		CaptureEncryption *bool                 `json:"capture_encryption"`
+		RetentionDays     *int                  `json:"retention_days"`
+		OwnerGroups       *[]string             `json:"owner_groups"`
+		AdminGroups       *[]string             `json:"admin_groups"`
+		PayloadGroups     *[]string             `json:"payload_groups"`
+		ServiceClients    *[]string             `json:"service_clients"`
 		Client            *store.ClientSettings `json:"client"`
+		ConnectorCapture  *bool                 `json:"connector_capture"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -636,6 +741,13 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 			v = nil
 		}
 		changes = append(changes, change{l.key, "settings." + l.key, strings.Join(names, ","), v})
+	}
+	if in.ConnectorCapture != nil {
+		action := "settings.connector_capture_off"
+		if *in.ConnectorCapture {
+			action = "settings.connector_capture_on"
+		}
+		changes = append(changes, change{store.ConnectorCaptureKey, action, fmt.Sprint(*in.ConnectorCapture), *in.ConnectorCapture})
 	}
 	if in.Client != nil {
 		c, e := a.cleanClient(r.Context(), *in.Client)

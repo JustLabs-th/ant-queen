@@ -20,6 +20,7 @@ type ApiKey struct {
 	MonthlyBudgetMicrousd int64              `json:"monthly_budget_microusd"`
 	RevokedAt             pgtype.Timestamptz `json:"revoked_at"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	AllowedConnectors     []string           `json:"allowed_connectors"`
 }
 
 type AuditEvent struct {
@@ -55,10 +56,43 @@ type CaptureEvent struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+type Connector struct {
+	Name             string             `json:"name"`
+	Kind             string             `json:"kind"`
+	Url              string             `json:"url"`
+	Enabled          bool               `json:"enabled"`
+	CredentialSealed []byte             `json:"credential_sealed"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type LogoutToken struct {
+	JtiHash string             `json:"jti_hash"`
+	SeenAt  pgtype.Timestamptz `json:"seen_at"`
+}
+
 type ModelAlias struct {
 	Name      string             `json:"name"`
 	Config    []byte             `json:"config"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type Policy struct {
+	Name                  string             `json:"name"`
+	AllowedModels         []string           `json:"allowed_models"`
+	Rpm                   int32              `json:"rpm"`
+	Concurrency           int32              `json:"concurrency"`
+	MonthlyBudgetMicrousd int64              `json:"monthly_budget_microusd"`
+	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+	AllowedConnectors     []string           `json:"allowed_connectors"`
+}
+
+type Provider struct {
+	Name         string             `json:"name"`
+	Type         string             `json:"type"`
+	BaseUrl      string             `json:"base_url"`
+	ApiKeySealed []byte             `json:"api_key_sealed"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Request struct {
@@ -82,6 +116,7 @@ type Request struct {
 	LastActivityAt pgtype.Timestamptz `json:"last_activity_at"`
 	FirstOutputAt  pgtype.Timestamptz `json:"first_output_at"`
 	Operation      string             `json:"operation"`
+	Encrypted      bool               `json:"encrypted"`
 }
 
 type RequestAttempt struct {
@@ -100,6 +135,12 @@ type Session struct {
 	TokenHash string             `json:"token_hash"`
 	UserID    string             `json:"user_id"`
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+type Setting struct {
+	Key       string             `json:"key"`
+	Value     []byte             `json:"value"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type UsageLedger struct {
