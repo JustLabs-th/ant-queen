@@ -133,7 +133,20 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 					// context_window and max_output_tokens let clients size their prompts from the
 					// gateway instead of repeating the numbers in their own settings.
 					m := models[n]
-					list = append(list, map[string]any{"id": n, "object": "model", "owned_by": "gateway", "context_window": m.MaxInputTokens, "max_output_tokens": m.MaxOutputTokens})
+					entry := map[string]any{"id": n, "object": "model", "owned_by": "gateway", "context_window": m.MaxInputTokens, "max_output_tokens": m.MaxOutputTokens}
+					// Capabilities and client defaults, only when the alias states them.
+					for k, v := range map[string]*bool{"images": m.Images, "pdf": m.PDF, "thinking": m.Thinking} {
+						if v != nil {
+							entry[k] = *v
+						}
+					}
+					if m.ThinkingBudget > 0 {
+						entry["thinking_budget"] = m.ThinkingBudget
+					}
+					if m.DefaultMaxTokens > 0 {
+						entry["default_max_tokens"] = m.DefaultMaxTokens
+					}
+					list = append(list, entry)
 				}
 			}
 			body, _ = json.Marshal(map[string]any{"object": "list", "data": list})
@@ -157,6 +170,50 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+// ClientConfig gives Ant Code the company's settings for the caller (see store.ClientSettings),
+// plus how conversations are kept so the app can tell people. It is authenticated like
+// /v1/models and is not captured: it carries no conversation.
+func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	w.Header().Set("Cache-Control", "no-store")
+	k, e := g.findKey(ctx, token(r))
+	if e != nil {
+		status, code, message := authFailure(e)
+		writeError(w, status, code, message)
+		return
+	}
+	s, e := g.Store.Settings(ctx)
+	if e != nil {
+		writeError(w, 503, "settings_unavailable", "Settings are unavailable")
+		return
+	}
+	c := s.Client
+	// Only a model this caller may use; otherwise the app picks from its own list.
+	if !slices.Contains(k.Models, c.DefaultModel) {
+		c.DefaultModel = ""
+	}
+	if c.DenyRules == nil {
+		c.DenyRules = []string{}
+	}
+	days := s.RetentionDays
+	if days == 0 {
+		days = g.Config.Capture.RetentionDays
+	}
+	b, _ := json.Marshal(map[string]any{
+		"default_model":      c.DefaultModel,
+		"default_mode":       c.DefaultMode,
+		"max_mode":           c.MaxMode,
+		"max_steps":          c.MaxSteps,
+		"deny_rules":         c.DenyRules,
+		"instructions":       c.Instructions,
+		"notice":             c.Notice,
+		"retention_days":     days,
+		"capture_encryption": s.CaptureEncryption,
+	})
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(b)
 }
 func errorBody(code, message string) []byte {
 	b, _ := json.Marshal(map[string]any{"error": map[string]string{"type": "gateway_error", "code": code, "message": message}})

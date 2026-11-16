@@ -481,6 +481,7 @@ func (a *Admin) settingsView(v store.Settings) map[string]any {
 		"admin_groups":       list(v.AdminGroups),
 		"payload_groups":     list(v.PayloadGroups),
 		"service_clients":    list(v.ServiceClients),
+		"client":             clientView(v.Client),
 		"config": map[string]any{
 			"auth_mode":       c.Mode,
 			"groups_claim":    c.GroupsClaim,
@@ -494,6 +495,64 @@ func (a *Admin) settingsView(v store.Settings) map[string]any {
 			"admin_subjects": len(c.AdminSubjects),
 		},
 	}
+}
+
+func clientView(c store.ClientSettings) store.ClientSettings {
+	if c.DenyRules == nil {
+		c.DenyRules = []string{}
+	}
+	return c
+}
+
+// permissionModes lists Ant Code's modes from most to least restrictive.
+var permissionModes = []string{"plan", "default", "accept-edits", "auto"}
+
+// clientRule is the shape of an Ant Code allow/deny rule; the app parses the pattern itself.
+var clientRule = regexp.MustCompile(`^(shell|read|write|fetch|mcp)\(.+\)$`)
+
+// cleanClient validates and tidies the Ant Code settings.
+func (a *Admin) cleanClient(ctx context.Context, c store.ClientSettings) (store.ClientSettings, error) {
+	c.DefaultModel = strings.TrimSpace(c.DefaultModel)
+	if c.DefaultModel != "" {
+		if _, e := a.Store.Model(ctx, c.DefaultModel); e != nil {
+			return c, fmt.Errorf("client.default_model: no model alias %q", c.DefaultModel)
+		}
+	}
+	for _, m := range []*string{&c.DefaultMode, &c.MaxMode} {
+		*m = strings.TrimSpace(*m)
+		if *m != "" && !slices.Contains(permissionModes, *m) {
+			return c, fmt.Errorf("client: mode %q is not one of %s", *m, strings.Join(permissionModes, ", "))
+		}
+	}
+	if c.DefaultMode != "" && c.MaxMode != "" && slices.Index(permissionModes, c.DefaultMode) > slices.Index(permissionModes, c.MaxMode) {
+		return c, errors.New("client: the default mode is less restrictive than the most permissive mode allowed")
+	}
+	if c.MaxSteps < 0 || c.MaxSteps > 1000 {
+		return c, errors.New("client.max_steps: 1 to 1000, or 0 for the app default")
+	}
+	if len(c.DenyRules) > 100 {
+		return c, errors.New("client.deny_rules: at most 100 rules")
+	}
+	rules := []string{}
+	for _, r := range c.DenyRules {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		if len(r) > 500 || !clientRule.MatchString(r) {
+			return c, fmt.Errorf("client.deny_rules: %q is not a rule like shell(curl *), read(**/.env), write(<glob>), fetch(<domain>) or mcp(<server>)", r)
+		}
+		if !slices.Contains(rules, r) {
+			rules = append(rules, r)
+		}
+	}
+	c.DenyRules = rules
+	c.Instructions = strings.TrimSpace(c.Instructions)
+	c.Notice = strings.TrimSpace(c.Notice)
+	if len(c.Instructions) > 20000 || len(c.Notice) > 4000 {
+		return c, errors.New("client: instructions are at most 20000 characters and the notice at most 4000")
+	}
+	return c, nil
 }
 
 // cleanNames trims entries, drops a leading "/" (Keycloak group paths), and rejects empty,
@@ -531,6 +590,7 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 		AdminGroups       *[]string `json:"admin_groups"`
 		PayloadGroups     *[]string `json:"payload_groups"`
 		ServiceClients    *[]string `json:"service_clients"`
+		Client            *store.ClientSettings `json:"client"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -576,6 +636,14 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 			v = nil
 		}
 		changes = append(changes, change{l.key, "settings." + l.key, strings.Join(names, ","), v})
+	}
+	if in.Client != nil {
+		c, e := a.cleanClient(r.Context(), *in.Client)
+		if e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		}
+		changes = append(changes, change{store.ClientKey, "settings.client", "default_model:" + c.DefaultModel + " modes:" + c.DefaultMode + "/" + c.MaxMode + fmt.Sprintf(" max_steps:%d deny_rules:%d", c.MaxSteps, len(c.DenyRules)), c})
 	}
 	if len(changes) == 0 {
 		http.Error(w, "no settings given", 400)

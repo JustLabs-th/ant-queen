@@ -15,18 +15,41 @@ const (
 	AdminGroupsKey       = "admin_groups"
 	PayloadGroupsKey     = "payload_groups"
 	ServiceClientsKey    = "service_clients"
+	ClientKey            = "client"
 )
+
+// ClientSettings are what Ant Code reads from GET /v1/client-config. Empty values leave the
+// app's own defaults in place. The app applies them itself, so they are company policy for
+// people using the official build, not a security boundary: the gateway still enforces
+// models, rates, budgets and logging.
+type ClientSettings struct {
+	// DefaultModel is the alias new chats start with, when the person may use it.
+	DefaultModel string `json:"default_model"`
+	// DefaultMode is the permission mode new chats start in; MaxMode the least restrictive one
+	// a person may switch to. Modes from most to least restrictive: plan, default, accept-edits, auto.
+	DefaultMode string `json:"default_mode"`
+	MaxMode     string `json:"max_mode"`
+	// MaxSteps caps the agent's steps per turn; 0 leaves the app default.
+	MaxSteps int `json:"max_steps"`
+	// DenyRules are added to every person's deny rules, e.g. "read(**/.env)" or "shell(curl *)".
+	DenyRules []string `json:"deny_rules"`
+	// Instructions are appended to the system prompt of every chat.
+	Instructions string `json:"instructions"`
+	// Notice is shown to people when they sign in, e.g. what is recorded and who can read it.
+	Notice string `json:"notice"`
+}
 
 // Settings are the values set in the Admin UI. Lists add to the operator config rather than
 // replace it, so config (for example owner_subjects) always remains a way back in.
 type Settings struct {
 	CaptureEncryption bool `json:"capture_encryption"`
 	// RetentionDays overrides capture.retention_days for new requests; 0 means the config value.
-	RetentionDays  int      `json:"retention_days"`
-	OwnerGroups    []string `json:"owner_groups"`
-	AdminGroups    []string `json:"admin_groups"`
-	PayloadGroups  []string `json:"payload_groups"`
-	ServiceClients []string `json:"service_clients"`
+	RetentionDays  int            `json:"retention_days"`
+	OwnerGroups    []string       `json:"owner_groups"`
+	AdminGroups    []string       `json:"admin_groups"`
+	PayloadGroups  []string       `json:"payload_groups"`
+	ServiceClients []string       `json:"service_clients"`
+	Client         ClientSettings `json:"client"`
 }
 
 // captureEncryptedSQL is the current capture mode as an SQL expression: on unless an
@@ -83,6 +106,8 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.PayloadGroups
 		case ServiceClientsKey:
 			target = &out.ServiceClients
+		case ClientKey:
+			target = &out.Client
 		default:
 			continue
 		}

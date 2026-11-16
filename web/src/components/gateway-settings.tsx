@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
-import { api } from "@/lib/api";
+import { api, type Catalog } from "@/lib/api";
 import { ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
 
 type Lists = {
@@ -10,7 +10,18 @@ type Lists = {
   service_clients: string[];
 };
 type ListKey = keyof Lists;
+/** What Ant Code reads from /v1/client-config. Empty values leave the app's own defaults. */
+type Client = {
+  default_model: string;
+  default_mode: string;
+  max_mode: string;
+  max_steps: number;
+  deny_rules: string[];
+  instructions: string;
+  notice: string;
+};
 type Settings = Lists & {
+  client: Client;
   capture_encryption: boolean;
   /** 0 means the value from the config file. */
   retention_days: number;
@@ -53,7 +64,15 @@ const lines = (s: string) =>
     .filter(Boolean);
 
 /** Gateway-wide settings. Everyone with Admin can read them; only an Owner can change them. */
-export function SettingsPanel({ canEdit, generation }: { canEdit: boolean; generation: number }) {
+export function SettingsPanel({
+  canEdit,
+  generation,
+  catalog,
+}: {
+  canEdit: boolean;
+  generation: number;
+  catalog: Catalog;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -105,6 +124,14 @@ export function SettingsPanel({ canEdit, generation }: { canEdit: boolean; gener
       <RoleSettings
         key={JSON.stringify(settings)}
         settings={settings}
+        canEdit={canEdit}
+        busy={busy}
+        save={save}
+      />
+      <ClientSettingsCard
+        key={`client-${JSON.stringify(settings.client)}`}
+        settings={settings}
+        models={Object.keys(catalog.models).sort()}
         canEdit={canEdit}
         busy={busy}
         save={save}
@@ -434,4 +461,164 @@ function RoleSettings({ settings, canEdit, busy, save }: Props) {
 function FromConfig({ names }: { names: string[] }): ReactNode {
   if (!names.length) return null;
   return <>From the config file: {names.join(", ")}.</>;
+}
+
+const modes: { value: string; label: string }[] = [
+  { value: "plan", label: "Plan (read-only)" },
+  { value: "default", label: "Ask before changes" },
+  { value: "accept-edits", label: "Accept edits" },
+  { value: "auto", label: "Auto" },
+];
+
+/** Company settings Ant Code reads at sign-in and whenever its window regains focus. */
+function ClientSettingsCard({
+  settings,
+  models,
+  canEdit,
+  busy,
+  save,
+}: Props & { models: string[] }) {
+  const c = settings.client;
+  const [draft, setDraft] = useState({ ...c, deny_rules: c.deny_rules.join("\n") });
+  const set = (patch: Partial<typeof draft>) => setDraft({ ...draft, ...patch });
+  const next: Client = {
+    ...draft,
+    max_steps: Number(draft.max_steps) || 0,
+    deny_rules: lines(draft.deny_rules),
+  };
+  const changed = JSON.stringify(next) !== JSON.stringify(c);
+  const modeIndex = (m: string) => modes.findIndex((x) => x.value === m);
+  const modesValid =
+    !next.default_mode ||
+    !next.max_mode ||
+    modeIndex(next.default_mode) <= modeIndex(next.max_mode);
+  const days = settings.retention_days || settings.config.retention_days;
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Ant Code"
+        description="Company settings the Ant Code app reads when someone signs in and whenever its window regains focus. Leave a value empty to keep the app's own default."
+      />
+      <div className="settings-body">
+        <form
+          className="stack"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (changed && modesValid) await save({ client: next });
+          }}
+        >
+          <label className="field">
+            Model new chats start with
+            <select
+              value={draft.default_model}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ default_model: e.target.value })}
+            >
+              <option value="">The first model the person may use</option>
+              {models.map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+            <small>Ignored for anyone whose policy does not allow this model.</small>
+          </label>
+          <div className="form-pair">
+            <label className="field">
+              Permission mode new chats start in
+              <select
+                value={draft.default_mode}
+                disabled={!canEdit || busy}
+                onChange={(e) => set({ default_mode: e.target.value })}
+              >
+                <option value="">App default (ask before changes)</option>
+                {modes.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Most permissive mode allowed
+              <select
+                value={draft.max_mode}
+                disabled={!canEdit || busy}
+                onChange={(e) => set({ max_mode: e.target.value })}
+              >
+                <option value="">Any mode</option>
+                {modes.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {!modesValid ? (
+            <p className="warn-text">
+              The starting mode must not be more permissive than the most permissive mode allowed.
+            </p>
+          ) : null}
+          <label className="field">
+            Most steps per turn
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={1000}
+              placeholder="App default"
+              value={draft.max_steps || ""}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ max_steps: Number(e.target.value) || 0 })}
+            />
+          </label>
+          <label className="field">
+            Deny rules for everyone
+            <textarea
+              rows={4}
+              spellCheck={false}
+              placeholder={"read(**/.env)\nshell(curl *)"}
+              value={draft.deny_rules}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ deny_rules: e.target.value })}
+            />
+            <small>
+              One per line: shell(command), read(glob), write(glob), fetch(domain) or mcp(server).
+              They add to each person's own rules.
+            </small>
+          </label>
+          <label className="field">
+            Company instructions
+            <textarea
+              rows={5}
+              placeholder="Added to every chat, for example coding standards or what must not be sent to the model."
+              value={draft.instructions}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ instructions: e.target.value })}
+            />
+          </label>
+          <label className="field">
+            Notice shown in the app
+            <textarea
+              rows={3}
+              placeholder={`Leave empty to say that conversations are recorded and kept for ${days} days.`}
+              value={draft.notice}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ notice: e.target.value })}
+            />
+          </label>
+          {canEdit ? (
+            <div className="actions">
+              <button className="primary" disabled={busy || !changed || !modesValid}>
+                Save Ant Code settings
+              </button>
+            </div>
+          ) : null}
+        </form>
+        <p className="hint">
+          The app applies these itself, so they guide people using the company build; they are not a
+          security boundary. Models, rate limits, budgets and logging are enforced by the gateway.
+        </p>
+      </div>
+    </section>
+  );
 }

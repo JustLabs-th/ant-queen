@@ -675,6 +675,11 @@ function ModelEditor({
             max_output_tokens: Number(d.get("output")),
             input_usd_per_million: Number(d.get("input_price")),
             output_usd_per_million: Number(d.get("output_price")),
+            ...stated("images", d.get("images")),
+            ...stated("pdf", d.get("pdf")),
+            ...stated("thinking", d.get("thinking")),
+            ...positive("thinking_budget", d.get("thinking_budget")),
+            ...positive("default_max_tokens", d.get("default_max_tokens")),
           });
         } finally {
           setBusy(false);
@@ -770,6 +775,43 @@ function ModelEditor({
           />
         </label>
       </div>
+      <fieldset className="stack">
+        <legend>For Ant Code</legend>
+        <small className="hint">
+          What the model accepts, so the app does not send what it cannot read. Leave a value unset
+          to let the app decide.
+        </small>
+        <div className="form-pair">
+          <Capability name="images" label="Images" value={model?.images} />
+          <Capability name="pdf" label="PDF files" value={model?.pdf} />
+        </div>
+        <div className="form-pair">
+          <Capability name="thinking" label="Thinking / reasoning" value={model?.thinking} />
+          <label className="field">
+            Thinking budget (tokens)
+            <input
+              name="thinking_budget"
+              type="number"
+              inputMode="numeric"
+              min="1"
+              placeholder="Unset"
+              defaultValue={model?.thinking_budget || ""}
+            />
+          </label>
+        </div>
+        <label className="field">
+          Default max output tokens
+          <input
+            name="default_max_tokens"
+            type="number"
+            inputMode="numeric"
+            min="1"
+            placeholder="Unset"
+            defaultValue={model?.default_max_tokens || ""}
+          />
+          <small>At most the max output tokens above.</small>
+        </label>
+      </fieldset>
       <div className="actions">
         <button className="primary" disabled={busy}>
           {busy ? "Saving…" : "Save alias"}
@@ -781,3 +823,21 @@ function ModelEditor({
     </form>
   );
 }
+
+/** A yes / no / unset choice; unset leaves the decision to the client. */
+function Capability({ name, label, value }: { name: string; label: string; value?: boolean }) {
+  return (
+    <label className="field">
+      {label}
+      <select name={name} defaultValue={value === undefined ? "" : value ? "yes" : "no"}>
+        <option value="">Unset</option>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+      </select>
+    </label>
+  );
+}
+const stated = (key: string, v: FormDataEntryValue | null) =>
+  v === "yes" ? { [key]: true } : v === "no" ? { [key]: false } : {};
+const positive = (key: string, v: FormDataEntryValue | null) =>
+  Number(v) > 0 ? { [key]: Number(v) } : {};

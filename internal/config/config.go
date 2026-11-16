@@ -67,6 +67,14 @@ type Model struct {
 	MaxOutputTokens     int64   `yaml:"max_output_tokens" json:"max_output_tokens"`
 	InputUSDPerMillion  float64 `yaml:"input_usd_per_million" json:"input_usd_per_million"`
 	OutputUSDPerMillion float64 `yaml:"output_usd_per_million" json:"output_usd_per_million"`
+	// What the model accepts, for clients such as Ant Code (published on /v1/models).
+	// Nil means not stated, so the client keeps its own default.
+	Images   *bool `yaml:"images,omitempty" json:"images,omitempty"`
+	PDF      *bool `yaml:"pdf,omitempty" json:"pdf,omitempty"`
+	Thinking *bool `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+	// ThinkingBudget and DefaultMaxTokens are client defaults in tokens; 0 means not stated.
+	ThinkingBudget   int64 `yaml:"thinking_budget,omitempty" json:"thinking_budget,omitempty"`
+	DefaultMaxTokens int64 `yaml:"default_max_tokens,omitempty" json:"default_max_tokens,omitempty"`
 }
 type Capture struct {
 	RetentionDays int           `yaml:"retention_days" json:"retention_days"`
@@ -188,6 +196,9 @@ func (c Config) Validate() error {
 		}
 		if m.Model == "" || m.MaxInputTokens < 1 || m.MaxOutputTokens < 1 || m.InputUSDPerMillion < 0 || m.OutputUSDPerMillion < 0 || math.IsNaN(m.InputUSDPerMillion) || math.IsNaN(m.OutputUSDPerMillion) || math.IsInf(m.InputUSDPerMillion, 0) || math.IsInf(m.OutputUSDPerMillion, 0) || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
 			return fmt.Errorf("invalid model %s", name)
+		}
+		if m.ThinkingBudget < 0 || m.ThinkingBudget >= m.MaxOutputTokens || m.DefaultMaxTokens < 0 || m.DefaultMaxTokens > m.MaxOutputTokens || (m.ThinkingBudget > 0 && m.Thinking != nil && !*m.Thinking) {
+			return fmt.Errorf("invalid client defaults for model %s", name)
 		}
 	}
 	return nil

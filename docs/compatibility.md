@@ -16,6 +16,10 @@ The gateway implements a strict subset of OpenAI Chat Completions. It is not a t
 | stream_options.include_usage | Upstream usage requested for accounting | Usage chunk emitted when requested |
 | /v1/models | Lists allowed gateway aliases | Same catalog |
 
+Each `/v1/models` entry also carries gateway extensions that OpenAI clients ignore: `context_window` and `max_output_tokens` always, and `images`, `pdf`, `thinking`, `thinking_budget` and `default_max_tokens` only when the alias states them (Models page, "For Ant Code").
+
+`GET /v1/client-config` (same authentication as `/v1/models`, not captured) returns the company settings for Ant Code set on the Settings page: `default_model` (empty unless the caller may use it), `default_mode`, `max_mode`, `max_steps`, `deny_rules`, `instructions`, `notice`, plus `retention_days` and `capture_encryption` so the app can tell people how conversations are kept. `GET /.well-known/ant-queen` (no authentication) gives the issuer, sign-in client and API base.
+
 Required fields: `model` (gateway alias), `messages` (nonempty array). Message roles are system, user, assistant or tool. Content is a string or null for assistant tool-call messages. Tools must be of type function. max_tokens defaults to min(1024, configured model output cap). A larger max_tokens is clamped to the model cap (not rejected) and the response carries `X-Gateway-Max-Tokens-Clamped: <requested>-><applied>`; the captured client request keeps the original value.
 
 Unknown fields, image/audio content arrays, multiple completions, structured response_format, parallel_tool_calls, logprobs, provider-native reasoning/thinking, Responses API, embeddings, native Anthropic Messages endpoints and multimodal endpoints are outside Phase 1. Unknown request fields are rejected, not silently stripped. Unsupported Anthropic response blocks/events terminate conversion and mark the request incomplete.

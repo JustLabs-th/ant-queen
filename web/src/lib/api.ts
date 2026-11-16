@@ -50,6 +50,12 @@ export type Model = {
   max_output_tokens: number;
   input_usd_per_million: number;
   output_usd_per_million: number;
+  /** What the model accepts, for clients such as Ant Code; absent means not stated. */
+  images?: boolean;
+  pdf?: boolean;
+  thinking?: boolean;
+  thinking_budget?: number;
+  default_max_tokens?: number;
 };
 export type Catalog = {
   models: Record<string, Model>;

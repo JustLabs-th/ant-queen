@@ -1,0 +1,96 @@
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"ant-queen/internal/store"
+)
+
+// Ant Code reads model capabilities from /v1/models and company settings from
+// /v1/client-config; an Owner sets both in the Admin UI.
+func TestClientConfigAndModelCapabilities(t *testing.T) {
+	f := newFixture(t, nil)
+
+	// Capabilities on an alias: invalid client defaults are refused, valid ones published.
+	base := `"provider":"openai","model":"mock-openai","max_input_tokens":10000,"max_output_tokens":1000,"input_usd_per_million":1,"output_usd_per_million":2`
+	for _, bad := range []string{`"default_max_tokens":2000`, `"thinking_budget":1000`, `"thinking":false,"thinking_budget":100`} {
+		if status, b, _ := f.call("PUT", "/admin/api/models/fast", "", "{"+base+","+bad+"}", true); status != 400 {
+			t.Fatalf("%s accepted: %d %s", bad, status, b)
+		}
+	}
+	if status, b, _ := f.call("PUT", "/admin/api/models/fast", "", "{"+base+`,"images":false,"pdf":true,"thinking":true,"thinking_budget":500,"default_max_tokens":800}`, true); status != 200 {
+		t.Fatalf("save alias: %d %s", status, b)
+	}
+	status, b, _ := f.call("GET", "/v1/models", f.token, "", false)
+	if status != 200 {
+		t.Fatalf("%d %s", status, b)
+	}
+	var list struct {
+		Data []map[string]any `json:"data"`
+	}
+	if e := json.Unmarshal(b, &list); e != nil {
+		t.Fatal(e)
+	}
+	for _, m := range list.Data {
+		switch m["id"] {
+		case "fast":
+			if m["images"] != false || m["pdf"] != true || m["thinking"] != true || m["thinking_budget"] != 500.0 || m["default_max_tokens"] != 800.0 || m["context_window"] != 10000.0 {
+				t.Fatalf("fast: %v", m)
+			}
+		case "quality":
+			for _, k := range []string{"images", "pdf", "thinking", "thinking_budget", "default_max_tokens"} {
+				if _, ok := m[k]; ok {
+					t.Fatalf("quality states %s without being told: %v", k, m)
+				}
+			}
+		}
+	}
+
+	// Client settings: validated, then served to the key's holder.
+	for _, bad := range []string{
+		`{"client":{"default_model":"nope"}}`,
+		`{"client":{"default_mode":"yolo"}}`,
+		`{"client":{"default_mode":"auto","max_mode":"default"}}`,
+		`{"client":{"max_steps":5000}}`,
+		`{"client":{"deny_rules":["rm -rf"]}}`,
+		`{"client":{"notice":"` + strings.Repeat("x", 4001) + `"}}`,
+	} {
+		if status, b, _ := f.call("PUT", "/admin/api/settings", "", bad, true); status != 400 {
+			t.Fatalf("%.80s accepted: %d %s", bad, status, b)
+		}
+	}
+	if status, b, _ = f.call("GET", "/v1/client-config", "", "", false); status != 401 {
+		t.Fatalf("anonymous client config: %d %s", status, b)
+	}
+	if status, b, _ = f.call("GET", "/v1/client-config", f.token, "", false); status != 200 || !strings.Contains(string(b), `"deny_rules":[]`) || !strings.Contains(string(b), `"retention_days":30`) || !strings.Contains(string(b), `"capture_encryption":true`) {
+		t.Fatalf("defaults: %d %s", status, b)
+	}
+	settings := `{"client":{"default_model":"quality","default_mode":"default","max_mode":"accept-edits","max_steps":40,"deny_rules":[" read(**/.env) ","shell(curl *)","read(**/.env)",""],"instructions":" Follow the house style. ","notice":"Conversations are recorded."}}`
+	if status, b, _ = f.call("PUT", "/admin/api/settings", "", settings, true); status != 200 || !strings.Contains(string(b), `"deny_rules":["read(**/.env)","shell(curl *)"]`) {
+		t.Fatalf("save client settings: %d %s", status, b)
+	}
+	var c map[string]any
+	status, b, _ = f.call("GET", "/v1/client-config", f.token, "", false)
+	if status != 200 || json.Unmarshal(b, &c) != nil {
+		t.Fatalf("%d %s", status, b)
+	}
+	if c["default_model"] != "quality" || c["default_mode"] != "default" || c["max_mode"] != "accept-edits" || c["max_steps"] != 40.0 || c["instructions"] != "Follow the house style." || c["notice"] != "Conversations are recorded." {
+		t.Fatalf("client config: %v", c)
+	}
+
+	// A key that may not use the default model is not pointed at it.
+	_, other, e := f.rt.Store.CreateKey(context.Background(), store.Key{Name: "fast-only", Models: []string{"fast"}, RPM: 10, Concurrency: 1})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if status, b, _ = f.call("GET", "/v1/client-config", other, "", false); status != 200 || !strings.Contains(string(b), `"default_model":""`) {
+		t.Fatalf("fast-only key: %d %s", status, b)
+	}
+	var audited int
+	if e := f.rt.Store.DB.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE action='settings.client'`).Scan(&audited); e != nil || audited != 1 {
+		t.Fatalf("audit rows %d %v", audited, e)
+	}
+}

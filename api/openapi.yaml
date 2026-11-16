@@ -68,6 +68,21 @@ paths:
           description: Permission denied
         '503':
           description: Infrastructure unavailable
+  /v1/client-config:
+    get:
+      summary: Company settings for Ant Code (gateway key or SSO token; not captured)
+      security:
+      - bearer: []
+      responses:
+        '200':
+          description: The Owner's Ant Code settings for this caller, plus retention_days and
+            capture_encryption. default_model is empty unless the caller may use it.
+        '401':
+          description: Authentication required
+        '403':
+          description: No access policy
+        '503':
+          description: Infrastructure unavailable
   /admin/api/me:
     get:
       summary: Current principal and auth mode
@@ -727,6 +742,33 @@ components:
           items:
             type: string
             maxLength: 200
+        client:
+          type: object
+          description: Ant Code settings served on /v1/client-config. A PUT replaces the whole object.
+          additionalProperties: false
+          properties:
+            default_model:
+              type: string
+            default_mode:
+              enum: ['', plan, default, accept-edits, auto]
+            max_mode:
+              enum: ['', plan, default, accept-edits, auto]
+            max_steps:
+              type: integer
+              minimum: 0
+              maximum: 1000
+            deny_rules:
+              type: array
+              maxItems: 100
+              items:
+                type: string
+                maxLength: 500
+            instructions:
+              type: string
+              maxLength: 20000
+            notice:
+              type: string
+              maxLength: 4000
         config:
           type: object
           readOnly: true

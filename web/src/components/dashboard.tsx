@@ -292,7 +292,7 @@ export function Dashboard() {
           ) : view === "models" ? (
             <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
           ) : view === "settings" ? (
-            <SettingsPanel canEdit={owner} generation={generation} />
+            <SettingsPanel canEdit={owner} generation={generation} catalog={catalog} />
           ) : view === "people" ? (
             <UsersPanel key={generation} currentID={me.id} canEdit={owner} />
           ) : (

@@ -67,6 +67,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Post("/auth/backchannel-logout", auth.BackchannelLogout)
 	r.With(auth.Middleware, auth.CSRF).Post("/auth/logout", auth.Logout)
 	r.Get("/v1/models", g.Models)
+	r.Get("/v1/client-config", g.ClientConfig)
 	r.Post("/v1/chat/completions", g.Chat)
 	r.With(auth.Middleware, identity.Admin).Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	r.Route("/admin/api", func(r chi.Router) {
