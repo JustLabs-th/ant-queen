@@ -6,6 +6,7 @@ Self-hosted LLM gateway ด้วย Go (`net/http` + chi) พร้อม Next.
 
 - OpenAI-compatible `/v1/chat/completions` และ `/v1/models`
 - OpenAI / Anthropic adapters: text, JSON responses, SSE และ function tool calls
+- Providers (OpenAI-compatible / Anthropic) เพิ่มผ่าน Admin UI ได้ทันที พร้อม preset ของ provider ยอดนิยมและ local servers; API key เก็บแบบเข้ารหัส
 - Model aliases ที่แก้ไขผ่าน Admin UI/API และบันทึกใน PostgreSQL
 - API keys แบบ hash: สร้าง, หมุน, revoke, model allowlist, RPM, concurrency และ monthly budget
 - **SSO optional**: `auth.mode: disabled` เข้า Admin ได้ทันที; `oidc` ใช้ SSO พร้อม session และ role
@@ -31,13 +32,22 @@ docker compose --env-file .env -f deploy/compose.yaml up --build
 
 เปิด [Admin UI](http://localhost:8080/admin) ได้ทันทีโดยไม่ต้อง login ค่าเริ่มต้น bind port ไว้ที่ loopback และ SSO ปิดอยู่
 
-1. ใส่ provider credentials ใน `.env` และ restart gateway เมื่อแก้ค่า
-2. ในหน้า Models เปลี่ยน placeholder เป็น model ID ที่บัญชี provider ของคุณเข้าถึงได้ และตั้งราคา USD / million tokens
+1. ในหน้า **Providers** กด Add provider แล้วเลือก preset (หรือ Custom) ใส่ชื่อ, base URL และ API key ไม่ต้อง restart
+2. ในหน้า **Models** สร้าง alias ที่ชี้ไป provider นั้นด้วย model ID ที่บัญชีของคุณเข้าถึงได้ และตั้งราคา USD / million tokens
 3. ในหน้า API keys สร้าง key พร้อม model allowlist, RPM, concurrency และ budget
 4. เก็บ credential ที่แสดงครั้งเดียว แล้วนำไปใช้กับ client ของคุณ
 
-Provider credentials มาจาก environment/config ของ operator; UI ไม่ส่งหรืออ่าน credentials กลับมา
 ค่า budget `0` หมายถึงไม่จำกัดวงเงิน; keys ที่มี budget ต้องใช้ model ที่ตั้งราคาแล้ว
+
+### Providers
+
+Provider มาได้จาก 2 ที่:
+
+- **Admin UI** (แนะนำ): เพิ่ม แก้ และลบได้เฉพาะ **Owner** (Admin และ Viewer เห็นรายการแต่แก้ไม่ได้) API key ถูกเข้ารหัสด้วย AES-256-GCM ด้วย `GATEWAY_ENCRYPTION_KEY` ก่อนเก็บใน PostgreSQL และไม่ถูกส่งกลับไปที่ UI อีก เมื่อแก้ provider เดิมโดยเว้นช่อง API key ว่าง key เดิมจะถูกเก็บไว้ ลบ provider ที่ model alias ยังใช้อยู่ไม่ได้
+- **Config ของ operator** (`providers:` ใน YAML, key จาก `.env`): ใช้เมื่ออยากให้ credentials อยู่นอกฐานข้อมูล ถ้าชื่อซ้ำกับ provider ใน UI ค่าจาก config จะชนะ และในหน้า Providers จะแสดงเป็น `config` ซึ่งแก้จาก UI ไม่ได้
+
+ชื่อ provider ใช้ตัวอักษร, ตัวเลข, `.`, `-` และ `_` ได้ไม่เกิน 64 ตัว ส่วน local servers (Ollama, vLLM, LM Studio, llama.cpp) ใน preset ชี้ไปที่ `host.docker.internal` เพราะ gateway รันใน container ถ้า endpoint ไม่ต้องใช้ auth ให้ใส่ API key เป็นค่าใดก็ได้ เช่น `none`
+ถ้า provider อยู่ในเครือข่ายภายในที่ใช้ชื่อโฮสต์หรือ CA ขององค์กร ต้องเพิ่ม `extra_hosts` และ mount CA ให้ container ของ gateway (ดูตัวอย่างใน `deploy/compose.local.yaml`)
 
 ```sh
 # ตั้ง GATEWAY_API_KEY ผ่าน shell/session ของคุณก่อน
@@ -49,6 +59,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 ดู `.env.example` และ `configs/example.yaml` สำหรับค่าทั้งหมด Compose ใช้ `configs/example.yaml`; การรันด้วย Go โดยตรงใช้ `configs/local.yaml`
 Model config ใน YAML seed เฉพาะ aliases ที่ยังไม่มี การแก้ aliases ที่มีอยู่ให้ใช้ Admin UI/API
+`providers:` และ `models:` ใน YAML ว่างได้ (`{}`) เมื่อจัดการทั้งหมดผ่าน Admin UI
 
 ## รันด้วย Go / Node โดยตรง
 
@@ -156,6 +167,7 @@ go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 - **Inspector** อ่านบทสนทนา, attempts, timing, function arguments/results และ JSON/events ได้ ใช้ Open in Playground เพื่อนำ request มาเป็น draft โดยไม่ส่งซ้ำทันที
 - **Playground** ใส่ gateway API key ที่มีสิทธิ์ใช้ alias (เก็บเฉพาะในหน้านี้), ปรับ system/user message และ parameters แล้วกด Run request รองรับ Stop generation และ Continue conversation; tool calls แสดงผลให้ตรวจสอบ ไม่ได้ execute tools อัตโนมัติ
 - cURL command ใช้ `$GATEWAY_API_KEY` แทน credential จริง ส่วน JSON ขั้นสูงต้องกด Apply JSON ก่อน Run
+- **Providers** แสดง provider ทั้งจาก UI และ config พร้อมสถานะว่ามี API key แล้วหรือยัง Owner เพิ่มจาก preset หรือ Custom ได้ (ดู [Providers](#providers))
 - **Policies** กำหนดว่า IdP group หรือ `client:<client id>` ใดเรียก `/v1` ด้วย token ของตัวเองได้ เลือก models, rate limit และงบต่อคน ถ้าไม่มี policy ที่ตรง token จะถูกปฏิเสธ
 - Rotate, Revoke, ลบ policy และลบ provider ต้องยืนยันใน dialog ที่บอกผลกระทบก่อนทุกครั้ง
 - ธีมตามระบบ (สว่าง/มืด) หรือเลือกเองได้ที่ตัวเลือกธีมบนแถบด้านบน ฟอนต์ถูกดาวน์โหลดตอน build และเสิร์ฟจาก console เอง ไม่มี request ไป Google ตอนใช้งาน

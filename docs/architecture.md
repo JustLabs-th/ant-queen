@@ -8,7 +8,7 @@ flowchart LR
   Browser --> Gateway
   Gateway --> UI[Next.js Admin]
   Gateway <--> IdP[Optional OIDC]
-  Gateway --> Providers[OpenAI / Anthropic]
+  Gateway --> Providers[OpenAI-compatible / Anthropic]
   Gateway --> PostgreSQL
   Gateway --> Redis
   PostgreSQL --> Worker
@@ -40,6 +40,15 @@ The same domain serves `/admin`, `/admin/api`, `/auth` and `/v1`. Next.js only r
 Viewer can read catalog, overview and request metadata. Reading payload requires its own permission. Key/config/user/audit administration requires Admin. Mutations require `X-Gateway-Admin: 1`; an Origin header, when present, must match the configured public origin. No cross-origin browser API access is enabled.
 
 API key authentication is independent of SSO. Credentials use random tokens and only their SHA-256 hashes and display prefixes are retained. A rotation invalidates the previous token immediately. Request ownership follows the key's optional user owner; anonymous keys have no owner account.
+
+## Providers
+
+Providers come from two sources, merged at request time:
+
+- **Operator config** (`providers:` in YAML, secrets from the environment). These win over a UI provider with the same name and are read-only in the UI.
+- **Admin UI** (`providers` table). Only an Owner may create, change or delete them (`PUT`/`DELETE /admin/api/providers/{name}`). The API key is sealed with AES-256-GCM under the gateway encryption key, with `provider:<name>` as associated data, so a sealed key cannot be moved to another provider row. It is decrypted only when a request is sent upstream and is never returned by the admin API, which reports only whether a key is saved. Saving without a key keeps the existing one. A provider still referenced by a model alias cannot be deleted.
+
+Model aliases and their limits/prices live in PostgreSQL; YAML `models:` only seeds missing aliases, and both `providers:` and `models:` may be empty when everything is managed in the UI. A provider that cannot be resolved or decrypted fails the request with 503 `provider_unavailable`.
 
 ## Request lifecycle and capture guarantees
 
