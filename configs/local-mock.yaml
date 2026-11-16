@@ -1,4 +1,4 @@
-# Local run against deploy/mock-llm. Used by deploy/compose.local.yaml.
+# Local run. Used by deploy/compose.local.yaml.
 listen: "127.0.0.1:8080"
 public_url: "http://localhost:8080"
 web_url: "http://127.0.0.1:3000"
@@ -11,38 +11,27 @@ upstream_header_timeout: 60s
 max_retries: 1
 
 auth:
-  mode: disabled
-  # Only required in oidc mode. Subjects identify accounts within this issuer.
-  issuer: "${OIDC_ISSUER}"
-  client_id: "${OIDC_CLIENT_ID}"
+  mode: oidc
+  # Company Keycloak (docs/keycloak.md). The confidential `ant-queen` client's secret is OIDC_CLIENT_SECRET in .env.
+  issuer: "https://sso.digitalx.srt/auth/realms/srt"
+  client_id: "ant-queen"
   client_secret: "${OIDC_CLIENT_SECRET}"
   owner_subjects: []
   admin_subjects: []
   payload_subjects: []
-  # Keycloak groups / service clients (see docs/keycloak.md)
-  groups_claim: groups
+  # Keycloak roles (realm_access.roles); see docs/keycloak.md
+  groups_claim: realm_access.roles
   owner_groups: []
-  admin_groups: []
+  admin_groups: ["ant-queen-admin"]
   payload_groups: []
-  service_audience: ""
+  # Ant Code's tokens (client ant-code) carry this audience via its Audience mapper.
+  service_audience: "ant-queen"
   service_clients: []
 
-providers:
-  mock:
-    type: openai
-    base_url: "http://mock-llm:9000/v1"
-    api_key: "mock-upstream-key"
+providers: {} # providers and model aliases are managed in the Admin UI
 
-# Seeds only missing aliases. Subsequent changes use Admin UI/API.
-# Replace model IDs and pricing with verified provider/account-specific values.
-models:
-  chat-fast:
-    provider: mock
-    model: mock-chat
-    max_input_tokens: 32768
-    max_output_tokens: 4096
-    input_usd_per_million: 1
-    output_usd_per_million: 2
+# Optional seed aliases (only missing ones are added); manage the rest in the Admin UI.
+models: {}
 
 capture:
   retention_days: 30

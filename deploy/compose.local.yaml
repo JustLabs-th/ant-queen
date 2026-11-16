@@ -1,19 +1,19 @@
-# Local run with a mock OpenAI upstream (no provider keys needed):
+# Local run (providers are added in the Admin UI):
 #   docker compose --env-file .env -f deploy/compose.yaml -f deploy/compose.local.yaml up --build
 services:
-  mock-llm:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.mock
-    restart: unless-stopped
   migrate:
     volumes:
       - ../configs/local-mock.yaml:/app/configs/example.yaml:ro
   gateway:
     volumes:
       - ../configs/local-mock.yaml:/app/configs/example.yaml:ro
-    depends_on:
-      - mock-llm
+      # Trust the company CA so OIDC discovery and JWKS on sso.digitalx.srt verify.
+      - ./certs/srt-platform-root-ca.crt:/etc/ssl/certs/srt-platform-root-ca.crt:ro
+    environment:
+      SSL_CERT_DIR: /etc/ssl/certs
+    extra_hosts:
+      - "sso.digitalx.srt:192.168.100.3"
+      - "llm.dxfa.srt:192.168.100.9"
   worker:
     volumes:
       - ../configs/local-mock.yaml:/app/configs/example.yaml:ro
