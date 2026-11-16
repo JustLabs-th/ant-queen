@@ -946,6 +946,39 @@ pre {
   position: sticky;
   top: 20px;
 }
+/* Settings page: card content sits on the same 18px inset as the card heading. */
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 18px 20px;
+  max-width: 720px;
+}
+.settings-body p,
+.page > .hint {
+  margin: 0;
+}
+/* A control with its explanation directly under it. */
+.settings-body .option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* Lines the explanation up with the label text: 16px checkbox + 10px gap. */
+.settings-body .option > .hint {
+  padding-left: 26px;
+}
+/* Where a value in the Current settings card comes from, inside its chip. */
+.chip-source {
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line-strong);
+  color: var(--muted);
+}
+.settings-body textarea {
+  width: 100%;
+  resize: vertical;
+}
 .side-head {
   display: flex;
   align-items: center;

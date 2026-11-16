@@ -100,6 +100,7 @@ export function SettingsPanel({ canEdit, generation }: { canEdit: boolean; gener
     <>
       <ErrorNote error={error} />
       {!canEdit ? <p className="hint">Only an Owner can change these settings.</p> : null}
+      <CurrentSettings settings={settings} />
       <ConversationSettings settings={settings} canEdit={canEdit} busy={busy} save={save} />
       <RoleSettings
         key={JSON.stringify(settings)}
@@ -109,6 +110,127 @@ export function SettingsPanel({ canEdit, generation }: { canEdit: boolean; gener
         save={save}
       />
     </>
+  );
+}
+
+type Source = "config" | "here";
+type Entry = { name: string; from: Source };
+
+/** Config entries first, then those added on this page that the config does not already have. */
+function merged(config: string[], here: string[]): Entry[] {
+  return [
+    ...config.map((name) => ({ name, from: "config" as const })),
+    ...here.filter((n) => !config.includes(n)).map((name) => ({ name, from: "here" as const })),
+  ];
+}
+
+function Names({ entries, empty }: { entries: Entry[]; empty: ReactNode }) {
+  if (!entries.length) return <span className="hint">{empty}</span>;
+  return (
+    <span className="chips">
+      {entries.map((e) => (
+        <span className="chip" key={e.name}>
+          {e.name}
+          <span className="chip-source">{e.from === "config" ? "config" : "this page"}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** What is in force right now: config and this page combined, with where each value comes from. */
+function CurrentSettings({ settings }: { settings: Settings }) {
+  const c = settings.config;
+  const sso = c.auth_mode === "oidc";
+  const owners = merged(c.owner_groups, settings.owner_groups);
+  const admins = merged(c.admin_groups, settings.admin_groups);
+  const readers = merged(c.payload_groups, settings.payload_groups);
+  const clients = merged(c.service_clients, settings.service_clients);
+  // Mirrors the gateway: with no Owner mapping at all, Admin groups and subjects grant Owner.
+  const noOwnerMapping = owners.length === 0 && c.owner_subjects === 0;
+  const managed = owners.length + admins.length + readers.length > 0;
+  const days = settings.retention_days || c.retention_days;
+  const people = (n: number, what: string) =>
+    n > 0 ? `${n} ${n === 1 ? "account" : "accounts"} by ${what} in the config file.` : null;
+  const rows: { name: string; value: ReactNode; note?: ReactNode }[] = [
+    {
+      name: "Encrypt stored conversations",
+      value: <strong>{settings.capture_encryption ? "On" : "Off"}</strong>,
+      note: settings.capture_encryption
+        ? "New conversations are encrypted."
+        : "New conversations are stored as plain text.",
+    },
+    {
+      name: "Keep conversations for",
+      value: (
+        <strong>
+          {days} {days === 1 ? "day" : "days"}
+        </strong>
+      ),
+      note: settings.retention_days
+        ? `Set on this page. The config file says ${c.retention_days}.`
+        : "From the config file.",
+    },
+    {
+      name: "Owner",
+      value: noOwnerMapping ? (
+        <span>Everyone who is Admin</span>
+      ) : (
+        <Names entries={owners} empty="No groups" />
+      ),
+      note: noOwnerMapping
+        ? "No Owner groups or accounts are set, so Admin groups and accounts grant Owner too."
+        : people(c.owner_subjects, "subject"),
+    },
+    {
+      name: "Admin",
+      value: <Names entries={admins} empty="None" />,
+      note: people(c.admin_subjects, "subject"),
+    },
+    {
+      name: "Read conversations",
+      value: <Names entries={readers} empty="Owners and Admins only" />,
+      note: readers.length ? "Owners and Admins can always read too." : null,
+    },
+    {
+      name: "Service clients (Admin)",
+      value: <Names entries={clients} empty="None" />,
+    },
+  ];
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Current settings"
+        description={
+          !sso
+            ? "SSO is off, so everyone has full access. The role rows apply once SSO is on."
+            : managed
+              ? `Roles are worked out from the ${c.groups_claim || "groups"} claim at every sign-in. Anyone who matches none of them is a Viewer.`
+              : "No role mapping is set, so roles are set by hand on the People page."
+        }
+      />
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Setting</th>
+              <th>In force</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.name}>
+                <td>{r.name}</td>
+                <td>
+                  {r.value}
+                  {r.note ? <small>{r.note}</small> : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 
@@ -132,62 +254,66 @@ function ConversationSettings({ settings, canEdit, busy, save }: Props) {
         title="Conversation logs"
         description="Every request and response through the gateway is recorded so it can be reviewed in Requests."
       />
-      <label className="checkbox">
-        <input
-          type="checkbox"
-          checked={on}
-          disabled={!canEdit || busy}
-          onChange={(e) =>
-            e.target.checked ? save({ capture_encryption: true }) : setConfirmOff(true)
-          }
-        />
-        Encrypt stored conversations
-      </label>
-      <p className="hint">
-        {on
-          ? "Prompts, replies and tool traffic are encrypted with the gateway encryption key before they are written to the database and archive. Without that key they cannot be read, even from a stolen backup."
-          : "New conversations are stored as plain text. Anyone who can read the database, the archive files or a backup can read them, without the gateway encryption key and without an audit record."}
-      </p>
-      <form
-        className="stack"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          if (daysValid) await save({ retention_days: wanted });
-        }}
-      >
-        <label className="field">
-          Keep conversations for (days)
-          <input
-            type="number"
-            min={1}
-            max={3650}
-            inputMode="numeric"
-            placeholder={`${fromConfig} (from the config file)`}
-            value={days}
-            disabled={!canEdit || busy}
-            onChange={(e) => setDays(e.target.value)}
-          />
-          <small>
-            Leave empty to use the config file’s {fromConfig} days. Older requests and their
-            conversations are deleted.
-          </small>
-        </label>
-        {canEdit ? (
-          <div className="actions">
-            <button
-              className="primary"
-              disabled={busy || !daysValid || wanted === settings.retention_days}
-            >
-              Save retention
-            </button>
-          </div>
-        ) : null}
-      </form>
-      <p className="hint">
-        Both settings apply to requests that start after a change. Conversations already stored keep
-        the way they were saved and their original expiry date. Provider API keys are always
-        encrypted, whatever these settings say.
-      </p>
+      <div className="settings-body">
+        <div className="option">
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={on}
+              disabled={!canEdit || busy}
+              onChange={(e) =>
+                e.target.checked ? save({ capture_encryption: true }) : setConfirmOff(true)
+              }
+            />
+            Encrypt stored conversations
+          </label>
+          <p className="hint">
+            {on
+              ? "Prompts, replies and tool traffic are encrypted with the gateway encryption key before they are written to the database and archive. Without that key they cannot be read, even from a stolen backup."
+              : "New conversations are stored as plain text. Anyone who can read the database, the archive files or a backup can read them, without the gateway encryption key and without an audit record."}
+          </p>
+        </div>
+        <form
+          className="stack"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (daysValid) await save({ retention_days: wanted });
+          }}
+        >
+          <label className="field">
+            Keep conversations for (days)
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              inputMode="numeric"
+              placeholder={`${fromConfig} (from the config file)`}
+              value={days}
+              disabled={!canEdit || busy}
+              onChange={(e) => setDays(e.target.value)}
+            />
+            <small>
+              Leave empty to use the config file’s {fromConfig} days. Older requests and their
+              conversations are deleted.
+            </small>
+          </label>
+          {canEdit ? (
+            <div className="actions">
+              <button
+                className="primary"
+                disabled={busy || !daysValid || wanted === settings.retention_days}
+              >
+                Save retention
+              </button>
+            </div>
+          ) : null}
+        </form>
+        <p className="hint">
+          Both settings apply to requests that start after a change. Conversations already stored
+          keep the way they were saved and their original expiry date. Provider API keys are always
+          encrypted, whatever these settings say.
+        </p>
+      </div>
       {confirmOff ? (
         <ConfirmDialog
           title="Store new conversations unencrypted?"
@@ -237,46 +363,48 @@ function RoleSettings({ settings, canEdit, busy, save }: Props) {
           </>
         }
       />
-      {!sso ? (
-        <p className="hint">SSO is off, so these take effect only once auth.mode is oidc.</p>
-      ) : null}
-      <form
-        className="stack"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (changed.length) setConfirm(true);
-        }}
-      >
-        {listFields.map((f) => (
-          <label className="field" key={f.key}>
-            {f.label}
-            <textarea
-              rows={3}
-              spellCheck={false}
-              placeholder="One per line"
-              value={draft[f.key]}
-              disabled={!canEdit || busy}
-              onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
-            />
-            <small>
-              {f.hint} <FromConfig names={c[f.key]} />
-            </small>
-          </label>
-        ))}
-        {canEdit ? (
-          <div className="actions">
-            <button className="primary" disabled={busy || changed.length === 0}>
-              Save roles
-            </button>
-          </div>
+      <div className="settings-body">
+        {!sso ? (
+          <p className="hint">SSO is off, so these take effect only once auth.mode is oidc.</p>
         ) : null}
-      </form>
-      {c.owner_subjects > 0 ? (
-        <p className="hint">
-          {c.owner_subjects} {c.owner_subjects === 1 ? "account is" : "accounts are"} Owner through
-          owner_subjects in the config file, whatever is set here.
-        </p>
-      ) : null}
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (changed.length) setConfirm(true);
+          }}
+        >
+          {listFields.map((f) => (
+            <label className="field" key={f.key}>
+              {f.label}
+              <textarea
+                rows={3}
+                spellCheck={false}
+                placeholder="One per line"
+                value={draft[f.key]}
+                disabled={!canEdit || busy}
+                onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+              />
+              <small>
+                {f.hint} <FromConfig names={c[f.key]} />
+              </small>
+            </label>
+          ))}
+          {canEdit ? (
+            <div className="actions">
+              <button className="primary" disabled={busy || changed.length === 0}>
+                Save roles
+              </button>
+            </div>
+          ) : null}
+        </form>
+        {c.owner_subjects > 0 ? (
+          <p className="hint">
+            {c.owner_subjects} {c.owner_subjects === 1 ? "account is" : "accounts are"} Owner
+            through owner_subjects in the config file, whatever is set here.
+          </p>
+        ) : null}
+      </div>
       {confirm ? (
         <ConfirmDialog
           title="Change who gets which role?"
