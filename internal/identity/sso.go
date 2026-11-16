@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
+	"ant-queen/internal/config"
 	"ant-queen/internal/store"
 )
 
@@ -66,11 +68,45 @@ func anyIn(have, want []string) bool {
 	return false
 }
 
-// RolesFor derives the gateway role from the subject and IdP groups. managed is
-// true when group mapping is configured, so the IdP stays authoritative and
-// roles are rewritten on each login instead of only on first sign-in.
+// RolesFor derives the gateway role from the subject and IdP groups using the operator
+// config only. managed is true when group mapping is configured, so the IdP stays
+// authoritative and roles are rewritten on each login instead of only on first sign-in.
 func (a *Auth) RolesFor(subject string, groups []string) (role string, payload, managed bool) {
+	return rolesFor(a.Config.Auth, subject, groups)
+}
+
+// effective is the auth config plus the role mapping and service clients an Owner added in the
+// Admin UI. UI values only add to the config, so config entries (owner_subjects in particular)
+// keep working whatever is set in the UI. If the settings cannot be read, the config alone applies.
+func (a *Auth) effective(ctx context.Context) config.Auth {
 	c := a.Config.Auth
+	if a.Store == nil || a.Store.DB == nil {
+		return c
+	}
+	s, e := a.Store.Settings(ctx)
+	if e != nil {
+		slog.Warn("settings unavailable; using the config role mapping only", "error", e)
+		return c
+	}
+	c.OwnerGroups = union(c.OwnerGroups, s.OwnerGroups)
+	c.AdminGroups = union(c.AdminGroups, s.AdminGroups)
+	c.PayloadGroups = union(c.PayloadGroups, s.PayloadGroups)
+	c.ServiceClients = union(c.ServiceClients, s.ServiceClients)
+	return c
+}
+
+// union returns a new slice with the entries of a, then those of b not already present.
+func union(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, v := range b {
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func rolesFor(c config.Auth, subject string, groups []string) (role string, payload, managed bool) {
 	split := len(c.OwnerSubjects) > 0 || len(c.OwnerGroups) > 0
 	isAdmin := slices.Contains(c.AdminSubjects, subject) || anyIn(groups, c.AdminGroups)
 	switch {
@@ -110,11 +146,12 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 	_ = json.Unmarshal(all["email"], &email)
 	groups := groupsFrom(all, a.Config.Auth.GroupsClaim)
 	p := Principal{Email: email, AuthMode: a.Config.Auth.Mode, External: true, Groups: groups}
-	if azp != "" && slices.Contains(a.Config.Auth.ServiceClients, azp) {
+	c := a.effective(ctx)
+	if azp != "" && slices.Contains(c.ServiceClients, azp) {
 		p.ID, p.Role, p.Client = "svc:"+azp, RoleAdmin, azp
 		return p, nil
 	}
-	role, payload, _ := a.RolesFor(tok.Subject, groups)
+	role, payload, _ := rolesFor(c, tok.Subject, groups)
 	p.ID, p.Role, p.CanReadPayload = "sub:"+tok.Subject, role, payload
 	return p, nil
 }

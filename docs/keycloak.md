@@ -81,6 +81,15 @@ When `owner_groups`, `admin_groups` or `payload_groups` is set, Keycloak is auth
 (a user removed from the group becomes Viewer at next login, and immediately on back-channel logout).
 Without them the first-login role stays editable on the Users page as before.
 
+### Changing the mapping in the Admin UI
+
+An Owner can add Owner, Admin and payload groups (or roles) and service clients on the **Settings** page, without a
+restart. Entries there **add to** the config file; they never remove or override it, so the config (above all
+`owner_subjects`) stays a way back in if a UI change locks people out. Each save is written to the audit log with the
+new list. A change applies at each person's next sign-in, and to SSO bearer tokens within about 5 seconds (settings are
+cached briefly). Any group set in the UI also makes Keycloak authoritative, as described above. `groups_claim`,
+`service_audience` and `device_client_id` stay config-only: a wrong value would stop every sign-in.
+
 ## Using roles instead of groups
 
 `groups_claim` may be a dotted path into the token. Set it to `realm_access.roles` to use realm roles (for example roles

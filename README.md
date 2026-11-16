@@ -122,7 +122,7 @@ OIDC ใช้ authorization code + PKCE + state + nonce, session อายุ 8
 - S3 bucket ต้องสร้างไว้ก่อน ตั้ง `capture.storage: s3`, `endpoint` เป็น host[:port] ไม่มี scheme และเลือก `secure` ให้ตรงกับ endpoint
 - Gateway และ worker ต้องใช้ encryption key เดียวกันและเข้าถึง archive ชุดเดียวกัน
 - เก็บ `GATEWAY_ENCRYPTION_KEY` ไว้อย่างถาวรและสำรองพร้อม database/archive; การเปลี่ยนค่านี้ไม่ได้ re-encrypt logs เดิม
-- Retention เริ่มต้น 30 วัน ลบ request metadata, attempts, payload และ ledger ของ request ที่หมดอายุ; monthly budget aggregates ยังคงอยู่ Audit trail แยกจาก retention นี้
+- Retention เริ่มต้น 30 วัน (`capture.retention_days`) Owner ตั้งค่าใหม่ได้ในหน้า **Settings** (1–3650 วัน หรือเว้นว่างเพื่อใช้ค่าใน config) วันหมดอายุถูกกำหนดตอน request เริ่ม การเปลี่ยนจึงมีผลกับ request ใหม่เท่านั้น เมื่อหมดอายุจะลบ request metadata, attempts, payload และ ledger ของ request นั้น; monthly budget aggregates ยังคงอยู่ Audit trail แยกจาก retention นี้
 - ไม่บันทึก Authorization, cookies หรือ provider API keys ใน capture metadata แต่ prompt/response อาจมีข้อมูลที่ผู้ใช้ส่งมาเองตามข้อกำหนด full capture
 
 ## ตรวจสอบ
@@ -172,7 +172,10 @@ go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 - **Inspector** อ่านบทสนทนา, attempts, timing, function arguments/results และ JSON/events ได้ ใช้ Open in Playground เพื่อนำ request มาเป็น draft โดยไม่ส่งซ้ำทันที
 - **Playground** ใส่ gateway API key ที่มีสิทธิ์ใช้ alias (เก็บเฉพาะในหน้านี้), ปรับ system/user message และ parameters แล้วกด Run request รองรับ Stop generation และ Continue conversation; tool calls แสดงผลให้ตรวจสอบ ไม่ได้ execute tools อัตโนมัติ
 - cURL command ใช้ `$GATEWAY_API_KEY` แทน credential จริง ส่วน JSON ขั้นสูงต้องกด Apply JSON ก่อน Run
-- **Settings** (Admin ขึ้นไป) ตั้งค่าทั้ง gateway ตอนนี้มีการเข้ารหัสบทสนทนาที่เก็บไว้ (ดู [Request capture และ storage](#request-capture-และ-storage)) การปิดต้องยืนยันใน dialog
+- **Settings** (Admin ดูได้, Owner แก้ได้) ตั้งค่าทั้ง gateway โดยไม่ต้อง restart ทุกการเปลี่ยนถูกบันทึกใน Audit log
+  - **Conversation logs:** การเข้ารหัสบทสนทนา (การปิดต้องยืนยันใน dialog) และจำนวนวันที่เก็บ (ดู [Request capture และ storage](#request-capture-และ-storage))
+  - **Roles from SSO:** group หรือ role ที่ได้ Owner, Admin หรือสิทธิ์อ่านบทสนทนา และ service clients ที่ได้สิทธิ์ Admin ค่าที่ตั้งใน UI จะ**เพิ่ม**จาก config (ค่าจาก config แสดงไว้แบบอ่านอย่างเดียว) ไม่แทนที่ `owner_subjects` ใน config จึงเป็นทางสำรองถ้าตั้งผิดจนไม่มีใครเป็น Owner มีผลตอนล็อกอินครั้งถัดไป ดูรายละเอียดใน [docs/keycloak.md](docs/keycloak.md)
+  - ค่าที่ยังอยู่ใน config เท่านั้น: การเชื่อมต่อ (URL, database, Redis, encryption key), การตั้งค่า SSO (`issuer`, `client_id`, `groups_claim`, `service_audience`), storage ของ archive และ timeout/retry
 - **Providers** แสดง provider ทั้งจาก UI และ config พร้อมสถานะว่ามี API key แล้วหรือยัง Owner เพิ่มจาก preset หรือ Custom ได้ (ดู [Providers](#providers))
 - **Policies** กำหนดว่า IdP group หรือ `client:<client id>` ใดเรียก `/v1` ด้วย token ของตัวเองได้ เลือก models, rate limit และงบต่อคน ถ้าไม่มี policy ที่ตรง token จะถูกปฏิเสธ
 - Rotate, Revoke, ลบ policy และลบ provider ต้องยืนยันใน dialog ที่บอกผลกระทบก่อนทุกครั้ง

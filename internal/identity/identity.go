@@ -207,7 +207,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	role, payload, managed := a.RolesFor(id.Subject, groups)
+	role, payload, managed := rolesFor(a.effective(r.Context()), id.Subject, groups)
 	var uid string
 	e = a.Store.DB.QueryRow(r.Context(), `INSERT INTO users(id,issuer,subject,email,role,can_read_payload) VALUES($1,$2,$3,$4,$5,$6)
 ON CONFLICT(issuer,subject) DO UPDATE SET email=EXCLUDED.email,

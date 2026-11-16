@@ -22,6 +22,8 @@ var ErrInUse = errors.New("in use")
 type Store struct {
 	DB     *pgxpool.Pool
 	Cipher *capture.Cipher
+	// settings caches the Admin UI settings (see Settings).
+	settings settingsCache
 }
 
 func New(ctx context.Context, dsn string, c *capture.Cipher) (*Store, error) {
@@ -33,7 +35,7 @@ func New(ctx context.Context, dsn string, c *capture.Cipher) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	return &Store{db, c}, nil
+	return &Store{DB: db, Cipher: c}, nil
 }
 func ID() string           { return rand.Text() }
 func Hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -140,7 +142,7 @@ func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) err
 	}
 	defer tx.Rollback(ctx)
 	var encrypted bool
-	e = tx.QueryRow(ctx, `INSERT INTO requests(id,key_id,owner_user_id,model,provider,stream,expires_at,operation,encrypted) VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(days=>$7),$8,`+captureEncryptedSQL+`) RETURNING encrypted`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation).Scan(&encrypted)
+	e = tx.QueryRow(ctx, `INSERT INTO requests(id,key_id,owner_user_id,model,provider,stream,expires_at,operation,encrypted) VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(days=>`+retentionDaysSQL("$7")+`),$8,`+captureEncryptedSQL+`) RETURNING encrypted`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation).Scan(&encrypted)
 	if e != nil {
 		return e
 	}

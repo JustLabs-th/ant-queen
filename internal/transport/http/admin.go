@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -453,39 +455,149 @@ func (a *Admin) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// Settings returns the gateway-wide settings an Owner can change in the UI.
+// Settings returns the gateway-wide settings: the values set in the Admin UI next to the
+// operator config they add to, which the UI shows read-only.
 func (a *Admin) Settings(w http.ResponseWriter, r *http.Request) {
-	on, e := a.Store.CaptureEncryption(r.Context())
+	v, e := a.Store.Settings(r.Context())
 	if e != nil {
 		http.Error(w, "settings unavailable", 503)
 		return
 	}
-	respond(w, map[string]any{"capture_encryption": on})
+	respond(w, a.settingsView(v))
 }
 
-// PutSettings changes them. Turning capture encryption off applies to requests that start
-// afterwards; captures already stored keep the mode they were written with.
+func (a *Admin) settingsView(v store.Settings) map[string]any {
+	c := a.Config.Auth
+	list := func(l []string) []string {
+		if l == nil {
+			return []string{}
+		}
+		return l
+	}
+	return map[string]any{
+		"capture_encryption": v.CaptureEncryption,
+		"retention_days":     v.RetentionDays,
+		"owner_groups":       list(v.OwnerGroups),
+		"admin_groups":       list(v.AdminGroups),
+		"payload_groups":     list(v.PayloadGroups),
+		"service_clients":    list(v.ServiceClients),
+		"config": map[string]any{
+			"auth_mode":       c.Mode,
+			"groups_claim":    c.GroupsClaim,
+			"retention_days":  a.Config.Capture.RetentionDays,
+			"owner_groups":    list(c.OwnerGroups),
+			"admin_groups":    list(c.AdminGroups),
+			"payload_groups":  list(c.PayloadGroups),
+			"service_clients": list(c.ServiceClients),
+			// Only how many: subjects are personal identifiers.
+			"owner_subjects": len(c.OwnerSubjects),
+			"admin_subjects": len(c.AdminSubjects),
+		},
+	}
+}
+
+// cleanNames trims entries, drops a leading "/" (Keycloak group paths), and rejects empty,
+// overlong, duplicated or too many names.
+func cleanNames(field string, in []string) ([]string, error) {
+	if len(in) > 100 {
+		return nil, fmt.Errorf("%s: at most 100 entries", field)
+	}
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		v = strings.TrimPrefix(strings.TrimSpace(v), "/")
+		switch {
+		case v == "":
+			return nil, fmt.Errorf("%s: empty entry", field)
+		case len(v) > 200:
+			return nil, fmt.Errorf("%s: entries are at most 200 characters", field)
+		case strings.ContainsAny(v, ",\r\n"):
+			return nil, fmt.Errorf("%s: an entry cannot contain a comma or a line break", field)
+		case slices.Contains(out, v):
+			return nil, fmt.Errorf("%s: %q is listed twice", field, v)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// PutSettings changes the fields present in the body (Owner only). Each change is audited with
+// its new value. Capture encryption and retention apply to requests that start afterwards;
+// role mapping applies at each person's next sign-in, and to SSO tokens on their next request.
 func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		CaptureEncryption *bool `json:"capture_encryption"`
+		CaptureEncryption *bool     `json:"capture_encryption"`
+		RetentionDays     *int      `json:"retention_days"`
+		OwnerGroups       *[]string `json:"owner_groups"`
+		AdminGroups       *[]string `json:"admin_groups"`
+		PayloadGroups     *[]string `json:"payload_groups"`
+		ServiceClients    *[]string `json:"service_clients"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.CaptureEncryption == nil {
-		http.Error(w, "capture_encryption required", 400)
+	type change struct {
+		key, action, shown string
+		value              any
+	}
+	var changes []change
+	if in.CaptureEncryption != nil {
+		action := "settings.capture_encryption_off"
+		if *in.CaptureEncryption {
+			action = "settings.capture_encryption_on"
+		}
+		changes = append(changes, change{store.CaptureEncryptionKey, action, fmt.Sprint(*in.CaptureEncryption), *in.CaptureEncryption})
+	}
+	if in.RetentionDays != nil {
+		d := *in.RetentionDays
+		if d < 0 || d > 3650 {
+			http.Error(w, "retention_days must be 1 to 3650, or 0 for the config value", 400)
+			return
+		}
+		var v any = d
+		if d == 0 {
+			v = nil
+		}
+		changes = append(changes, change{store.RetentionDaysKey, "settings.retention_days", fmt.Sprint(d), v})
+	}
+	for _, l := range []struct {
+		key string
+		in  *[]string
+	}{{store.OwnerGroupsKey, in.OwnerGroups}, {store.AdminGroupsKey, in.AdminGroups}, {store.PayloadGroupsKey, in.PayloadGroups}, {store.ServiceClientsKey, in.ServiceClients}} {
+		if l.in == nil {
+			continue
+		}
+		names, e := cleanNames(l.key, *l.in)
+		if e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		}
+		var v any = names
+		if len(names) == 0 {
+			v = nil
+		}
+		changes = append(changes, change{l.key, "settings." + l.key, strings.Join(names, ","), v})
+	}
+	if len(changes) == 0 {
+		http.Error(w, "no settings given", 400)
 		return
 	}
-	action := "settings.capture_encryption_off"
-	if *in.CaptureEncryption {
-		action = "settings.capture_encryption_on"
+	for _, c := range changes {
+		target := c.key + "=" + c.shown
+		if len(target) > 500 {
+			target = target[:500]
+		}
+		if !a.audit(w, r, c.action, target) {
+			return
+		}
+		if e := a.Store.SetSetting(r.Context(), c.key, c.value); e != nil {
+			http.Error(w, "settings unavailable", 503)
+			return
+		}
 	}
-	if !a.audit(w, r, action, store.CaptureEncryptionKey) {
-		return
-	}
-	if e := a.Store.SetCaptureEncryption(r.Context(), *in.CaptureEncryption); e != nil {
+	v, e := a.Store.Settings(r.Context())
+	if e != nil {
 		http.Error(w, "settings unavailable", 503)
 		return
 	}
-	respond(w, map[string]any{"capture_encryption": *in.CaptureEncryption})
+	respond(w, a.settingsView(v))
 }

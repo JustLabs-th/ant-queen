@@ -1,16 +1,62 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
 
-type Settings = { capture_encryption: boolean };
+type Lists = {
+  owner_groups: string[];
+  admin_groups: string[];
+  payload_groups: string[];
+  service_clients: string[];
+};
+type ListKey = keyof Lists;
+type Settings = Lists & {
+  capture_encryption: boolean;
+  /** 0 means the value from the config file. */
+  retention_days: number;
+  config: Lists & {
+    auth_mode: string;
+    groups_claim: string;
+    retention_days: number;
+    owner_subjects: number;
+    admin_subjects: number;
+  };
+};
+
+const listFields: { key: ListKey; label: string; hint: string }[] = [
+  {
+    key: "owner_groups",
+    label: "Owner",
+    hint: "Full control, including providers, people’s roles and these settings.",
+  },
+  {
+    key: "admin_groups",
+    label: "Admin",
+    hint: "Manage keys, models and policies, and read conversations.",
+  },
+  {
+    key: "payload_groups",
+    label: "Read conversations",
+    hint: "Viewers who may also open prompts and replies.",
+  },
+  {
+    key: "service_clients",
+    label: "Service clients (Admin)",
+    hint: "OAuth client IDs whose client-credentials tokens act as Admin on the admin API.",
+  },
+];
+
+const lines = (s: string) =>
+  s
+    .split("\n")
+    .map((x) => x.trim())
+    .filter(Boolean);
 
 /** Gateway-wide settings. Everyone with Admin can read them; only an Owner can change them. */
 export function SettingsPanel({ canEdit, generation }: { canEdit: boolean; generation: number }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirmOff, setConfirmOff] = useState(false);
 
   useEffect(() => {
     const c = new AbortController();
@@ -25,66 +71,133 @@ export function SettingsPanel({ canEdit, generation }: { canEdit: boolean; gener
     return () => c.abort();
   }, [generation]);
 
-  async function save(on: boolean) {
+  async function save(patch: Partial<Settings>) {
     setBusy(true);
     try {
-      const s = await api<Settings>("/settings", {
-        method: "PUT",
-        body: JSON.stringify({ capture_encryption: on }),
-      });
-      setSettings(s);
+      setSettings(await api<Settings>("/settings", { method: "PUT", body: JSON.stringify(patch) }));
       setError("");
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     } finally {
       setBusy(false);
-      setConfirmOff(false);
     }
   }
 
-  const on = settings?.capture_encryption ?? true;
+  if (!settings)
+    return (
+      <section className="panel">
+        <ErrorNote error={error} />
+        {!error ? (
+          <p role="status" className="loading">
+            Loading settings…
+          </p>
+        ) : null}
+      </section>
+    );
+  return (
+    <>
+      <ErrorNote error={error} />
+      {!canEdit ? <p className="hint">Only an Owner can change these settings.</p> : null}
+      <ConversationSettings settings={settings} canEdit={canEdit} busy={busy} save={save} />
+      <RoleSettings
+        key={JSON.stringify(settings)}
+        settings={settings}
+        canEdit={canEdit}
+        busy={busy}
+        save={save}
+      />
+    </>
+  );
+}
+
+type Props = {
+  settings: Settings;
+  canEdit: boolean;
+  busy: boolean;
+  save: (patch: Partial<Settings>) => Promise<boolean>;
+};
+
+function ConversationSettings({ settings, canEdit, busy, save }: Props) {
+  const [confirmOff, setConfirmOff] = useState(false);
+  const [days, setDays] = useState(settings.retention_days ? String(settings.retention_days) : "");
+  const on = settings.capture_encryption;
+  const fromConfig = settings.config.retention_days;
+  const wanted = days.trim() === "" ? 0 : Number(days);
+  const daysValid = Number.isInteger(wanted) && wanted >= 0 && wanted <= 3650;
   return (
     <section className="panel">
       <PanelHeading
         title="Conversation logs"
         description="Every request and response through the gateway is recorded so it can be reviewed in Requests."
       />
-      <ErrorNote error={error} />
-      {settings === null && !error ? (
-        <p role="status" className="loading">
-          Loading settings…
-        </p>
-      ) : (
-        <>
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={on}
-              disabled={!canEdit || busy}
-              onChange={(e) => (e.target.checked ? save(true) : setConfirmOff(true))}
-            />
-            Encrypt stored conversations
-          </label>
-          <p className="hint">
-            {on
-              ? "Prompts, replies and tool traffic are encrypted with the gateway encryption key before they are written to the database and archive. Without that key they cannot be read, even from a stolen backup."
-              : "New conversations are stored as plain text. Anyone who can read the database, the archive files or a backup can read them, without the gateway encryption key and without an audit record."}
-          </p>
-          <p className="hint">
-            A change applies to requests that start afterwards. Conversations already stored keep
-            the way they were saved and stay readable. Provider API keys are always encrypted,
-            whatever this setting says.
-          </p>
-          {!canEdit ? <p className="hint">Only an Owner can change this.</p> : null}
-        </>
-      )}
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={!canEdit || busy}
+          onChange={(e) =>
+            e.target.checked ? save({ capture_encryption: true }) : setConfirmOff(true)
+          }
+        />
+        Encrypt stored conversations
+      </label>
+      <p className="hint">
+        {on
+          ? "Prompts, replies and tool traffic are encrypted with the gateway encryption key before they are written to the database and archive. Without that key they cannot be read, even from a stolen backup."
+          : "New conversations are stored as plain text. Anyone who can read the database, the archive files or a backup can read them, without the gateway encryption key and without an audit record."}
+      </p>
+      <form
+        className="stack"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (daysValid) await save({ retention_days: wanted });
+        }}
+      >
+        <label className="field">
+          Keep conversations for (days)
+          <input
+            type="number"
+            min={1}
+            max={3650}
+            inputMode="numeric"
+            placeholder={`${fromConfig} (from the config file)`}
+            value={days}
+            disabled={!canEdit || busy}
+            onChange={(e) => setDays(e.target.value)}
+          />
+          <small>
+            Leave empty to use the config file’s {fromConfig} days. Older requests and their
+            conversations are deleted.
+          </small>
+        </label>
+        {canEdit ? (
+          <div className="actions">
+            <button
+              className="primary"
+              disabled={busy || !daysValid || wanted === settings.retention_days}
+            >
+              Save retention
+            </button>
+          </div>
+        ) : null}
+      </form>
+      <p className="hint">
+        Both settings apply to requests that start after a change. Conversations already stored keep
+        the way they were saved and their original expiry date. Provider API keys are always
+        encrypted, whatever these settings say.
+      </p>
       {confirmOff ? (
         <ConfirmDialog
           title="Store new conversations unencrypted?"
           confirmLabel="Turn off encryption"
           busy={busy}
           onCancel={() => setConfirmOff(false)}
-          onConfirm={() => save(false)}
+          onConfirm={async () => {
+            await save({ capture_encryption: false });
+            setConfirmOff(false);
+          }}
         >
           <p>
             From now on, prompts and replies are written as plain text. Anyone with access to the
@@ -96,4 +209,101 @@ export function SettingsPanel({ canEdit, generation }: { canEdit: boolean; gener
       ) : null}
     </section>
   );
+}
+
+function RoleSettings({ settings, canEdit, busy, save }: Props) {
+  const [draft, setDraft] = useState<Record<ListKey, string>>(
+    () =>
+      Object.fromEntries(listFields.map((f) => [f.key, settings[f.key].join("\n")])) as Record<
+        ListKey,
+        string
+      >,
+  );
+  const [confirm, setConfirm] = useState(false);
+  const c = settings.config;
+  const changed = listFields.filter(
+    (f) => lines(draft[f.key]).join("\n") !== settings[f.key].join("\n"),
+  );
+  const sso = c.auth_mode === "oidc";
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Roles from SSO"
+        description={
+          <>
+            Names of groups or roles in the <code>{c.groups_claim || "groups"}</code> claim of the
+            SSO token. Entries here add to those in the config file, which can only be changed
+            there.
+          </>
+        }
+      />
+      {!sso ? (
+        <p className="hint">SSO is off, so these take effect only once auth.mode is oidc.</p>
+      ) : null}
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (changed.length) setConfirm(true);
+        }}
+      >
+        {listFields.map((f) => (
+          <label className="field" key={f.key}>
+            {f.label}
+            <textarea
+              rows={3}
+              spellCheck={false}
+              placeholder="One per line"
+              value={draft[f.key]}
+              disabled={!canEdit || busy}
+              onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+            />
+            <small>
+              {f.hint} <FromConfig names={c[f.key]} />
+            </small>
+          </label>
+        ))}
+        {canEdit ? (
+          <div className="actions">
+            <button className="primary" disabled={busy || changed.length === 0}>
+              Save roles
+            </button>
+          </div>
+        ) : null}
+      </form>
+      {c.owner_subjects > 0 ? (
+        <p className="hint">
+          {c.owner_subjects} {c.owner_subjects === 1 ? "account is" : "accounts are"} Owner through
+          owner_subjects in the config file, whatever is set here.
+        </p>
+      ) : null}
+      {confirm ? (
+        <ConfirmDialog
+          title="Change who gets which role?"
+          confirmLabel="Save roles"
+          busy={busy}
+          onCancel={() => setConfirm(false)}
+          onConfirm={async () => {
+            const patch = Object.fromEntries(changed.map((f) => [f.key, lines(draft[f.key])]));
+            await save(patch);
+            setConfirm(false);
+          }}
+        >
+          <p>
+            Roles are worked out again at each person’s next sign-in, and for SSO tokens on their
+            next request. Anyone who no longer matches a role becomes a Viewer, including you. Roles
+            set by hand on the People page are replaced while any role mapping exists.
+          </p>
+          <p>
+            Changing: {changed.map((f) => f.label).join(", ")}. This is recorded in the audit log.
+          </p>
+        </ConfirmDialog>
+      ) : null}
+    </section>
+  );
+}
+
+function FromConfig({ names }: { names: string[] }): ReactNode {
+  if (!names.length) return null;
+  return <>From the config file: {names.join(", ")}.</>;
 }

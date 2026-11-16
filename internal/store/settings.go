@@ -3,42 +3,128 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
-
-	"github.com/jackc/pgx/v5"
+	"sync"
+	"time"
 )
 
-// CaptureEncryptionKey names the setting that decides whether new captures are sealed.
-const CaptureEncryptionKey = "capture_encryption"
+// Keys of the settings an Owner changes in the Admin UI (table settings).
+const (
+	CaptureEncryptionKey = "capture_encryption"
+	RetentionDaysKey     = "retention_days"
+	OwnerGroupsKey       = "owner_groups"
+	AdminGroupsKey       = "admin_groups"
+	PayloadGroupsKey     = "payload_groups"
+	ServiceClientsKey    = "service_clients"
+)
+
+// Settings are the values set in the Admin UI. Lists add to the operator config rather than
+// replace it, so config (for example owner_subjects) always remains a way back in.
+type Settings struct {
+	CaptureEncryption bool `json:"capture_encryption"`
+	// RetentionDays overrides capture.retention_days for new requests; 0 means the config value.
+	RetentionDays  int      `json:"retention_days"`
+	OwnerGroups    []string `json:"owner_groups"`
+	AdminGroups    []string `json:"admin_groups"`
+	PayloadGroups  []string `json:"payload_groups"`
+	ServiceClients []string `json:"service_clients"`
+}
 
 // captureEncryptedSQL is the current capture mode as an SQL expression: on unless an
 // Owner turned it off. It is evaluated inside the INSERT of each request, so a request's
 // mode is fixed when it starts even if the setting changes while it streams.
 const captureEncryptedSQL = `COALESCE((SELECT value = 'true'::jsonb FROM settings WHERE key = 'capture_encryption'), true)`
 
+// retentionDaysSQL is the retention for a new request: the UI value, else the config value ($n).
+func retentionDaysSQL(param string) string {
+	return `COALESCE((SELECT (value)::int FROM settings WHERE key = 'retention_days'), ` + param + `)`
+}
+
+// How long Settings may serve a cached copy. Role checks run on every SSO request, so they are
+// not read from PostgreSQL each time; a change made on another instance shows within this delay.
+const settingsTTL = 5 * time.Second
+
+type settingsCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	data Settings
+}
+
+// Settings returns the UI settings, with defaults for those never set.
+func (s *Store) Settings(ctx context.Context) (Settings, error) {
+	c := &s.settings
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() && time.Since(c.at) < settingsTTL {
+		return c.data, nil
+	}
+	rows, e := s.DB.Query(ctx, `SELECT key, value FROM settings`)
+	if e != nil {
+		return Settings{}, e
+	}
+	defer rows.Close()
+	out := Settings{CaptureEncryption: true}
+	for rows.Next() {
+		var key string
+		var raw []byte
+		if e = rows.Scan(&key, &raw); e != nil {
+			return Settings{}, e
+		}
+		var target any
+		switch key {
+		case CaptureEncryptionKey:
+			target = &out.CaptureEncryption
+		case RetentionDaysKey:
+			target = &out.RetentionDays
+		case OwnerGroupsKey:
+			target = &out.OwnerGroups
+		case AdminGroupsKey:
+			target = &out.AdminGroups
+		case PayloadGroupsKey:
+			target = &out.PayloadGroups
+		case ServiceClientsKey:
+			target = &out.ServiceClients
+		default:
+			continue
+		}
+		if e = json.Unmarshal(raw, target); e != nil {
+			return Settings{}, e
+		}
+	}
+	if e = rows.Err(); e != nil {
+		return Settings{}, e
+	}
+	c.data, c.at = out, time.Now()
+	return out, nil
+}
+
+// SetSetting stores one setting. A nil value removes it, so the default applies again.
+func (s *Store) SetSetting(ctx context.Context, key string, value any) error {
+	var e error
+	if value == nil {
+		_, e = s.DB.Exec(ctx, `DELETE FROM settings WHERE key = $1`, key)
+	} else {
+		b, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		_, e = s.DB.Exec(ctx, `INSERT INTO settings(key, value) VALUES($1, $2)
+ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, b)
+	}
+	s.settings.mu.Lock()
+	s.settings.at = time.Time{}
+	s.settings.mu.Unlock()
+	return e
+}
+
 // CaptureEncryption reports whether new requests have their payloads sealed (default true).
 func (s *Store) CaptureEncryption(ctx context.Context) (bool, error) {
-	var raw []byte
-	e := s.DB.QueryRow(ctx, `SELECT value FROM settings WHERE key = $1`, CaptureEncryptionKey).Scan(&raw)
-	if errors.Is(e, pgx.ErrNoRows) {
-		return true, nil
-	}
-	if e != nil {
-		return false, e
-	}
-	var on bool
-	if e = json.Unmarshal(raw, &on); e != nil {
-		return false, e
-	}
-	return on, nil
+	v, e := s.Settings(ctx)
+	return v.CaptureEncryption, e
 }
 
 // SetCaptureEncryption changes the mode for requests that start from now on.
 func (s *Store) SetCaptureEncryption(ctx context.Context, on bool) error {
-	b, _ := json.Marshal(on)
-	_, e := s.DB.Exec(ctx, `INSERT INTO settings(key, value) VALUES($1, $2)
-ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, CaptureEncryptionKey, b)
-	return e
+	return s.SetSetting(ctx, CaptureEncryptionKey, on)
 }
 
 // sealIf seals a capture payload when the request is encrypted, else stores it as is.

@@ -445,8 +445,8 @@ paths:
           description: Infrastructure unavailable
     put:
       summary: Change gateway-wide settings (Owner, audited)
-      description: capture_encryption applies to requests that start afterwards; stored captures
-        keep the mode they were written with.
+      description: capture_encryption and retention_days apply to requests that start afterwards;
+        stored captures keep their mode and expiry. Role mapping applies at the next sign-in.
       security:
       - admin: []
       parameters:
@@ -689,14 +689,48 @@ components:
           description: 0 means unlimited
     Settings:
       type: object
-      required:
-      - capture_encryption
+      description: Settings an Owner changes in the Admin UI. In a PUT every field is optional
+        (at least one is required) and only those present change. Lists add to the operator
+        config; GET also returns that config read-only under `config`.
       additionalProperties: false
       properties:
         capture_encryption:
           type: boolean
           description: Seal captured prompts and responses with the gateway encryption key
             (default true). Provider API keys are always sealed.
+        retention_days:
+          type: integer
+          minimum: 0
+          maximum: 3650
+          description: Days new requests are kept; 0 uses capture.retention_days from the config.
+        owner_groups:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 200
+        admin_groups:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 200
+        payload_groups:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 200
+        service_clients:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 200
+        config:
+          type: object
+          readOnly: true
+          description: The operator config the UI values add to (GET only).
     UserPermissions:
       type: object
       required:
