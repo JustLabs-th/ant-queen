@@ -52,7 +52,7 @@ Model aliases and their limits/prices live in PostgreSQL; YAML `models:` only se
 
 ## Request lifecycle and capture guarantees
 
-1. Read a bounded request body, resolve key/model metadata, and commit encrypted client request capture.
+1. Read a bounded request body, resolve key/model metadata, and commit the client request capture.
 2. Validate the supported request contract, model allowlist and provider configuration.
 3. Acquire Redis RPM/concurrency admission, then reserve estimated monthly budget in PostgreSQL.
 4. Create an attempt and persist its transformed upstream request before sending it.
@@ -61,7 +61,7 @@ Model aliases and their limits/prices live in PostgreSQL; YAML `models:` only se
 
 Event IDs preserve order, and attempt IDs distinguish retries. `payload_base64` is the authoritative lossless payload representation in the Admin API; `payload_text` is a convenience UTF-8 rendering. Nonstream response chunks can be concatenated in event order to reconstruct upstream bodies. SSE frames are preserved separately.
 
-Events are encrypted with AES-256-GCM, fresh nonces and request ID as authenticated associated data. Metadata used for filtering remains queryable. Only selected response headers are captured; credentials/cookies are excluded. Full request/response bodies are retained as submitted, including any sensitive content supplied within messages.
+By default, events are encrypted with AES-256-GCM, fresh nonces and request ID as authenticated associated data. An Owner can turn this off for new requests with the `capture_encryption` setting (`GET`/`PUT /admin/api/settings`, table `settings`); each change is audited. The mode is fixed per request when its row is inserted (`requests.encrypted`, read from the setting inside the same INSERT), so a request that streams while the setting changes is captured consistently, and payload reads always use the mode the request was written with. Provider API keys and the OIDC login-state cookie are always sealed, whatever the setting. Metadata used for filtering remains queryable. Only selected response headers are captured; credentials/cookies are excluded. Full request/response bodies are retained as submitted, including any sensitive content supplied within messages.
 
 Durability means a database commit occurs before the corresponding client payload is forwarded. It does not prove that the remote client received or acknowledged those bytes. A sudden crash after a commit can leave a captured event that was never delivered. Upstream bytes not yet received/committed at a crash cannot be reconstructed. Database durability also depends on PostgreSQL/WAL configuration and storage reliability.
 
@@ -93,7 +93,7 @@ There is no cross-model fallback. No retry occurs after streaming begins. The up
 
 ## Archive and retention
 
-The worker locks one completed request with `FOR UPDATE SKIP LOCKED`, writes a deterministic archive object, then records its location and removes staging events within the database transaction. Archive objects contain event metadata plus already-encrypted payloads. Upload failure keeps the journal intact. Multiple workers can safely claim different rows. A crash after upload but before commit causes an overwrite/retry with the same object key.
+The worker locks one completed request with `FOR UPDATE SKIP LOCKED`, writes a deterministic archive object, then records its location and removes staging events within the database transaction. Archive objects contain event metadata plus payloads exactly as stored: sealed for an encrypted request (`<id>.json.enc`), plain for one captured with encryption off (`<id>.json`). Upload failure keeps the journal intact. Multiple workers can safely claim different rows. A crash after upload but before commit causes an overwrite/retry with the same object key.
 
 Local files are written via fsync + atomic rename; gateway/worker must share the same directory. S3 buckets are provisioned outside this application. Read-after-archive uses a consistent database snapshot to avoid an empty-read race.
 

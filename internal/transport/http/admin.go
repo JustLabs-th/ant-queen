@@ -362,7 +362,8 @@ func (a *Admin) Payload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var archive *string
-	e = tx.QueryRow(r.Context(), `SELECT archive_key FROM requests WHERE id=$1`, id).Scan(&archive)
+	var encrypted bool
+	e = tx.QueryRow(r.Context(), `SELECT archive_key, encrypted FROM requests WHERE id=$1`, id).Scan(&archive, &encrypted)
 	if errors.Is(e, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -387,7 +388,7 @@ func (a *Admin) Payload(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []any{}
 	for _, v := range events {
-		b, e := a.Store.Cipher.Open(v.Payload, id)
+		b, e := a.Store.OpenCapture(v.Payload, id, encrypted)
 		if e != nil {
 			http.Error(w, "payload decryption failed", 503)
 			return
@@ -450,4 +451,41 @@ func (a *Admin) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+// Settings returns the gateway-wide settings an Owner can change in the UI.
+func (a *Admin) Settings(w http.ResponseWriter, r *http.Request) {
+	on, e := a.Store.CaptureEncryption(r.Context())
+	if e != nil {
+		http.Error(w, "settings unavailable", 503)
+		return
+	}
+	respond(w, map[string]any{"capture_encryption": on})
+}
+
+// PutSettings changes them. Turning capture encryption off applies to requests that start
+// afterwards; captures already stored keep the mode they were written with.
+func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CaptureEncryption *bool `json:"capture_encryption"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.CaptureEncryption == nil {
+		http.Error(w, "capture_encryption required", 400)
+		return
+	}
+	action := "settings.capture_encryption_off"
+	if *in.CaptureEncryption {
+		action = "settings.capture_encryption_on"
+	}
+	if !a.audit(w, r, action, store.CaptureEncryptionKey) {
+		return
+	}
+	if e := a.Store.SetCaptureEncryption(r.Context(), *in.CaptureEncryption); e != nil {
+		http.Error(w, "settings unavailable", 503)
+		return
+	}
+	respond(w, map[string]any{"capture_encryption": *in.CaptureEncryption})
 }

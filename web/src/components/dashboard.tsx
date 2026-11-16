@@ -9,6 +9,7 @@ import { UsersPanel, AuditPanel } from "./users";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
 import { PoliciesPanel } from "./policies";
+import { SettingsPanel } from "./gateway-settings";
 import { ThemePicker } from "./theme";
 import { Icon } from "./icons";
 
@@ -21,7 +22,8 @@ type View =
   | "people"
   | "audit"
   | "providers"
-  | "models";
+  | "models"
+  | "settings";
 const pages: Record<View, { name: string; description: string }> = {
   overview: {
     name: "Overview",
@@ -54,11 +56,16 @@ const pages: Record<View, { name: string; description: string }> = {
     name: "Models",
     description: "Aliases your apps call, mapped to provider models and token prices.",
   },
+  settings: {
+    name: "Settings",
+    description: "Gateway-wide settings, such as how conversations are stored.",
+  },
 };
 const groups: { name: string; views: View[]; admin?: boolean }[] = [
   { name: "Traffic", views: ["overview", "requests", "playground"] },
   { name: "Access", views: ["keys", "policies", "people", "audit"], admin: true },
   { name: "Setup", views: ["providers", "models"] },
+  { name: "Settings", views: ["settings"], admin: true },
 ];
 // Filters that follow you between Overview and Requests; everything else belongs to one view.
 const viewScoped = ["request", "state", "owner", "from", "until", "before", "tab"];
@@ -284,6 +291,8 @@ export function Dashboard() {
             <ProvidersPanel catalog={catalog} canEdit={owner} onChange={refresh} />
           ) : view === "models" ? (
             <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
+          ) : view === "settings" ? (
+            <SettingsPanel canEdit={owner} generation={generation} />
           ) : view === "people" ? (
             <UsersPanel key={generation} currentID={me.id} canEdit={owner} />
           ) : (

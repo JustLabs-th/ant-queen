@@ -93,7 +93,8 @@ func (w *Worker) archiveOne(ctx context.Context) (bool, error) {
 	}
 	defer tx.Rollback(ctx)
 	var id string
-	e = tx.QueryRow(ctx, `SELECT id FROM requests WHERE finished_at IS NOT NULL AND archive_key IS NULL AND finished_at<now()-make_interval(secs=>$1) AND expires_at>now() ORDER BY finished_at FOR UPDATE SKIP LOCKED LIMIT 1`, w.Config.Capture.ArchiveAfter.Seconds()).Scan(&id)
+	var encrypted bool
+	e = tx.QueryRow(ctx, `SELECT id, encrypted FROM requests WHERE finished_at IS NOT NULL AND archive_key IS NULL AND finished_at<now()-make_interval(secs=>$1) AND expires_at>now() ORDER BY finished_at FOR UPDATE SKIP LOCKED LIMIT 1`, w.Config.Capture.ArchiveAfter.Seconds()).Scan(&id, &encrypted)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -108,7 +109,11 @@ func (w *Worker) archiveOne(ctx context.Context) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	key := id + ".json.enc"
+	// The name says whether the events inside are sealed, so the files can be told apart at rest.
+	key := id + ".json"
+	if encrypted {
+		key += ".enc"
+	}
 	if e = w.Archive.Put(ctx, key, b); e != nil {
 		return false, e
 	}

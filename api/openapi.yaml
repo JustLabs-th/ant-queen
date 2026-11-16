@@ -425,6 +425,58 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UserPermissions'
+  /admin/api/settings:
+    get:
+      summary: Gateway-wide settings (Admin)
+      security:
+      - admin: []
+      responses:
+        '200':
+          description: Current settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '503':
+          description: Infrastructure unavailable
+    put:
+      summary: Change gateway-wide settings (Owner, audited)
+      description: capture_encryption applies to requests that start afterwards; stored captures
+        keep the mode they were written with.
+      security:
+      - admin: []
+      parameters:
+      - name: X-Gateway-Admin
+        in: header
+        required: true
+        schema:
+          type: string
+          const: '1'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Settings'
+      responses:
+        '200':
+          description: The settings now in force.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '503':
+          description: Infrastructure unavailable
   /auth/login:
     get:
       summary: Start OIDC login; disabled mode redirects to Admin
@@ -635,6 +687,16 @@ components:
           type: integer
           minimum: 0
           description: 0 means unlimited
+    Settings:
+      type: object
+      required:
+      - capture_encryption
+      additionalProperties: false
+      properties:
+        capture_encryption:
+          type: boolean
+          description: Seal captured prompts and responses with the gateway encryption key
+            (default true). Provider API keys are always sealed.
     UserPermissions:
       type: object
       required:

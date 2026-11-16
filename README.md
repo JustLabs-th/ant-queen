@@ -11,7 +11,7 @@ Self-hosted LLM gateway ด้วย Go (`net/http` + chi) พร้อม Next.
 - API keys แบบ hash: สร้าง, หมุน, revoke, model allowlist, RPM, concurrency และ monthly budget
 - **SSO optional**: `auth.mode: disabled` เข้า Admin ได้ทันที; `oidc` ใช้ SSO พร้อม session และ role
 - Admin / Viewer และ permission อ่าน payload แยกต่างหาก
-- บันทึก client/upstream requests, responses และ SSE events แบบเข้ารหัสก่อนส่งต่อ
+- บันทึก client/upstream requests, responses และ SSE events ก่อนส่งต่อ เข้ารหัสเป็นค่าเริ่มต้น และ Owner ปิดได้ในหน้า Settings
 - ค้นหา request history ตาม model, key, owner, state และช่วงเวลา พร้อม Live/Pause
 - Request Inspector: Conversation, Raw JSON, Tools, Attempts และ Timing waterfall
 - Playground: ทดลอง JSON/SSE, ปรับ model/parameters, Copy cURL และเปิด request ย้อนหลัง
@@ -112,7 +112,12 @@ OIDC ใช้ authorization code + PKCE + state + nonce, session อายุ 8
 
 ## Request capture และ storage
 
-- PostgreSQL เป็น durable journal ของ encrypted events
+- PostgreSQL เป็น durable journal ของ capture events
+- **การเข้ารหัสบทสนทนา** (หน้า **Settings**, เปิดเป็นค่าเริ่มต้น): เมื่อเปิด prompt, คำตอบ และ tool traffic ถูกเข้ารหัส AES-256-GCM ด้วย `GATEWAY_ENCRYPTION_KEY` ก่อนเขียนลง database และ archive เมื่อปิด จะเก็บเป็นข้อความธรรมดา ใครที่อ่าน database, ไฟล์ archive หรือ backup ได้ก็อ่านบทสนทนาได้โดยไม่ต้องมีกุญแจและไม่มีบันทึกใน audit
+  - เปลี่ยนได้เฉพาะ **Owner** (Admin ดูค่าได้) และทุกการเปลี่ยนถูกบันทึกใน Audit log (`settings.capture_encryption_on` / `_off`)
+  - มีผลกับ request ที่เริ่มหลังการเปลี่ยน แต่ละ request จำโหมดของตัวเอง (`encrypted` ใน metadata) บทสนทนาที่เก็บไปแล้วจึงยังเปิดอ่านได้เสมอ และไม่ถูกเข้ารหัสหรือถอดรหัสย้อนหลัง
+  - ไฟล์ archive ที่เข้ารหัสชื่อ `<id>.json.enc` ส่วนที่ไม่เข้ารหัสชื่อ `<id>.json`
+  - API key ของ provider และ login state ของ SSO เข้ารหัสเสมอ ไม่ขึ้นกับค่านี้ จึงยังต้องตั้ง `GATEWAY_ENCRYPTION_KEY` ทุกกรณี
 - Worker ย้าย events ไป filesystem archive (local/Compose) หรือ S3-compatible storage
 - S3 bucket ต้องสร้างไว้ก่อน ตั้ง `capture.storage: s3`, `endpoint` เป็น host[:port] ไม่มี scheme และเลือก `secure` ให้ตรงกับ endpoint
 - Gateway และ worker ต้องใช้ encryption key เดียวกันและเข้าถึง archive ชุดเดียวกัน
@@ -167,6 +172,7 @@ go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 - **Inspector** อ่านบทสนทนา, attempts, timing, function arguments/results และ JSON/events ได้ ใช้ Open in Playground เพื่อนำ request มาเป็น draft โดยไม่ส่งซ้ำทันที
 - **Playground** ใส่ gateway API key ที่มีสิทธิ์ใช้ alias (เก็บเฉพาะในหน้านี้), ปรับ system/user message และ parameters แล้วกด Run request รองรับ Stop generation และ Continue conversation; tool calls แสดงผลให้ตรวจสอบ ไม่ได้ execute tools อัตโนมัติ
 - cURL command ใช้ `$GATEWAY_API_KEY` แทน credential จริง ส่วน JSON ขั้นสูงต้องกด Apply JSON ก่อน Run
+- **Settings** (Admin ขึ้นไป) ตั้งค่าทั้ง gateway ตอนนี้มีการเข้ารหัสบทสนทนาที่เก็บไว้ (ดู [Request capture และ storage](#request-capture-และ-storage)) การปิดต้องยืนยันใน dialog
 - **Providers** แสดง provider ทั้งจาก UI และ config พร้อมสถานะว่ามี API key แล้วหรือยัง Owner เพิ่มจาก preset หรือ Custom ได้ (ดู [Providers](#providers))
 - **Policies** กำหนดว่า IdP group หรือ `client:<client id>` ใดเรียก `/v1` ด้วย token ของตัวเองได้ เลือก models, rate limit และงบต่อคน ถ้าไม่มี policy ที่ตรง token จะถูกปฏิเสธ
 - Rotate, Revoke, ลบ policy และลบ provider ต้องยืนยันใน dialog ที่บอกผลกระทบก่อนทุกครั้ง

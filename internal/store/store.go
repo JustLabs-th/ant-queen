@@ -119,29 +119,32 @@ type Request struct {
 	FinishedAt    *time.Time `json:"finished_at"`
 	Error         string     `json:"error_code"`
 	ArchiveKey    *string    `json:"archive_key"`
+	// Encrypted tells whether the captured payloads are sealed (see the capture_encryption setting).
+	Encrypted bool `json:"encrypted"`
 }
 
-const requestColumns = `id,key_id,owner_user_id,model,provider,stream,state,http_status,input_tokens,output_tokens,cost_microusd,usage_status,started_at,finished_at,error_code,archive_key,first_output_at,operation`
+const requestColumns = `id,key_id,owner_user_id,model,provider,stream,state,http_status,input_tokens,output_tokens,cost_microusd,usage_status,started_at,finished_at,error_code,archive_key,first_output_at,operation,encrypted`
 
 func scanRequest(row pgx.Row) (Request, error) {
 	var r Request
-	e := row.Scan(&r.ID, &r.KeyID, &r.Owner, &r.Model, &r.Provider, &r.Stream, &r.State, &r.Status, &r.Input, &r.Output, &r.Cost, &r.UsageStatus, &r.StartedAt, &r.FinishedAt, &r.Error, &r.ArchiveKey, &r.FirstOutputAt, &r.Operation)
+	e := row.Scan(&r.ID, &r.KeyID, &r.Owner, &r.Model, &r.Provider, &r.Stream, &r.State, &r.Status, &r.Input, &r.Output, &r.Cost, &r.UsageStatus, &r.StartedAt, &r.FinishedAt, &r.Error, &r.ArchiveKey, &r.FirstOutputAt, &r.Operation, &r.Encrypted)
 	return r, e
 }
 func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) error {
 	if r.Operation == "" {
 		r.Operation = "chat.completion"
 	}
-	sealed, e := s.Cipher.Seal(body, r.ID)
-	if e != nil {
-		return e
-	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback(ctx)
-	_, e = tx.Exec(ctx, `INSERT INTO requests(id,key_id,owner_user_id,model,provider,stream,expires_at,operation) VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(days=>$7),$8)`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation)
+	var encrypted bool
+	e = tx.QueryRow(ctx, `INSERT INTO requests(id,key_id,owner_user_id,model,provider,stream,expires_at,operation,encrypted) VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(days=>$7),$8,`+captureEncryptedSQL+`) RETURNING encrypted`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation).Scan(&encrypted)
+	if e != nil {
+		return e
+	}
+	sealed, e := s.sealIf(body, r.ID, encrypted)
 	if e != nil {
 		return e
 	}
@@ -152,10 +155,6 @@ func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) err
 	return tx.Commit(ctx)
 }
 func (s *Store) Capture(ctx context.Context, requestID, attemptID, stage string, body []byte) error {
-	sealed, e := s.Cipher.Seal(body, requestID)
-	if e != nil {
-		return e
-	}
 	var aid *string
 	if attemptID != "" {
 		aid = &attemptID
@@ -166,12 +165,17 @@ func (s *Store) Capture(ctx context.Context, requestID, attemptID, stage string,
 	}
 	defer tx.Rollback(ctx)
 	// The row lock also serializes capture against archival.
-	tag, e := tx.Exec(ctx, `UPDATE requests SET last_activity_at=now() WHERE id=$1 AND archive_key IS NULL AND finished_at IS NULL`, requestID)
+	var encrypted bool
+	e = tx.QueryRow(ctx, `UPDATE requests SET last_activity_at=now() WHERE id=$1 AND archive_key IS NULL AND finished_at IS NULL RETURNING encrypted`, requestID).Scan(&encrypted)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return errors.New("request is not capturable")
+	}
 	if e != nil {
 		return e
 	}
-	if tag.RowsAffected() != 1 {
-		return errors.New("request is not capturable")
+	sealed, e := s.sealIf(body, requestID, encrypted)
+	if e != nil {
+		return e
 	}
 	_, e = tx.Exec(ctx, `INSERT INTO capture_events(request_id,attempt_id,stage,payload) VALUES($1,$2,$3,$4)`, requestID, aid, stage, sealed)
 	if e != nil {

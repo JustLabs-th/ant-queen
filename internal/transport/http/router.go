@@ -90,8 +90,10 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Delete("/policies", a.DeletePolicy)
 			r.Get("/audit", a.Audit)
 			r.Get("/users", a.Users)
+			r.Get("/settings", a.Settings)
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
+				r.Put("/settings", a.PutSettings)
 				r.Put("/providers/{name}", a.PutProvider)
 				r.Delete("/providers/{name}", a.DeleteProvider)
 				r.Patch("/users/{id}", a.UpdateUser)
