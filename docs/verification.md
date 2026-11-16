@@ -1,5 +1,13 @@
 # Verification · 2026-11-01
 
+## Desktop SSO People fix · 2026-11-16
+
+- Reproduced with `TestDesktopSSOSignInAppearsInPeople`: a valid desktop token could load models while `/admin/api/users` returned `200 []`.
+- Human bearer authentication now shares browser user provisioning. The regression covers appearance without an inference policy, service-client exclusion, preserving the existing SSO key and revoke state, owner association and browser/desktop deduplication.
+- Linux Docker verification against an isolated PostgreSQL container passed `go test -race ./... -count=1`, `go vet ./...` and a production Linux gateway build. The full Windows run encountered an unrelated directory-sync failure in archive integration tests; targeted SSO tests passed on Windows.
+- Deployed the gateway binary to `jmagent@192.168.100.13` as `ant-queen-gateway:people-fix-20261116-1`; readiness passed. Previous image: `ant-queen-gateway:af24960-d1`. Compose backup: `/home/jmagent/ant-queen/compose.yaml.before-people-fix-20261116-1`. No schema migration was needed.
+- The user confirmed that the Enterprise user now appears in People on the deployed server. Historical requests are not backfilled with owners.
+
 Verified locally with Go 1.26.10, PostgreSQL 17, Redis-compatible miniredis, Node 24, Next.js 16.4.3 and Chromium. All provider traffic used fixtures; no paid LLM requests were made.
 
 | Check | Observed result |

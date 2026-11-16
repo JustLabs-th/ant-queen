@@ -109,11 +109,11 @@ func (s *Store) ResolvePolicy(ctx context.Context, names []string) (Policy, erro
 // IdentityKey returns the accounting key for an SSO identity, creating it on first use and
 // refreshing its limits from the effective policy. The row has a random token hash nobody
 // knows, so it can never authenticate as an API key; an administrator can still revoke it.
-func (s *Store) IdentityKey(ctx context.Context, id, name string, p Policy) (Key, error) {
+func (s *Store) IdentityKey(ctx context.Context, id, name string, owner *string, p Policy) (Key, error) {
 	unusable := Hash("sso-unusable:" + ID() + ID())
-	k, e := scanKey(s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,allowed_models,rpm,concurrency,monthly_budget_microusd) VALUES($1,$2,'sso',$3,$4,$5,$6,$7)
-ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd
-RETURNING `+keyColumns, id, name, unusable, p.Models, p.RPM, p.Concurrency, p.Budget))
+	k, e := scanKey(s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,allowed_models,rpm,concurrency,monthly_budget_microusd,owner_user_id) VALUES($1,$2,'sso',$3,$4,$5,$6,$7,$8)
+ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,owner_user_id=EXCLUDED.owner_user_id
+RETURNING `+keyColumns, id, name, unusable, p.Models, p.RPM, p.Concurrency, p.Budget, owner))
 	if e != nil {
 		return Key{}, e
 	}

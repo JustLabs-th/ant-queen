@@ -21,10 +21,11 @@ type Principal struct {
 	Role           string `json:"role"`
 	CanReadPayload bool   `json:"can_read_payload"`
 	AuthMode       string `json:"auth_mode"`
-	// External marks a principal with no row in users (service or bearer token).
+	// External marks a principal with no row in users (such as a service token).
 	External bool     `json:"-"`
 	Groups   []string `json:"-"`
 	Client   string   `json:"-"` // OAuth client ("azp") of a service token
+	subject  string   // stable IdP identity for accounting, independent of users.id
 }
 type contextKey struct{}
 
@@ -208,16 +209,12 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	role, payload, managed := rolesFor(a.effective(r.Context()), id.Subject, groups)
-	var uid string
-	e = a.Store.DB.QueryRow(r.Context(), `INSERT INTO users(id,issuer,subject,email,role,can_read_payload) VALUES($1,$2,$3,$4,$5,$6)
-ON CONFLICT(issuer,subject) DO UPDATE SET email=EXCLUDED.email,
- role=CASE WHEN $7 THEN EXCLUDED.role ELSE users.role END,
- can_read_payload=CASE WHEN $7 THEN EXCLUDED.can_read_payload ELSE users.can_read_payload END
-RETURNING id`, store.ID(), id.Issuer, id.Subject, claims.Email, role, payload, managed).Scan(&uid)
+	u, e := a.Store.UpsertSSOUser(r.Context(), id.Issuer, id.Subject, claims.Email, role, payload, managed)
 	if e != nil {
 		http.Error(w, "session unavailable", 503)
 		return
 	}
+	uid := u.ID
 	session := store.ID() + store.ID()
 	_, e = a.Store.DB.Exec(r.Context(), `INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '8 hours')`, store.Hash(session), uid)
 	if e != nil {

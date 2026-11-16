@@ -41,6 +41,8 @@ Viewer can read catalog, overview and request metadata. Reading payload requires
 
 API key authentication is independent of SSO. Credentials use random tokens and only their SHA-256 hashes and display prefixes are retained. A rotation invalidates the previous token immediately. Request ownership follows the key's optional user owner; anonymous keys have no owner account.
 
+Human bearer-token users (including Ant Enterprise device sign-in) are provisioned in the same `users` table as browser sign-ins when their verified token first reaches the gateway, even if no inference policy matches yet. They appear in People without visiting the Admin login callback. Service-client tokens do not create People entries. Both paths share `(issuer, subject)` identity and permission synchronization. Existing SSO accounting key IDs remain unchanged, and the user's existing key is linked to its persisted owner on the next policy-authorized request; historical requests are not backfilled.
+
 ## Providers
 
 Providers come from two sources, merged at request time:

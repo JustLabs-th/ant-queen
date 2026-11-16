@@ -151,8 +151,17 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 		p.ID, p.Role, p.Client = "svc:"+azp, RoleAdmin, azp
 		return p, nil
 	}
-	role, payload, _ := rolesFor(c, tok.Subject, groups)
+	role, payload, managed := rolesFor(c, tok.Subject, groups)
 	p.ID, p.Role, p.CanReadPayload = "sub:"+tok.Subject, role, payload
+	p.subject = tok.Subject
+	if a.Store != nil && a.Store.DB != nil {
+		u, err := a.Store.UpsertSSOUser(ctx, tok.Issuer, tok.Subject, email, role, payload, managed)
+		if err != nil {
+			return Principal{}, err
+		}
+		p.ID, p.Role, p.CanReadPayload = u.ID, u.Role, u.CanReadPayload
+		p.External = false
+	}
 	return p, nil
 }
 
@@ -177,11 +186,20 @@ func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
 	if e != nil {
 		return store.Key{}, e
 	}
-	label := p.ID
+	// Preserve accounting IDs used before bearer users were persisted in People.
+	accountingID := p.ID
+	var owner *string
+	if p.Client == "" {
+		accountingID = "sub:" + p.subject
+		if !p.External {
+			owner = &p.ID
+		}
+	}
+	label := accountingID
 	if p.Email != "" {
 		label = p.Email
 	}
-	return a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Config.Auth.Issuer + "|" + p.ID)[:24], "sso: "+label, pol)
+	return a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Config.Auth.Issuer + "|" + accountingID)[:24], "sso: "+label, owner, pol)
 }
 
 const backchannelEvent = "http://schemas.openid.net/event/backchannel-logout"

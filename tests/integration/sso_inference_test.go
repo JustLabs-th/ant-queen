@@ -1,13 +1,86 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+
+	"ant-queen/internal/store"
 )
 
 const policyJSON = `{"name":%q,"allowed_models":%s,"rpm":%d,"concurrency":%d,"monthly_budget_microusd":%d}`
+
+func TestDesktopSSOSignInAppearsInPeople(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
+	user := m.sign(t, map[string]any{"sub": "desktop-user", "email": "desktop@example.test", "azp": "ant-code", "groups": []string{"/llm-users"}})
+	// The desktop signs in at the IdP, then loads models with its access token.
+	// It never visits the gateway's browser login callback.
+	status, body, _ := f.call("GET", "/v1/models", user, "", false)
+	if status != 403 || !strings.Contains(string(body), "no_access_policy") {
+		t.Fatalf("new user must still need a policy: %d %s", status, body)
+	}
+	status, body, _ = f.call("GET", "/admin/api/users", svc, "", false)
+	if status != 200 || !strings.Contains(string(body), `"subject":"desktop-user"`) || !strings.Contains(string(body), `"email":"desktop@example.test"`) {
+		t.Fatalf("desktop user missing from People: %d %s", status, body)
+	}
+	var users []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &users); err != nil || len(users) != 1 {
+		t.Fatalf("only the human, not service clients, should appear: %s (%v)", body, err)
+	}
+	uid := users[0].ID
+	putPolicy(t, f, svc, "llm-users", `["fast"]`, 30, 2, 0)
+
+	// An accounting key created by the previous release keeps its identity,
+	// budget history and revocation state when it acquires a persisted owner.
+	keyID := "sso_" + store.Hash(f.c.Auth.Issuer + "|sub:desktop-user")[:24]
+	legacy, err := f.rt.Store.IdentityKey(context.Background(), keyID, "legacy", nil, store.Policy{Models: []string{"fast"}, RPM: 30, Concurrency: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ = f.call("GET", "/v1/models", user, "", false)
+	if status != 200 {
+		t.Fatalf("desktop model discovery: %d %s", status, body)
+	}
+	keys, err := f.rt.Store.Keys(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identityKeys int
+	for _, k := range keys {
+		if k.Prefix == "sso" {
+			identityKeys++
+			if k.ID != legacy.ID || k.Owner == nil || *k.Owner != uid {
+				t.Fatalf("existing identity key must acquire the user as owner: %+v", k)
+			}
+		}
+	}
+	if identityKeys != 1 {
+		t.Fatalf("expected one existing identity key, got %d", identityKeys)
+	}
+	if err := f.rt.Store.Revoke(context.Background(), legacy.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body, _ = f.call("GET", "/v1/models", user, "", false); status != 403 {
+		t.Fatalf("provisioning must not bypass revocation: %d %s", status, body)
+	}
+
+	// Browser login for the same issuer/subject reuses the People entry.
+	m.setSubject("desktop-user")
+	m.setGroups("/llm-users")
+	if _, status := oidcLogin(t, f, m); status != 303 {
+		t.Fatalf("browser sign-in: %d", status)
+	}
+	status, body, _ = f.call("GET", "/admin/api/users", svc, "", false)
+	if status != 200 || json.Unmarshal(body, &users) != nil || len(users) != 1 || users[0].ID != uid {
+		t.Fatalf("browser and desktop must share one People entry: %d %s", status, body)
+	}
+}
 
 func putPolicy(t *testing.T, f *fixture, svc, name, models string, rpm, conc int, budget int64) {
 	t.Helper()
