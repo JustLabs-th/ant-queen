@@ -23,17 +23,38 @@ func bearerToken(r *http.Request) (string, bool) {
 	return "", false
 }
 
-// groupsFrom reads a string-array claim (Keycloak group paths such as "/org-admins").
+// groupsFrom reads a string-array claim, for example Keycloak group paths such as
+// "/org-admins". name may be a dotted path into nested objects, such as
+// "realm_access.roles". An exact top-level claim name wins over the dotted reading.
 func groupsFrom(claims map[string]json.RawMessage, name string) []string {
-	var raw []string
-	if json.Unmarshal(claims[name], &raw) != nil {
+	raw, ok := claims[name]
+	if !ok {
+		raw = nested(claims, strings.Split(name, "."))
+	}
+	var values []string
+	if raw == nil || json.Unmarshal(raw, &values) != nil {
 		return nil
 	}
-	out := make([]string, 0, len(raw))
-	for _, g := range raw {
+	out := make([]string, 0, len(values))
+	for _, g := range values {
 		out = append(out, strings.TrimPrefix(g, "/"))
 	}
 	return out
+}
+
+func nested(claims map[string]json.RawMessage, path []string) json.RawMessage {
+	raw, ok := claims[path[0]]
+	if !ok {
+		return nil
+	}
+	if len(path) == 1 {
+		return raw
+	}
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(raw, &inner) != nil {
+		return nil
+	}
+	return nested(inner, path[1:])
 }
 
 func anyIn(have, want []string) bool {

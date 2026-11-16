@@ -121,6 +121,28 @@ func TestGroupsFromStripsKeycloakPaths(t *testing.T) {
 	}
 }
 
+func TestGroupsFromNestedPath(t *testing.T) {
+	claims := map[string]json.RawMessage{
+		"realm_access":    json.RawMessage(`{"roles":["llm-admin","offline_access"]}`),
+		"resource_access": json.RawMessage(`{"ant-queen":{"roles":["viewer-plus"]}}`),
+		"a.b":             json.RawMessage(`["literal"]`),
+	}
+	if got := groupsFrom(claims, "realm_access.roles"); strings.Join(got, ",") != "llm-admin,offline_access" {
+		t.Fatalf("realm roles: %v", got)
+	}
+	if got := groupsFrom(claims, "resource_access.ant-queen.roles"); strings.Join(got, ",") != "viewer-plus" {
+		t.Fatalf("client roles: %v", got)
+	}
+	if got := groupsFrom(claims, "a.b"); strings.Join(got, ",") != "literal" {
+		t.Fatalf("exact top-level name must win: %v", got)
+	}
+	for _, name := range []string{"realm_access.missing", "missing.roles", "realm_access.roles.x", "realm_access"} {
+		if groupsFrom(claims, name) != nil {
+			t.Fatalf("%s should yield nothing", name)
+		}
+	}
+}
+
 func TestBearerPrincipal(t *testing.T) {
 	p := newIDP(t)
 	a := newAuth(t, p, func(c *config.Auth) {

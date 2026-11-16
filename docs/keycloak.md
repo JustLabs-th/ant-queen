@@ -58,7 +58,7 @@ auth:
   issuer: "https://sso.digitalx.srt/auth/realms/srt"
   client_id: "ant-queen"
   client_secret: "${ANT_QUEEN_OIDC_CLIENT_SECRET}"
-  groups_claim: groups
+  groups_claim: groups                         # or realm_access.roles / resource_access.<client>.roles
   owner_groups: ["org-owners"]                 # -> Owner + payload read
   admin_groups: ["org-admins"]                 # -> Admin + payload read
   payload_groups: []                           # -> payload read only
@@ -80,6 +80,13 @@ roles were split. Upgrading turns every stored Admin into an Owner, so nobody lo
 When `owner_groups`, `admin_groups` or `payload_groups` is set, Keycloak is authoritative: roles are rewritten on every login
 (a user removed from the group becomes Viewer at next login, and immediately on back-channel logout).
 Without them the first-login role stays editable on the Users page as before.
+
+## Using roles instead of groups
+
+`groups_claim` may be a dotted path into the token. Set it to `realm_access.roles` to use realm roles (for example roles
+granted to a Keycloak group), or `resource_access.<client>.roles` for client roles. The values then play the part of
+"groups" everywhere: `admin_groups`, `payload_groups` and policy names are role names. No extra mapper is needed; the
+standard `roles` client scope puts `realm_access` in the token.
 
 ## Behaviour notes
 

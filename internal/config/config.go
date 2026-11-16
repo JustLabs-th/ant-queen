@@ -168,9 +168,6 @@ func (c Config) Validate() error {
 	if c.Capture.Storage == "s3" && (c.Capture.Endpoint == "" || c.Capture.Bucket == "") {
 		return errors.New("S3 endpoint and bucket required")
 	}
-	if len(c.Models) == 0 {
-		return errors.New("at least one model alias required")
-	}
 	for name, m := range c.Models {
 		p, ok := c.Providers[m.Provider]
 		if !ok {

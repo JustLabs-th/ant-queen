@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -193,7 +194,20 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid claims", 401)
 		return
 	}
-	role, payload, managed := a.RolesFor(id.Subject, groupsFrom(all, a.Config.Auth.GroupsClaim))
+	groups := groupsFrom(all, a.Config.Auth.GroupsClaim)
+	// Keycloak puts realm_access / resource_access roles in the access token, not the ID token.
+	// The access token comes straight from the token endpoint; verify it anyway before trusting it.
+	if at, e := a.Provider.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(r.Context(), tok.AccessToken); e == nil {
+		var atClaims map[string]json.RawMessage
+		if at.Subject == id.Subject && at.Claims(&atClaims) == nil {
+			for _, g := range groupsFrom(atClaims, a.Config.Auth.GroupsClaim) {
+				if !slices.Contains(groups, g) {
+					groups = append(groups, g)
+				}
+			}
+		}
+	}
+	role, payload, managed := a.RolesFor(id.Subject, groups)
 	var uid string
 	e = a.Store.DB.QueryRow(r.Context(), `INSERT INTO users(id,issuer,subject,email,role,can_read_payload) VALUES($1,$2,$3,$4,$5,$6)
 ON CONFLICT(issuer,subject) DO UPDATE SET email=EXCLUDED.email,
