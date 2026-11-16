@@ -249,8 +249,10 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		request.MaxTokens = min(int64(1024), model.MaxOutputTokens)
 	}
 	if request.MaxTokens > model.MaxOutputTokens {
-		fail(400, "output_limit", "max_tokens exceeds model output limit")
-		return
+		// Clients such as coding agents ask for a fixed large budget; clamp it to the model's
+		// cap instead of failing. The captured client request keeps the original value.
+		w.Header().Set("X-Gateway-Max-Tokens-Clamped", fmt.Sprintf("%d->%d", request.MaxTokens, model.MaxOutputTokens))
+		request.MaxTokens = model.MaxOutputTokens
 	}
 	// Raw byte count is a conservative admission heuristic, not a tokenizer.
 	if int64(len(raw)) > model.MaxInputTokens {
