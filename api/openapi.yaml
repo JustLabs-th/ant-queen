@@ -121,6 +121,57 @@ paths:
           description: Message too large
         '429':
           description: Rate or concurrency limit exceeded (tools/call)
+  /v1/connectors:
+    get:
+      summary: The connectors the caller may use and, for per_user ones, whether their account is connected
+      security:
+      - bearer: []
+      responses:
+        '200':
+          description: '{"connectors":[{"name","auth","connected","account"?,"connect_url"?}]}; connect_url
+            is a personal link valid 15 minutes, given only while not connected.'
+        '401':
+          description: Authentication required
+  /v1/connectors/{name}/connection:
+    delete:
+      summary: Forget the caller's own tokens for a per_user connector
+      security:
+      - bearer: []
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Disconnected
+        '404':
+          description: Not connected
+  /connectors/connect:
+    get:
+      summary: Browser step - redirect to the provider's sign-in (from a connect_url)
+      parameters:
+      - name: t
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        '302':
+          description: To the provider's authorization endpoint (PKCE S256)
+        '400':
+          description: Expired or invalid link (HTML page)
+  /connectors/oauth/callback:
+    get:
+      summary: Browser step - the provider's redirect back; saves the person's tokens
+      responses:
+        '200':
+          description: Connected (HTML page)
+        '400':
+          description: Expired state or cancelled sign-in
+        '403':
+          description: The account's e-mail address differs from the person's sign-in
   /admin/api/connectors:
     get:
       summary: List connectors (any signed-in role); credentials are never returned
@@ -174,8 +225,23 @@ paths:
                   default: true
                 credential:
                   type: string
-                  description: Sent upstream as an Authorization Bearer token. Omit to keep the
-                    stored one; an empty string removes it.
+                  description: shared - sent upstream as an Authorization Bearer token; per_user -
+                    the OAuth client secret. Omit to keep the stored one; an empty string removes it.
+                    Changing auth without a new credential removes the stored one.
+                auth:
+                  enum: [shared, per_user]
+                  default: shared
+                  description: per_user makes each person connect their own account through OAuth;
+                    changing it, oauth_issuer or oauth_client_id disconnects everyone.
+                oauth_issuer:
+                  type: string
+                  description: per_user only. OpenID Connect issuer URL (https).
+                oauth_client_id:
+                  type: string
+                  description: per_user only. Redirect URI to register is <public_url>/connectors/oauth/callback.
+                oauth_scopes:
+                  type: string
+                  description: per_user only. Space-separated; openid and email are always added.
       responses:
         '200':
           description: The saved Connector.
@@ -842,6 +908,17 @@ components:
           type: boolean
         credential_configured:
           type: boolean
+        auth:
+          enum: [shared, per_user]
+        oauth_issuer:
+          type: string
+        oauth_client_id:
+          type: string
+        oauth_scopes:
+          type: string
+        connected_users:
+          type: integer
+          description: People who have connected their account (per_user).
         created_at:
           type: string
           format: date-time

@@ -52,6 +52,7 @@ type Gateway struct {
 	Quota  *quota.Limiter
 	// Connector (MCP) state: the cached tool lists and the SSRF-checked HTTP client.
 	mcpTools      toolCache
+	oauthMeta     oauthMetaCache
 	mcpClient     *http.Client
 	mcpClientOnce sync.Once
 	Client        *http.Client

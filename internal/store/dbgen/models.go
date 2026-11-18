@@ -64,6 +64,28 @@ type Connector struct {
 	CredentialSealed []byte             `json:"credential_sealed"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	Auth             string             `json:"auth"`
+	OauthIssuer      string             `json:"oauth_issuer"`
+	OauthClientID    string             `json:"oauth_client_id"`
+	OauthScopes      string             `json:"oauth_scopes"`
+}
+
+type ConnectorOauthState struct {
+	StateHash string             `json:"state_hash"`
+	Connector string             `json:"connector"`
+	UserID    string             `json:"user_id"`
+	Verifier  string             `json:"verifier"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+type ConnectorToken struct {
+	Connector   string             `json:"connector"`
+	UserID      string             `json:"user_id"`
+	TokenSealed []byte             `json:"token_sealed"`
+	Account     string             `json:"account"`
+	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type LogoutToken struct {

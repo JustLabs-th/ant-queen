@@ -897,7 +897,7 @@ export function ConnectorsPanel({ canEdit, generation }: { canEdit: boolean; gen
               <tr>
                 <th>Name</th>
                 <th>URL</th>
-                <th>Credential</th>
+                <th>Access</th>
                 <th>Status</th>
                 <th>
                   <span className="visually-hidden">Actions</span>
@@ -912,7 +912,21 @@ export function ConnectorsPanel({ canEdit, generation }: { canEdit: boolean; gen
                     <small>Remote MCP · tools appear as {c.name}__&lt;tool&gt;</small>
                   </td>
                   <td className="mono break">{c.url}</td>
-                  <td>{c.credential_configured ? "Saved" : <span className="hint">None</span>}</td>
+                  <td>
+                    {c.auth === "per_user" ? (
+                      <>
+                        Own accounts
+                        <small>
+                          {c.connected_users} {c.connected_users === 1 ? "person" : "people"}{" "}
+                          connected
+                        </small>
+                      </>
+                    ) : c.credential_configured ? (
+                      "Shared token"
+                    ) : (
+                      <span className="hint">No token</span>
+                    )}
+                  </td>
                   <td>
                     {canEdit ? (
                       <label className="checkbox">
@@ -922,7 +936,7 @@ export function ConnectorsPanel({ canEdit, generation }: { canEdit: boolean; gen
                           disabled={busy}
                           aria-label={`${c.name} enabled`}
                           onChange={(e) =>
-                            put(c.name, { kind: c.kind, url: c.url, enabled: e.target.checked })
+                            put(c.name, { ...setupOf(c), enabled: e.target.checked })
                           }
                         />
                         {c.enabled ? "On" : "Off"}
@@ -985,14 +999,25 @@ export function ConnectorsPanel({ canEdit, generation }: { canEdit: boolean; gen
           }}
         >
           <p>
-            Its tools disappear from Ant Code and its saved credential is deleted. A connector that
-            a policy still grants cannot be deleted; remove it from the policy first.
+            Its tools disappear from Ant Code, and its saved credential and everyone&apos;s
+            connected accounts are deleted. A connector that a policy still grants cannot be
+            deleted; remove it from the policy first.
           </p>
         </ConfirmDialog>
       ) : null}
     </div>
   );
 }
+
+/** The fields that say how a connector is set up, sent again with every save. */
+const setupOf = (c: Connector) => ({
+  kind: c.kind,
+  url: c.url,
+  auth: c.auth,
+  oauth_issuer: c.oauth_issuer,
+  oauth_client_id: c.oauth_client_id,
+  oauth_scopes: c.oauth_scopes,
+});
 
 function ConnectorForm({
   name,
@@ -1009,6 +1034,9 @@ function ConnectorForm({
 }) {
   const adding = !name;
   const [removeCredential, setRemoveCredential] = useState(false);
+  const [auth, setAuth] = useState<Connector["auth"]>(current?.auth ?? "shared");
+  const perUser = auth === "per_user";
+  const callback = `${typeof window === "undefined" ? "" : window.location.origin}/connectors/oauth/callback`;
   return (
     <form
       className="stack"
@@ -1020,6 +1048,14 @@ function ConnectorForm({
           kind: "remote_mcp",
           url: String(d.get("url")),
           enabled: d.get("enabled") === "on",
+          auth,
+          ...(perUser
+            ? {
+                oauth_issuer: String(d.get("oauth_issuer")),
+                oauth_client_id: String(d.get("oauth_client_id")),
+                oauth_scopes: String(d.get("oauth_scopes") ?? ""),
+              }
+            : {}),
           ...(removeCredential ? { credential: "" } : credential ? { credential } : {}),
         });
       }}
@@ -1060,17 +1096,84 @@ function ConnectorForm({
         </small>
       </label>
       <label className="field">
-        Credential
+        Sign-in
+        <select value={auth} onChange={(e) => setAuth(e.target.value as Connector["auth"])}>
+          <option value="shared">One shared token for everyone</option>
+          <option value="per_user">Each person connects their own account (OAuth)</option>
+        </select>
+        <small>
+          {perUser
+            ? "Calls run with each person's own permissions at the service. People are asked to connect the first time they use it."
+            : "Everyone granted this connector acts as the token's account."}
+          {!adding && current && current.auth !== auth
+            ? " Changing this disconnects everyone who connected an account."
+            : ""}
+        </small>
+      </label>
+      {perUser ? (
+        <>
+          <label className="field">
+            OAuth issuer
+            <input
+              name="oauth_issuer"
+              type="url"
+              required
+              spellCheck={false}
+              placeholder="https://git.example"
+              defaultValue={current?.oauth_issuer}
+            />
+            <small>Its /.well-known/openid-configuration is read for the sign-in endpoints.</small>
+          </label>
+          <label className="field">
+            OAuth client ID
+            <input
+              name="oauth_client_id"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              defaultValue={current?.oauth_client_id}
+            />
+            <small>
+              Register an application at the provider with the redirect URI{" "}
+              <span className="mono break">{callback}</span>
+            </small>
+          </label>
+          <label className="field">
+            Scopes
+            <input
+              name="oauth_scopes"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="read:repository read:issue…"
+              defaultValue={current?.oauth_scopes}
+            />
+            <small>
+              Space-separated. openid and email are always added: the account must have the same
+              e-mail address as the person&apos;s sign-in here.
+            </small>
+          </label>
+        </>
+      ) : null}
+      <label className="field">
+        {perUser ? "OAuth client secret" : "Credential"}
         <input
           name="credential"
           type="password"
           autoComplete="off"
           disabled={removeCredential}
           placeholder={
-            current?.credential_configured ? "Leave empty to keep the saved credential…" : "Token…"
+            current?.credential_configured
+              ? "Leave empty to keep the saved one…"
+              : perUser
+                ? "Client secret (empty for a public client)…"
+                : "Token…"
           }
         />
-        <small>Sent to the server as Authorization: Bearer. Never shown again.</small>
+        <small>
+          {perUser
+            ? "Used only between the gateway and the provider. Never shown again."
+            : "Sent to the server as Authorization: Bearer. Never shown again."}
+        </small>
       </label>
       {current?.credential_configured ? (
         <label className="checkbox">

@@ -311,10 +311,14 @@ func (a *Admin) Connectors(w http.ResponseWriter, r *http.Request) {
 func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	var in struct {
-		Kind       string  `json:"kind"`
-		URL        string  `json:"url"`
-		Enabled    *bool   `json:"enabled"`
-		Credential *string `json:"credential"`
+		Kind          string  `json:"kind"`
+		URL           string  `json:"url"`
+		Enabled       *bool   `json:"enabled"`
+		Credential    *string `json:"credential"`
+		Auth          string  `json:"auth"`
+		OAuthIssuer   string  `json:"oauth_issuer"`
+		OAuthClientID string  `json:"oauth_client_id"`
+		OAuthScopes   string  `json:"oauth_scopes"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -322,8 +326,23 @@ func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == "" {
 		in.Kind = "remote_mcp"
 	}
+	if in.Auth == "" {
+		in.Auth = store.ConnectorShared
+	}
 	in.URL = strings.TrimSpace(in.URL)
+	in.OAuthIssuer = strings.TrimSuffix(strings.TrimSpace(in.OAuthIssuer), "/")
+	in.OAuthClientID = strings.TrimSpace(in.OAuthClientID)
+	in.OAuthScopes = strings.Join(strings.Fields(in.OAuthScopes), " ")
+	if in.Auth == store.ConnectorShared {
+		in.OAuthIssuer, in.OAuthClientID, in.OAuthScopes = "", "", ""
+	}
 	switch {
+	case in.Auth != store.ConnectorShared && in.Auth != store.ConnectorPerUser:
+		http.Error(w, "invalid auth: shared or per_user", 400)
+		return
+	case in.Auth == store.ConnectorPerUser && (in.OAuthClientID == "" || len(in.OAuthClientID) > 256 || len(in.OAuthScopes) > 1024):
+		http.Error(w, "per_user needs an OAuth client ID (max 256 characters) and at most 1024 characters of scopes", 400)
+		return
 	case !validConnectorName(name):
 		http.Error(w, "invalid connector name: letters, digits, - and _ (max 64), no \"__\", not ending in _", 400)
 		return
@@ -338,7 +357,19 @@ func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid connector URL: "+e.Error(), 400)
 		return
 	}
+	if in.Auth == store.ConnectorPerUser {
+		if e := gateway.NewConnectorNet(a.Config.Connectors).CheckURL(in.OAuthIssuer); e != nil {
+			http.Error(w, "invalid OAuth issuer: "+e.Error(), 400)
+			return
+		}
+	}
 	enabled := in.Enabled == nil || *in.Enabled
+	// The credential means something else in each mode (a bearer token or an OAuth client secret),
+	// so switching modes without a new one removes the old one rather than reuse it.
+	if old, e := a.Store.Connector(r.Context(), name); e == nil && old.Auth != in.Auth && in.Credential == nil {
+		empty := ""
+		in.Credential = &empty
+	}
 	credential := "kept"
 	if in.Credential != nil {
 		credential = "set"
@@ -346,10 +377,10 @@ func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
 			credential = "removed"
 		}
 	}
-	if !a.audit(w, r, "connector.put", fmt.Sprintf("%s enabled=%t credential=%s", name, enabled, credential)) {
+	if !a.audit(w, r, "connector.put", fmt.Sprintf("%s enabled=%t auth=%s credential=%s", name, enabled, in.Auth, credential)) {
 		return
 	}
-	if e := a.Store.PutConnector(r.Context(), store.Connector{Name: name, Kind: in.Kind, URL: in.URL, Enabled: enabled}, in.Credential); e != nil {
+	if e := a.Store.PutConnector(r.Context(), store.Connector{Name: name, Kind: in.Kind, URL: in.URL, Enabled: enabled, Auth: in.Auth, OAuthIssuer: in.OAuthIssuer, OAuthClientID: in.OAuthClientID, OAuthScopes: in.OAuthScopes}, in.Credential); e != nil {
 		http.Error(w, "connector update failed", 503)
 		return
 	}

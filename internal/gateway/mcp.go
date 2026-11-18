@@ -179,6 +179,11 @@ func (g *Gateway) usable(ctx context.Context, k store.Key) ([]store.Connector, [
 	}
 	var out []store.Connector
 	for _, c := range all {
+		// A per_user connector needs a person: keys without an owner (service tokens, anonymous
+		// API keys) have no account to act as.
+		if c.Auth == store.ConnectorPerUser && k.Owner == nil {
+			continue
+		}
 		if c.Enabled && slices.Contains(k.Connectors, c.Name) && !mcpDenied(s.Client.DenyRules, c.Name) {
 			out = append(out, c)
 		}
@@ -211,12 +216,26 @@ func (g *Gateway) mcpList(ctx context.Context, k store.Key) map[string]any {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			t, err := g.connectorTools(ctx, c)
+			t, err := g.connectorTools(ctx, c, k)
 			results[i] = result{c.Name, t, err}
 		}()
 	}
 	wg.Wait()
+	needs := []map[string]string{}
 	for _, res := range results {
+		if errors.Is(res.err, errNotConnected) {
+			// Offer one tool that hands the person a link, so the model can ask them to connect.
+			link := g.connectURL(res.name, *k.Owner)
+			needs = append(needs, map[string]string{"connector": res.name, "connect_url": link})
+			if exposed := res.name + toolSep + connectTool; !mcpDenied(deny, exposed) {
+				tools = append(tools, map[string]any{
+					"name":        exposed,
+					"description": "The user has not connected their " + res.name + " account, so its tools are unavailable. Call this to get a link the user must open to connect it, then show them the link.",
+					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+				})
+			}
+			continue
+		}
 		if res.err != nil {
 			slog.Warn("connector tools unavailable", "connector", res.name, "error", res.err)
 			unavailable = append(unavailable, res.name)
@@ -239,16 +258,31 @@ func (g *Gateway) mcpList(ctx context.Context, k store.Key) map[string]any {
 		}
 	}
 	out := map[string]any{"tools": tools}
+	meta := map[string]any{}
 	if len(unavailable) > 0 {
-		out["_meta"] = map[string]any{"ant-queen/unavailable": unavailable}
+		meta["ant-queen/unavailable"] = unavailable
 		record.Error = "connector_unavailable"
+	}
+	if len(needs) > 0 {
+		meta["ant-queen/needs_connection"] = needs
+	}
+	if len(meta) > 0 {
+		out["_meta"] = meta
 	}
 	g.logFinish(started, record)
 	return out
 }
 
-// connectorTools returns a connector's tools, from the cache while it is fresh.
-func (g *Gateway) connectorTools(ctx context.Context, c store.Connector) ([]map[string]any, error) {
+// connectorTools returns a connector's tools, from the cache while it is fresh. The cache is per
+// connector, not per person: a per_user connector is expected to offer everyone the same tools
+// and to enforce each person's permissions when a tool is called. errNotConnected when the
+// connector is per_user and this person has not connected.
+func (g *Gateway) connectorTools(ctx context.Context, c store.Connector, k store.Key) ([]map[string]any, error) {
+	if c.Auth == store.ConnectorPerUser {
+		if _, e := g.Store.ConnectorToken(ctx, c.Name, *k.Owner); errors.Is(e, store.ErrNotFound) {
+			return nil, errNotConnected
+		}
+	}
 	g.mcpTools.mu.Lock()
 	if g.mcpTools.entries == nil {
 		g.mcpTools.entries = map[string]toolEntry{}
@@ -258,7 +292,7 @@ func (g *Gateway) connectorTools(ctx context.Context, c store.Connector) ([]map[
 	if ok && cached.updated.Equal(c.UpdatedAt) && time.Since(cached.at) < toolCacheTTL {
 		return cached.tools, nil
 	}
-	up, e := g.upstream(ctx, c)
+	up, e := g.upstream(ctx, c, k)
 	if e != nil {
 		return nil, e
 	}
@@ -312,6 +346,25 @@ func (g *Gateway) mcpCall(ctx context.Context, w http.ResponseWriter, k store.Ke
 	if mcpDenied(settings.Client.DenyRules, p.Name) {
 		return refuse(403, "denied_by_policy", &rpcError{-32602, "this tool is blocked by company policy: " + p.Name})
 	}
+	perUser := c.Auth == store.ConnectorPerUser
+	if perUser && k.Owner == nil {
+		return refuse(403, "connector_not_allowed", &rpcError{-32602, "unknown tool or connector not available to you: " + p.Name})
+	}
+	// connectText is the tool result that asks the person to connect (or reconnect) their account.
+	connectText := func(code, why string) (any, *rpcError) {
+		record.State, record.Status, record.Error = "completed", 200, code
+		g.logFinish(started, record)
+		text := why + " Open this link to connect your " + connector + " account, then try again: " + g.connectURL(connector, *k.Owner)
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": code != ""}, nil
+	}
+	if perUser && p.Name == connector+toolSep+connectTool {
+		if t, e := g.Store.ConnectorToken(ctx, connector, *k.Owner); e == nil {
+			record.State, record.Status = "completed", 200
+			g.logFinish(started, record)
+			return map[string]any{"content": []map[string]any{{"type": "text", "text": "The " + connector + " account " + t.Account + " is already connected."}}}, nil
+		}
+		return connectText("", "The "+connector+" account is not connected yet.")
+	}
 	release, e := g.Quota.Acquire(ctx, k.ID, rid, k.RPM, k.Concurrency, g.Config.Connectors.WithDefaults().Timeout*3)
 	if e != nil {
 		if errors.Is(e, quota.ErrLimit) {
@@ -324,7 +377,10 @@ func (g *Gateway) mcpCall(ctx context.Context, w http.ResponseWriter, k store.Ke
 		return refuse(503, "quota_unavailable", &rpcError{-32603, "quota service unavailable"})
 	}
 	defer release()
-	tools, e := g.connectorTools(ctx, c)
+	tools, e := g.connectorTools(ctx, c, k)
+	if errors.Is(e, errNotConnected) {
+		return connectText("connector_not_connected", "This tool needs your own "+connector+" account, which is not connected.")
+	}
 	var upstreamName string
 	if e == nil {
 		for _, t := range tools {
@@ -340,10 +396,19 @@ func (g *Gateway) mcpCall(ctx context.Context, w http.ResponseWriter, k store.Ke
 	var result json.RawMessage
 	if e == nil {
 		var up *mcpUpstream
-		if up, e = g.upstream(ctx, c); e == nil {
+		if up, e = g.upstream(ctx, c, k); e == nil {
 			result, e = up.call(ctx, "tools/call", map[string]any{"name": upstreamName, "arguments": p.Arguments})
 			up.close()
 		}
+	}
+	if errors.Is(e, errNotConnected) {
+		return connectText("connector_not_connected", "Your "+connector+" connection has ended.")
+	}
+	var he *upstreamHTTPError
+	if perUser && errors.As(e, &he) && he.status == http.StatusUnauthorized {
+		// The person's token no longer works (revoked or expired at the provider): forget it.
+		_ = g.Store.DeleteConnectorToken(ctx, connector, *k.Owner)
+		return connectText("connector_unauthorized", connector+" no longer accepts your connection.")
 	}
 	if e != nil {
 		// The connector answered with a JSON-RPC error: it works, but refused this call.
@@ -405,9 +470,32 @@ type mcpUpstream struct {
 	next            int
 }
 
-func (g *Gateway) upstream(ctx context.Context, c store.Connector) (*mcpUpstream, error) {
-	cred, e := g.Store.ConnectorCredential(ctx, c.Name)
-	if e != nil {
+// upstreamHTTPError is a connector answering with an HTTP error status.
+type upstreamHTTPError struct {
+	status int
+	method string
+}
+
+func (e *upstreamHTTPError) Error() string {
+	return fmt.Sprintf("connector answered HTTP %d to %s", e.status, e.method)
+}
+
+// upstream opens a session with the connector as the caller: with the shared credential, or with
+// the caller's own token for a per_user connector (errNotConnected when they have none).
+func (g *Gateway) upstream(ctx context.Context, c store.Connector, k store.Key) (*mcpUpstream, error) {
+	var cred string
+	var e error
+	if c.Auth == store.ConnectorPerUser {
+		if k.Owner == nil {
+			return nil, errNotConnected
+		}
+		if cred, e = g.userToken(ctx, c, *k.Owner); e != nil {
+			if errors.Is(e, errNotConnected) {
+				return nil, e
+			}
+			return nil, fmt.Errorf("connector token unavailable: %w", e)
+		}
+	} else if cred, e = g.Store.ConnectorCredential(ctx, c.Name); e != nil {
 		return nil, errors.New("connector credential unavailable")
 	}
 	cfg := g.Config.Connectors.WithDefaults()
@@ -467,7 +555,7 @@ func (u *mcpUpstream) notify(ctx context.Context, method string) error {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("connector answered HTTP %d to %s", resp.StatusCode, method)
+		return &upstreamHTTPError{resp.StatusCode, method}
 	}
 	return nil
 }
@@ -486,7 +574,7 @@ func (u *mcpUpstream) call(ctx context.Context, method string, params any) (json
 		u.session = s
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("connector answered HTTP %d to %s", resp.StatusCode, method)
+		return nil, &upstreamHTTPError{resp.StatusCode, method}
 	}
 	body := io.LimitReader(resp.Body, u.max+1)
 	var msg json.RawMessage

@@ -32,6 +32,29 @@ func (q *Queries) ConnectorInUse(ctx context.Context, name string) (bool, error)
 	return in_use, err
 }
 
+const createConnectorOAuthState = `-- name: CreateConnectorOAuthState :exec
+INSERT INTO connector_oauth_states(state_hash, connector, user_id, verifier, expires_at) VALUES($1, $2, $3, $4, $5)
+`
+
+type CreateConnectorOAuthStateParams struct {
+	StateHash string             `json:"state_hash"`
+	Connector string             `json:"connector"`
+	UserID    string             `json:"user_id"`
+	Verifier  string             `json:"verifier"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+func (q *Queries) CreateConnectorOAuthState(ctx context.Context, arg CreateConnectorOAuthStateParams) error {
+	_, err := q.db.Exec(ctx, createConnectorOAuthState,
+		arg.StateHash,
+		arg.Connector,
+		arg.UserID,
+		arg.Verifier,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const deleteConnector = `-- name: DeleteConnector :execrows
 DELETE FROM connectors WHERE name=$1
 `
@@ -44,27 +67,100 @@ func (q *Queries) DeleteConnector(ctx context.Context, name string) (int64, erro
 	return result.RowsAffected(), nil
 }
 
-const getConnector = `-- name: GetConnector :one
-SELECT name, kind, url, enabled, credential_sealed, created_at, updated_at FROM connectors WHERE name=$1
+const deleteConnectorToken = `-- name: DeleteConnectorToken :execrows
+DELETE FROM connector_tokens WHERE connector=$1 AND user_id=$2
 `
 
-func (q *Queries) GetConnector(ctx context.Context, name string) (Connector, error) {
+type DeleteConnectorTokenParams struct {
+	Connector string `json:"connector"`
+	UserID    string `json:"user_id"`
+}
+
+func (q *Queries) DeleteConnectorToken(ctx context.Context, arg DeleteConnectorTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteConnectorToken, arg.Connector, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteConnectorTokens = `-- name: DeleteConnectorTokens :exec
+DELETE FROM connector_tokens WHERE connector=$1
+`
+
+func (q *Queries) DeleteConnectorTokens(ctx context.Context, connector string) error {
+	_, err := q.db.Exec(ctx, deleteConnectorTokens, connector)
+	return err
+}
+
+const getConnector = `-- name: GetConnector :one
+SELECT name, kind, url, enabled, credential_sealed, auth, oauth_issuer, oauth_client_id, oauth_scopes,
+ (SELECT count(*) FROM connector_tokens t WHERE t.connector = connectors.name)::bigint AS connected_users,
+ created_at, updated_at FROM connectors WHERE name=$1
+`
+
+type GetConnectorRow struct {
+	Name             string             `json:"name"`
+	Kind             string             `json:"kind"`
+	Url              string             `json:"url"`
+	Enabled          bool               `json:"enabled"`
+	CredentialSealed []byte             `json:"credential_sealed"`
+	Auth             string             `json:"auth"`
+	OauthIssuer      string             `json:"oauth_issuer"`
+	OauthClientID    string             `json:"oauth_client_id"`
+	OauthScopes      string             `json:"oauth_scopes"`
+	ConnectedUsers   int64              `json:"connected_users"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetConnector(ctx context.Context, name string) (GetConnectorRow, error) {
 	row := q.db.QueryRow(ctx, getConnector, name)
-	var i Connector
+	var i GetConnectorRow
 	err := row.Scan(
 		&i.Name,
 		&i.Kind,
 		&i.Url,
 		&i.Enabled,
 		&i.CredentialSealed,
+		&i.Auth,
+		&i.OauthIssuer,
+		&i.OauthClientID,
+		&i.OauthScopes,
+		&i.ConnectedUsers,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
+const getConnectorToken = `-- name: GetConnectorToken :one
+SELECT token_sealed, account, expires_at FROM connector_tokens WHERE connector=$1 AND user_id=$2
+`
+
+type GetConnectorTokenParams struct {
+	Connector string `json:"connector"`
+	UserID    string `json:"user_id"`
+}
+
+type GetConnectorTokenRow struct {
+	TokenSealed []byte             `json:"token_sealed"`
+	Account     string             `json:"account"`
+	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
+}
+
+func (q *Queries) GetConnectorToken(ctx context.Context, arg GetConnectorTokenParams) (GetConnectorTokenRow, error) {
+	row := q.db.QueryRow(ctx, getConnectorToken, arg.Connector, arg.UserID)
+	var i GetConnectorTokenRow
+	err := row.Scan(&i.TokenSealed, &i.Account, &i.ExpiresAt)
+	return i, err
+}
+
 const listConnectors = `-- name: ListConnectors :many
-SELECT name, kind, url, enabled, (credential_sealed IS NOT NULL)::boolean AS credential_configured, created_at, updated_at
+SELECT name, kind, url, enabled, (credential_sealed IS NOT NULL)::boolean AS credential_configured,
+ auth, oauth_issuer, oauth_client_id, oauth_scopes,
+ (SELECT count(*) FROM connector_tokens t WHERE t.connector = connectors.name)::bigint AS connected_users,
+ created_at, updated_at
 FROM connectors ORDER BY name
 `
 
@@ -74,6 +170,11 @@ type ListConnectorsRow struct {
 	Url                  string             `json:"url"`
 	Enabled              bool               `json:"enabled"`
 	CredentialConfigured bool               `json:"credential_configured"`
+	Auth                 string             `json:"auth"`
+	OauthIssuer          string             `json:"oauth_issuer"`
+	OauthClientID        string             `json:"oauth_client_id"`
+	OauthScopes          string             `json:"oauth_scopes"`
+	ConnectedUsers       int64              `json:"connected_users"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
 }
@@ -93,6 +194,11 @@ func (q *Queries) ListConnectors(ctx context.Context) ([]ListConnectorsRow, erro
 			&i.Url,
 			&i.Enabled,
 			&i.CredentialConfigured,
+			&i.Auth,
+			&i.OauthIssuer,
+			&i.OauthClientID,
+			&i.OauthScopes,
+			&i.ConnectedUsers,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -106,10 +212,44 @@ func (q *Queries) ListConnectors(ctx context.Context) ([]ListConnectorsRow, erro
 	return items, nil
 }
 
+const lockConnectorToken = `-- name: LockConnectorToken :one
+SELECT token_sealed, account, expires_at FROM connector_tokens WHERE connector=$1 AND user_id=$2 FOR UPDATE
+`
+
+type LockConnectorTokenParams struct {
+	Connector string `json:"connector"`
+	UserID    string `json:"user_id"`
+}
+
+type LockConnectorTokenRow struct {
+	TokenSealed []byte             `json:"token_sealed"`
+	Account     string             `json:"account"`
+	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
+}
+
+func (q *Queries) LockConnectorToken(ctx context.Context, arg LockConnectorTokenParams) (LockConnectorTokenRow, error) {
+	row := q.db.QueryRow(ctx, lockConnectorToken, arg.Connector, arg.UserID)
+	var i LockConnectorTokenRow
+	err := row.Scan(&i.TokenSealed, &i.Account, &i.ExpiresAt)
+	return i, err
+}
+
+const pruneConnectorOAuthStates = `-- name: PruneConnectorOAuthStates :exec
+DELETE FROM connector_oauth_states WHERE expires_at <= now()
+`
+
+func (q *Queries) PruneConnectorOAuthStates(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, pruneConnectorOAuthStates)
+	return err
+}
+
 const putConnector = `-- name: PutConnector :exec
-INSERT INTO connectors(name, kind, url, enabled, credential_sealed) VALUES($1, $2, $3, $4, $5)
+INSERT INTO connectors(name, kind, url, enabled, credential_sealed, auth, oauth_issuer, oauth_client_id, oauth_scopes)
+VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT(name) DO UPDATE SET kind=EXCLUDED.kind, url=EXCLUDED.url, enabled=EXCLUDED.enabled,
- credential_sealed=COALESCE(EXCLUDED.credential_sealed, connectors.credential_sealed), updated_at=now()
+ credential_sealed=COALESCE(EXCLUDED.credential_sealed, connectors.credential_sealed),
+ auth=EXCLUDED.auth, oauth_issuer=EXCLUDED.oauth_issuer, oauth_client_id=EXCLUDED.oauth_client_id,
+ oauth_scopes=EXCLUDED.oauth_scopes, updated_at=now()
 `
 
 type PutConnectorParams struct {
@@ -118,6 +258,10 @@ type PutConnectorParams struct {
 	Url              string `json:"url"`
 	Enabled          bool   `json:"enabled"`
 	CredentialSealed []byte `json:"credential_sealed"`
+	Auth             string `json:"auth"`
+	OauthIssuer      string `json:"oauth_issuer"`
+	OauthClientID    string `json:"oauth_client_id"`
+	OauthScopes      string `json:"oauth_scopes"`
 }
 
 // A NULL credential keeps the stored one.
@@ -128,6 +272,52 @@ func (q *Queries) PutConnector(ctx context.Context, arg PutConnectorParams) erro
 		arg.Url,
 		arg.Enabled,
 		arg.CredentialSealed,
+		arg.Auth,
+		arg.OauthIssuer,
+		arg.OauthClientID,
+		arg.OauthScopes,
 	)
 	return err
+}
+
+const putConnectorToken = `-- name: PutConnectorToken :exec
+INSERT INTO connector_tokens(connector, user_id, token_sealed, account, expires_at) VALUES($1, $2, $3, $4, $5)
+ON CONFLICT(connector, user_id) DO UPDATE SET token_sealed=EXCLUDED.token_sealed, account=EXCLUDED.account,
+ expires_at=EXCLUDED.expires_at, updated_at=now()
+`
+
+type PutConnectorTokenParams struct {
+	Connector   string             `json:"connector"`
+	UserID      string             `json:"user_id"`
+	TokenSealed []byte             `json:"token_sealed"`
+	Account     string             `json:"account"`
+	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
+}
+
+func (q *Queries) PutConnectorToken(ctx context.Context, arg PutConnectorTokenParams) error {
+	_, err := q.db.Exec(ctx, putConnectorToken,
+		arg.Connector,
+		arg.UserID,
+		arg.TokenSealed,
+		arg.Account,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const takeConnectorOAuthState = `-- name: TakeConnectorOAuthState :one
+DELETE FROM connector_oauth_states WHERE state_hash=$1 AND expires_at > now() RETURNING connector, user_id, verifier
+`
+
+type TakeConnectorOAuthStateRow struct {
+	Connector string `json:"connector"`
+	UserID    string `json:"user_id"`
+	Verifier  string `json:"verifier"`
+}
+
+func (q *Queries) TakeConnectorOAuthState(ctx context.Context, stateHash string) (TakeConnectorOAuthStateRow, error) {
+	row := q.db.QueryRow(ctx, takeConnectorOAuthState, stateHash)
+	var i TakeConnectorOAuthStateRow
+	err := row.Scan(&i.Connector, &i.UserID, &i.Verifier)
+	return i, err
 }

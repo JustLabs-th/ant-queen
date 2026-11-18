@@ -72,6 +72,12 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Get("/v1/models", g.Models)
 	r.Get("/v1/client-config", g.ClientConfig)
 	r.HandleFunc("/v1/mcp", g.MCP)
+	r.Get("/v1/connectors", g.Connections)
+	r.Delete("/v1/connectors/{name}/connection", g.Disconnect)
+	// Browser steps of connecting a person's account to a per_user connector (no session needed:
+	// the connect link is sealed and names the person; see gateway/connector_oauth.go).
+	r.Get("/connectors/connect", g.ConnectorConnect)
+	r.Get("/connectors/oauth/callback", g.ConnectorCallback)
 	r.Post("/v1/chat/completions", g.Chat)
 	r.With(auth.Middleware, identity.Admin).Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	r.Route("/admin/api", func(r chi.Router) {

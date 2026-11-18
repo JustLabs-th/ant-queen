@@ -58,3 +58,16 @@ func TestReadSSEResponse(t *testing.T) {
 		t.Fatalf("oversized stream: %v", e)
 	}
 }
+
+func TestOAuthScopesAlwaysAskForEmail(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                     "openid email",
+		"read:repository":      "read:repository openid email",
+		"openid  read:issue":   "openid read:issue email",
+		"email openid profile": "email openid profile",
+	} {
+		if got := oauthScopes(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+}

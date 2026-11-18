@@ -20,3 +20,10 @@ ON CONFLICT(issuer,subject) DO UPDATE SET email=EXCLUDED.email,
 RETURNING id,role,can_read_payload`, ID(), issuer, subject, email, role, payload, managed).Scan(&u.ID, &u.Role, &u.CanReadPayload)
 	return u, err
 }
+
+// UserEmail returns a person's e-mail address as their identity provider last reported it.
+func (s *Store) UserEmail(ctx context.Context, id string) (string, error) {
+	var email string
+	err := s.DB.QueryRow(ctx, `SELECT email FROM users WHERE id=$1`, id).Scan(&email)
+	return email, err
+}

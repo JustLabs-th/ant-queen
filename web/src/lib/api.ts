@@ -52,6 +52,12 @@ export type Connector = {
   url: string;
   enabled: boolean;
   credential_configured: boolean;
+  /** shared: one stored token for everyone; per_user: each person connects their own account (OAuth). */
+  auth: "shared" | "per_user";
+  oauth_issuer: string;
+  oauth_client_id: string;
+  oauth_scopes: string;
+  connected_users: number;
   created_at: string;
   updated_at: string;
 };
