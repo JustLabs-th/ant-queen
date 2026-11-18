@@ -1926,3 +1926,12 @@ dialog.confirm h2 {
     animation: none !important;
   }
 }
+
+.message-image {
+  display: block;
+  max-width: min(100%, 360px);
+  max-height: 280px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}

@@ -42,6 +42,8 @@ type fixture struct {
 	calls  atomic.Int32
 	// maxTokens is the max_tokens of the last request that reached the OpenAI-style upstream.
 	maxTokens atomic.Int64
+	// lastBody is the body of the last request that reached the upstream.
+	lastBody atomic.Value
 	mode   atomic.Value
 }
 
@@ -120,6 +122,7 @@ func (f *fixture) upstream(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	_ = json.Unmarshal(b, &in)
 	f.maxTokens.Store(in.MaxTokens)
+	f.lastBody.Store(string(b))
 	if f.mode.Load().(string) == "retry" && f.calls.Load() == 1 {
 		w.WriteHeader(503)
 		_, _ = w.Write([]byte(`{"error":"busy"}`))

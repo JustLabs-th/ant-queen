@@ -5,6 +5,7 @@ The gateway implements a strict subset of OpenAI Chat Completions. It is not a t
 | Capability | OpenAI adapter | Anthropic adapter |
 |---|---|---|
 | Text messages / system instructions | Yes | Yes; system messages become top-level system text |
+| Content parts: `text`, inline `image_url` (data URL) | Forwarded unchanged | Converted to text and base64 image blocks |
 | Single nonstream completion | Yes | Converted to Chat Completions response |
 | SSE streaming | Yes | Converted to Chat Completions chunks |
 | Function tool definitions / assistant calls / tool results | Yes | Converted to tool_use / tool_result |
@@ -20,11 +21,11 @@ Each `/v1/models` entry also carries gateway extensions that OpenAI clients igno
 
 `GET /v1/client-config` (same authentication as `/v1/models`, not captured) returns the company settings for Ant Code set on the Settings page: `default_model` (empty unless the caller may use it), `default_mode`, `max_mode`, `max_steps`, `deny_rules`, `instructions`, `notice`, plus `retention_days` and `capture_encryption` so the app can tell people how conversations are kept. `GET /.well-known/ant-queen` (no authentication) gives the issuer, sign-in client and API base.
 
-Required fields: `model` (gateway alias), `messages` (nonempty array). Message roles are system, user, assistant or tool. Content is a string or null for assistant tool-call messages. Tools must be of type function. max_tokens defaults to min(1024, configured model output cap). A larger max_tokens is clamped to the model cap (not rejected) and the response carries `X-Gateway-Max-Tokens-Clamped: <requested>-><applied>`; the captured client request keeps the original value.
+Required fields: `model` (gateway alias), `messages` (nonempty array). Message roles are system, user, assistant or tool. Content is a string, an array of content parts, or null for assistant tool-call messages. Parts may be `text` or `image_url` whose URL is an inline `data:image/{png,jpeg,gif,webp};base64,...` (what Ant Code sends for attached images); remote image URLs are refused so a provider is never asked to fetch a caller-chosen address. Images are accepted in user and tool messages only, and refused with `images_unsupported` for a model whose alias states `images: false`. Each image counts as 1,536 tokens in the input estimate. Tools must be of type function. max_tokens defaults to min(1024, configured model output cap). A larger max_tokens is clamped to the model cap (not rejected) and the response carries `X-Gateway-Max-Tokens-Clamped: <requested>-><applied>`; the captured client request keeps the original value.
 
-Unknown fields, image/audio content arrays, multiple completions, structured response_format, parallel_tool_calls, logprobs, provider-native reasoning/thinking, Responses API, embeddings, native Anthropic Messages endpoints and multimodal endpoints are outside Phase 1. Unknown request fields are rejected, not silently stripped. Unsupported Anthropic response blocks/events terminate conversion and mark the request incomplete.
+Unknown fields, audio or file content parts, remote image URLs, multiple completions, structured response_format, parallel_tool_calls, logprobs, provider-native reasoning/thinking, Responses API, embeddings, native Anthropic Messages endpoints and multimodal endpoints are outside Phase 1. Unknown request fields are rejected, not silently stripped. Unsupported Anthropic response blocks/events terminate conversion and mark the request incomplete.
 
-Tool-call request arguments must be valid JSON strings. Tool-result messages require tool_call_id and text content. Streaming tool-call deltas follow OpenAI's indexed concatenation convention.
+Tool-call request arguments must be valid JSON strings. Tool-result messages require tool_call_id and content. Streaming tool-call deltas follow OpenAI's indexed concatenation convention.
 
 Client responses use the gateway model alias. Raw upstream payloads remain available in authorized request capture. Stream headers are `text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no`; infrastructure in front of the gateway must permit streaming. The gateway always asks OpenAI for final streaming usage to support accounting, so OpenAI-compatible clients should tolerate a final usage-only chunk.
 

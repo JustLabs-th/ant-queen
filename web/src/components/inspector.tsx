@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type CaptureEvent, type RequestDetail } from "@/lib/api";
 import { formatDateTime, formatNumber, formatTime, milliseconds, money } from "@/lib/format";
-import { capturedConversation, pretty, type PlaygroundDraft } from "@/lib/inference";
+import { capturedConversation, pretty, textOf, type PlaygroundDraft } from "@/lib/inference";
 import { Conversation } from "./conversation";
 import { CloseIcon, Empty, ErrorNote, StatusPill } from "./ui";
 
@@ -315,7 +315,7 @@ function Tools({ messages }: { messages: ReturnType<typeof capturedConversation>
             .map((r, n) => (
               <div key={n}>
                 <h3>Tool result</h3>
-                <pre>{r.content}</pre>
+                <pre>{textOf(r.content)}</pre>
               </div>
             ))}
         </article>
@@ -326,7 +326,7 @@ function Tools({ messages }: { messages: ReturnType<typeof capturedConversation>
           <article className="attempt" key={i}>
             <strong>Tool result</strong>
             <small className="mono">{r.tool_call_id}</small>
-            <pre>{r.content}</pre>
+            <pre>{textOf(r.content)}</pre>
           </article>
         ))}
     </div>

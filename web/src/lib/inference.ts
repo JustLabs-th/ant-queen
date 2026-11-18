@@ -1,8 +1,12 @@
 import type { CaptureEvent } from "./api";
 export type ToolCall = { id: string; type: string; function: { name: string; arguments: string } };
+/** OpenAI content parts; the gateway accepts text and inline (data URL) images. */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: string } };
 export type ChatMessage = {
   role: string;
-  content: string | null;
+  content: string | ContentPart[] | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
 };
@@ -26,6 +30,12 @@ export const emptyCompletion = (): Completion => ({
   usage: null,
   finishReason: null,
 });
+/** The text of a message's content: the string, or its text parts joined. */
+export function textOf(content: ChatMessage["content"]): string {
+  if (typeof content === "string") return content;
+  if (!content) return "";
+  return content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n\n");
+}
 export function object(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
@@ -47,7 +57,10 @@ export function chatRequest(s: string): ChatRequest | null {
         typeof m.role === "string" &&
         ["system", "user", "assistant", "tool"].includes(m.role) &&
         (m.tool_call_id == null || typeof m.tool_call_id === "string") &&
-        (typeof m.content === "string" || m.content == null) &&
+        (typeof m.content === "string" ||
+          m.content == null ||
+          (Array.isArray(m.content) &&
+            m.content.every((p) => object(p) && typeof p.type === "string"))) &&
         (!m.tool_calls ||
           (Array.isArray(m.tool_calls) &&
             m.tool_calls.every(

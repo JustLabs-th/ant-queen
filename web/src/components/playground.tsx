@@ -9,7 +9,14 @@ import {
   type Completion,
   type PlaygroundDraft,
   type ChatMessage,
+  textOf,
 } from "@/lib/inference";
+
+/** Replaces a message's text, keeping any images it carries. */
+function withText(content: ChatMessage["content"], text: string): ChatMessage["content"] {
+  if (!Array.isArray(content)) return text;
+  return [{ type: "text", text }, ...content.filter((p) => p.type !== "text")];
+}
 import { Conversation } from "./conversation";
 import { StatusPill } from "./ui";
 function initialRequest(catalog: Catalog): ChatRequest {
@@ -60,10 +67,10 @@ export function PlaygroundPanel({
   const running = status === "running";
   const messages = body.messages;
   const lastUser = messages.findLastIndex((m) => m.role === "user");
-  const user = lastUser >= 0 ? (messages[lastUser].content ?? "") : "";
+  const user = lastUser >= 0 ? textOf(messages[lastUser].content) : "";
   const system = messages
     .filter((m) => m.role === "system")
-    .map((m) => m.content ?? "")
+    .map((m) => textOf(m.content))
     .join("\n\n");
   function patch(v: Partial<ChatRequest>) {
     setBody((b) => ({ ...b, ...v }));
@@ -74,7 +81,9 @@ export function PlaygroundPanel({
       messages:
         lastUser < 0
           ? [...messages, { role: "user", content: value }]
-          : messages.map((m, i) => (i === lastUser ? { ...m, content: value } : m)),
+          : messages.map((m, i) =>
+              i === lastUser ? { ...m, content: withText(m.content, value) } : m,
+            ),
     });
   }
   function setSystem(value: string) {

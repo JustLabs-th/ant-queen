@@ -130,7 +130,7 @@ func TestFirstOutputIgnoresRoleAndUsageChunks(t *testing.T) {
 }
 
 func TestEstimateInputTokens(t *testing.T) {
-	text := func(s string) *string { return &s }
+	text := Text
 	r := Request{Messages: []Message{{Role: "user", Content: text(strings.Repeat("abc", 1000))}}}
 	if got := EstimateInputTokens(r); got != 4+1000 {
 		t.Fatalf("ascii: got %d", got)
@@ -146,5 +146,47 @@ func TestEstimateInputTokens(t *testing.T) {
 	r.Tools = []Tool{{Type: "function", Function: Function{Name: "read", Description: "Read a file", Parameters: json.RawMessage(`{"type":"object"}`)}}}
 	if got := EstimateInputTokens(r); got != 4+8+(600+4+11+17+2)/3 {
 		t.Fatalf("tools: got %d", got)
+	}
+}
+
+func TestContentPartsAndImages(t *testing.T) {
+	img := "data:image/png;base64,iVBORw0KGgo="
+	raw := `{"model":"a","max_tokens":10,"messages":[{"role":"system","content":[{"type":"text","text":"Be brief"}]},` +
+		`{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"` + img + `"}}]},` +
+		`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"shot","arguments":"{}"}}]},` +
+		`{"role":"tool","tool_call_id":"c1","content":"done"},{"role":"user","content":"plain"}]}`
+	r, e := Decode([]byte(raw))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !HasImages(r) || r.Messages[1].Content.String() != "What is this?" || r.Messages[4].Content.String() != "plain" {
+		t.Fatalf("decoded: %+v", r.Messages)
+	}
+	// OpenAI-compatible providers get the parts back unchanged, and strings stay strings.
+	body, e := Build(r, config.Model{Model: "up"}, config.Provider{Type: "openai"})
+	if e != nil || !strings.Contains(string(body), `"content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"`+img+`"}}]`) || !strings.Contains(string(body), `"content":"plain"`) {
+		t.Fatalf("openai body: %s %v", body, e)
+	}
+	// Anthropic gets base64 image blocks and a string system prompt.
+	body, e = Build(r, config.Model{Model: "up"}, config.Provider{Type: "anthropic"})
+	if e != nil || !strings.Contains(string(body), `{"source":{"data":"iVBORw0KGgo=","media_type":"image/png","type":"base64"},"type":"image"}`) || !strings.Contains(string(body), `"system":"Be brief"`) {
+		t.Fatalf("anthropic body: %s %v", body, e)
+	}
+	if got := EstimateInputTokens(r); got < imageTokens {
+		t.Fatalf("estimate ignores the image: %d", got)
+	}
+	for _, bad := range []string{
+		`[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]`,
+		`[{"type":"image_url","image_url":{"url":"data:text/html;base64,PGI+"}}]`,
+		`[{"type":"input_audio","input_audio":{}}]`,
+		`[]`,
+		`{"type":"text","text":"x"}`,
+	} {
+		if _, e := Decode([]byte(`{"model":"a","messages":[{"role":"user","content":` + bad + `}]}`)); e == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if _, e := Decode([]byte(`{"model":"a","messages":[{"role":"system","content":[{"type":"image_url","image_url":{"url":"` + img + `"}}]},{"role":"user","content":"x"}]}`)); e == nil {
+		t.Error("accepted an image in a system message")
 	}
 }

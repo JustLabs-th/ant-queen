@@ -30,7 +30,7 @@ type Request struct {
 }
 type Message struct {
 	Role       string     `json:"role"`
-	Content    *string    `json:"content"`
+	Content    *Content   `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 }
@@ -86,6 +86,9 @@ func Decode(b []byte) (Request, error) {
 		if m.Role == "tool" && m.Content == nil {
 			return r, errors.New("tool result requires text content")
 		}
+		if m.Content.Images() > 0 && (m.Role == "system" || m.Role == "assistant") {
+			return r, errors.New("images are only accepted in user and tool messages")
+		}
 		if m.Role != "tool" && m.ToolCallID != "" {
 			return r, errors.New("tool_call_id is only valid on tool messages")
 		}
@@ -135,7 +138,7 @@ func Build(r Request, m config.Model, p config.Provider) ([]byte, error) {
 	for _, v := range r.Messages {
 		if v.Role == "system" {
 			if v.Content != nil {
-				system = append(system, *v.Content)
+				system = append(system, v.Content.String())
 			}
 			continue
 		}
@@ -143,11 +146,13 @@ func Build(r Request, m config.Model, p config.Provider) ([]byte, error) {
 		blocks := []any{}
 		if role == "tool" {
 			role = "user"
-			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": v.ToolCallID, "content": *v.Content})
-		} else {
-			if v.Content != nil && *v.Content != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": *v.Content})
+			var result any = v.Content.String()
+			if v.Content.Images() > 0 {
+				result = v.Content.anthropicBlocks()
 			}
+			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": v.ToolCallID, "content": result})
+		} else {
+			blocks = append(blocks, v.Content.anthropicBlocks()...)
 			for _, t := range v.ToolCalls {
 				var input any
 				if e := json.Unmarshal([]byte(t.Function.Arguments), &input); e != nil {
@@ -486,6 +491,10 @@ func HasOutput(b []byte) bool {
 // below the usual four, and every other character as a token of its own, which covers Thai
 // and other scripts that tokenizers split finely. The provider's own tokenizer stays the
 // authority; this only catches requests that are clearly too large.
+// imageTokens is what one image is counted as: vision models spend from a few hundred to a few
+// thousand tokens per image depending on its size, which the gateway does not decode.
+const imageTokens = 1536
+
 func EstimateInputTokens(r Request) int64 {
 	var ascii, other, n int64
 	add := func(s string) {
@@ -499,9 +508,8 @@ func EstimateInputTokens(r Request) int64 {
 	}
 	for _, m := range r.Messages {
 		n += 4 // role and message framing
-		if m.Content != nil {
-			add(*m.Content)
-		}
+		add(m.Content.String())
+		n += int64(m.Content.Images()) * imageTokens
 		for _, t := range m.ToolCalls {
 			n += 4
 			add(t.Function.Name)

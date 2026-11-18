@@ -322,6 +322,10 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Gateway-Max-Tokens-Clamped", fmt.Sprintf("%d->%d", request.MaxTokens, model.MaxOutputTokens))
 		request.MaxTokens = model.MaxOutputTokens
 	}
+	if model.Images != nil && !*model.Images && provider.HasImages(request) {
+		fail(400, "images_unsupported", "This model does not accept images")
+		return
+	}
 	// A high estimate, not a tokenizer: it refuses only prompts that clearly do not fit, and
 	// the provider remains the authority on its exact context.
 	if est := provider.EstimateInputTokens(request); est > model.MaxInputTokens {

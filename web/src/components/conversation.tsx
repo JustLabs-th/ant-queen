@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@/lib/inference";
 import { pretty } from "@/lib/inference";
+import type { ContentPart } from "@/lib/inference";
 import { Empty } from "./ui";
 
 const roles: Record<string, string> = {
@@ -8,6 +9,29 @@ const roles: Record<string, string> = {
   assistant: "Assistant",
   tool: "Tool result",
 };
+
+function Parts({ parts }: { parts: ContentPart[] }) {
+  return (
+    <>
+      {parts.map((p, n) =>
+        p.type === "text" ? (
+          p.text ? (
+            <div className="message-text" key={n}>
+              {p.text}
+            </div>
+          ) : null
+        ) : p.type === "image_url" && p.image_url?.url?.startsWith("data:image/") ? (
+          // eslint-disable-next-line @next/next/no-img-element -- inline data URL from the capture
+          <img className="message-image" key={n} src={p.image_url.url} alt="Attached image" />
+        ) : (
+          <div className="message-text hint" key={n}>
+            [{p.type} part]
+          </div>
+        ),
+      )}
+    </>
+  );
+}
 
 export function Conversation({
   messages,
@@ -35,7 +59,11 @@ export function Conversation({
               </span>
             ) : null}
           </div>
-          {m.content ? <div className="message-text">{m.content}</div> : null}
+          {typeof m.content === "string" && m.content ? (
+            <div className="message-text">{m.content}</div>
+          ) : Array.isArray(m.content) ? (
+            <Parts parts={m.content} />
+          ) : null}
           {m.tool_calls?.map((tool, n) => (
             <div className="tool-block" key={`${tool.id}-${n}`}>
               <strong>{tool.function?.name || "Tool call"}</strong>
