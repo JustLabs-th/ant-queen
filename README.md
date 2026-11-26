@@ -106,7 +106,7 @@ auth:
 ```
 
 ตั้ง redirect URI ใน IdP เป็น `<public_url>/auth/callback` แล้ว restart gateway
-ผู้ใช้ที่เข้าครั้งแรกจะเป็น Viewer ยกเว้น subject ที่อยู่ใน `admin_subjects` ซึ่งจะได้สิทธิ์ Admin และอ่าน payload ได้ การกำหนดใน config ใช้ตอนสร้าง account ครั้งแรก; หลังจากนั้นแก้สิทธิ์ผ่านหน้า Users
+ผู้ใช้ที่เข้าครั้งแรกจะเป็น Viewer ยกเว้น subject ที่อยู่ใน `admin_subjects` ซึ่งจะได้สิทธิ์ Admin และอ่าน payload ได้ สิทธิ์ที่ config ให้ยังตามค่า config ต่อไปตราบที่ไม่มีใครแก้ด้วยมือ: ลบ subject ออกจาก `admin_subjects` หรือ `owner_subjects` แล้วสิทธิ์นั้นจะถูกถอนเมื่อคนนั้นเข้าสู่ระบบครั้งถัดไป (หรือเรียกด้วย bearer token) และเพิ่ม subject เข้าไปก็จะยกสิทธิ์ให้ ส่วนสิทธิ์ที่ Owner แก้ในหน้า Users จะไม่ถูก config เขียนทับ เว้นแต่ตั้ง `*_groups` ซึ่งทำให้ IdP เป็นผู้กำหนดสิทธิ์ทุกครั้งที่ login (ดูหมายเหตุใน [docs/keycloak.md](docs/keycloak.md))
 
 โหมด `disabled` ใช้ actor `anonymous` ที่มีสิทธิ์ Admin และอ่าน payload ได้ ไม่ต้องสร้าง user/session ส่วน `/v1/*` รับ gateway API key เสมอ และเมื่อเปิด `oidc` ยังรับ access token จาก IdP ได้ด้วย ตาม policy ของ group (ดู [Keycloak setup](docs/keycloak.md))
 

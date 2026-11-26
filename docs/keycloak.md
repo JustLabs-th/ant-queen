@@ -79,7 +79,14 @@ roles were split. Upgrading turns every stored Admin into an Owner, so nobody lo
 
 When `owner_groups`, `admin_groups` or `payload_groups` is set, Keycloak is authoritative: roles are rewritten on every login
 (a user removed from the group becomes Viewer at next login, and immediately on back-channel logout).
-Without them the first-login role stays editable on the Users page as before.
+Without them, `owner_subjects`, `admin_subjects` and `payload_subjects` set the starting role, and the Users page can
+change it. The gateway remembers what the config granted each person at their last sign-in. A role that still equals it
+follows the config: remove someone from `admin_subjects` and they become Viewer at their next sign-in (or SSO bearer
+call), add them and they are raised. A role an Owner changed on the Users page differs from what the config granted and is
+left alone, so removing a subject from the config does not take away a role someone gave them by hand: lower it on the
+Users page. People who signed in before this was recorded are treated as changed by hand until their next sign-in.
+Browser sessions already open keep working until they end (8 hours) or the person signs in again, as the role is read per
+request but is only recomputed at sign-in.
 
 ### Changing the mapping in the Admin UI
 
