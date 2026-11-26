@@ -68,3 +68,60 @@ func TestConnectorClientRefusesInternalAtConnect(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestSpecialPurposeAddressesAreRefused(t *testing.T) {
+	strict := NewConnectorNet(config.Connectors{})
+	for _, a := range []string{
+		"168.63.129.16",                    // Azure WireServer
+		"169.254.169.254", "169.254.170.2", // cloud metadata, ECS task credentials
+		"100.100.100.200",                                         // Alibaba Cloud metadata
+		"192.0.0.192", "192.0.2.1", "198.51.100.7", "203.0.113.9", // protocol assignments, documentation
+		"198.18.0.1", "198.19.255.254", // benchmarking
+		"240.0.0.1", "255.255.255.255", // reserved, broadcast
+		"0.1.2.3",                                                 // "this network"
+		"64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b::a00:1", // NAT64 carrying metadata, loopback, private
+		"64:ff9b:1::1",                        // local-use NAT64
+		"2002:a9fe:a9fe::1", "2002:7f00:1::1", // 6to4 carrying metadata, loopback
+		"2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo
+		"2001:db8::1", "100::1", "::8.8.8.8",   // documentation, discard, IPv4-compatible
+		"fe80::1%eth0", "fd00:ec2::254%eth0", // a zone must not hide the range
+	} {
+		if strict.CheckAddr(netip.MustParseAddr(a)) == nil {
+			t.Errorf("%s was allowed", a)
+		}
+	}
+	// Ordinary public addresses, and ones that only wrap a public IPv4 address, still work.
+	for _, a := range []string{"93.184.216.34", "8.8.8.8", "2606:4700:4700::1111", "64:ff9b::808:808", "2002:808:808::1"} {
+		if e := strict.CheckAddr(netip.MustParseAddr(a)); e != nil {
+			t.Errorf("%s was refused: %v", a, e)
+		}
+	}
+}
+
+func TestAllowedRangesApplyToWrappedAddresses(t *testing.T) {
+	lan := NewConnectorNet(config.Connectors{AllowedCIDRs: []string{"192.168.100.0/24", "198.18.0.0/15"}})
+	for _, a := range []string{"192.168.100.5", "64:ff9b::c0a8:6405", "198.18.4.4"} {
+		if e := lan.CheckAddr(netip.MustParseAddr(a)); e != nil {
+			t.Errorf("%s was refused: %v", a, e)
+		}
+	}
+	for _, a := range []string{"192.168.101.5", "64:ff9b::a00:1", "169.254.169.254", "64:ff9b::a9fe:a9fe"} {
+		if lan.CheckAddr(netip.MustParseAddr(a)) == nil {
+			t.Errorf("%s was allowed", a)
+		}
+	}
+}
+
+// A range that would switch the policy off is ignored even when it reaches the gateway by a
+// path other than config.Validate.
+func TestForbiddenRangesNeverOpenTheMachineOrMetadata(t *testing.T) {
+	broad := NewConnectorNet(config.Connectors{AllowedCIDRs: []string{"0.0.0.0/0", "::/0", "127.0.0.0/8", "169.254.0.0/16", "10.0.0.0/8"}})
+	for _, a := range []string{"127.0.0.1", "127.0.0.2", "169.254.169.254", "0.0.0.0", "::1", "fd00:ec2::254", "8.8.8.8"} {
+		if broad.CheckAddr(netip.MustParseAddr(a)) == nil && a != "8.8.8.8" {
+			t.Errorf("%s was allowed by a forbidden range", a)
+		}
+	}
+	if e := broad.CheckAddr(netip.MustParseAddr("10.1.2.3")); e != nil {
+		t.Errorf("the legitimate 10.0.0.0/8 entry must still work: %v", e)
+	}
+}

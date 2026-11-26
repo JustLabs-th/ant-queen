@@ -29,11 +29,61 @@ type ConnectorNet struct {
 func NewConnectorNet(c config.Connectors) ConnectorNet {
 	n := ConnectorNet{insecureLocal: c.AllowInsecureLocalhost}
 	for _, cidr := range c.AllowedCIDRs {
-		if p, e := netip.ParsePrefix(cidr); e == nil {
+		// Config.Validate refuses these at load; dropping them here too means a range that
+		// slips in another way still cannot open this machine or the metadata services.
+		if p, e := netip.ParsePrefix(cidr); e == nil && config.ForbiddenCIDR(p) == "" {
 			n.allowed = append(n.allowed, p.Masked())
 		}
 	}
 	return n
+}
+
+// blockedRanges are special-purpose ranges a connector has no business reaching, beyond what
+// netip classifies as loopback, private, link-local, multicast or unspecified.
+var blockedRanges = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range []string{
+		"100.64.0.0/10",    // shared address space (RFC 6598)
+		"fd00:ec2::/32",    // AWS IPv6 metadata
+		"0.0.0.0/8",        // "this network"
+		"192.0.0.0/24",     // IETF protocol assignments
+		"192.0.2.0/24",     // documentation (TEST-NET-1)
+		"192.88.99.0/24",   // 6to4 relay anycast (deprecated)
+		"198.18.0.0/15",    // benchmarking, often used inside networks
+		"198.51.100.0/24",  // documentation (TEST-NET-2)
+		"203.0.113.0/24",   // documentation (TEST-NET-3)
+		"240.0.0.0/4",      // reserved, including the broadcast address
+		"168.63.129.16/32", // Azure WireServer / metadata, a "public" address inside Azure
+		"2001::/32",        // Teredo: carries an IPv4 address in an obfuscated form
+		"2001:db8::/32",    // documentation
+		"100::/64",         // discard-only
+		"64:ff9b:1::/48",   // local-use NAT64: the embedded IPv4 address sits at a varying offset
+		"::/96",            // deprecated IPv4-compatible addresses
+	} {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}()
+
+var (
+	nat64     = netip.MustParsePrefix("64:ff9b::/96") // RFC 6052 well-known NAT64 prefix
+	sixToFour = netip.MustParsePrefix("2002::/16")    // 6to4
+)
+
+const internalFmt = "address %s is internal; list its range in connectors.allowed_cidrs to allow it"
+
+// embeddedIPv4 returns the IPv4 address a translation-mechanism IPv6 address carries (NAT64,
+// 6to4): a gateway on such a network would send the traffic to that IPv4 address, so the
+// address is judged as if that were the destination.
+func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
+	b := ip.As16()
+	switch {
+	case nat64.Contains(ip):
+		return netip.AddrFrom4([4]byte(b[12:16])), true
+	case sixToFour.Contains(ip):
+		return netip.AddrFrom4([4]byte(b[2:6])), true
+	}
+	return netip.Addr{}, false
 }
 
 func isLocalhost(host string) bool {
@@ -68,7 +118,7 @@ func (n ConnectorNet) CheckURL(raw string) error {
 
 // CheckAddr refuses addresses outside the policy above.
 func (n ConnectorNet) CheckAddr(ip netip.Addr) error {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("") // a zone would keep an address from matching any range
 	if ip.IsLoopback() && n.insecureLocal {
 		return nil
 	}
@@ -78,12 +128,17 @@ func (n ConnectorNet) CheckAddr(ip netip.Addr) error {
 		}
 	}
 	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsPrivate() {
-		return fmt.Errorf("address %s is internal; list its range in connectors.allowed_cidrs to allow it", ip)
+		return fmt.Errorf(internalFmt, ip)
 	}
-	// Shared address space (RFC 6598) and the IPv6 equivalents of metadata endpoints.
-	for _, p := range []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd00:ec2::/32")} {
+	for _, p := range blockedRanges {
 		if p.Contains(ip) {
-			return fmt.Errorf("address %s is internal; list its range in connectors.allowed_cidrs to allow it", ip)
+			return fmt.Errorf(internalFmt, ip)
+		}
+	}
+	// An address that only wraps an IPv4 one (NAT64, 6to4) is as internal as that address.
+	if v4, ok := embeddedIPv4(ip); ok {
+		if e := n.CheckAddr(v4); e != nil {
+			return fmt.Errorf("address %s carries %s: %w", ip, v4, e)
 		}
 	}
 	return nil

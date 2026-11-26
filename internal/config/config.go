@@ -91,6 +91,39 @@ type Connectors struct {
 	AllowInsecureLocalhost bool `yaml:"allow_insecure_localhost" json:"allow_insecure_localhost"`
 }
 
+// neverAllowed are the addresses connectors.allowed_cidrs may not cover: this machine, link-local
+// space (which holds the cloud metadata services that hand out credentials) and the metadata
+// addresses that sit elsewhere. A range for a private network is meant to open that network, not
+// these, and a range such as 0.0.0.0/0 or 169.254.0.0/16 would switch the SSRF policy off.
+var neverAllowed = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range []string{
+		"0.0.0.0/8", "127.0.0.0/8", "::/128", "::1/128",
+		"169.254.0.0/16", "fe80::/10", // link-local, including 169.254.169.254 and the ECS task endpoint
+		"fd00:ec2::/32",      // AWS IPv6 metadata
+		"168.63.129.16/32",   // Azure WireServer / metadata
+		"100.100.100.200/32", // Alibaba Cloud metadata
+		"192.0.0.192/32",     // Oracle Cloud metadata (older)
+	} {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}()
+
+// ForbiddenCIDR says why p may not be listed in connectors.allowed_cidrs, or returns "".
+func ForbiddenCIDR(p netip.Prefix) string {
+	p = p.Masked()
+	if p.Addr().Is4In6() {
+		return "is an IPv4-mapped IPv6 range, which never matches; write it as an IPv4 range"
+	}
+	for _, f := range neverAllowed {
+		if p.Overlaps(f) {
+			return "covers " + f.String() + " (this machine, link-local or a cloud metadata address)"
+		}
+	}
+	return ""
+}
+
 // WithDefaults fills unset limits: 30s and 1 MiB.
 func (c Connectors) WithDefaults() Connectors {
 	if c.Timeout == 0 {
@@ -172,8 +205,12 @@ func (c Config) Validate() error {
 		return errors.New("connectors: timeout up to 10m and max_response_bytes up to 64 MiB")
 	}
 	for _, cidr := range c.Connectors.AllowedCIDRs {
-		if _, e := netip.ParsePrefix(cidr); e != nil {
+		p, e := netip.ParsePrefix(cidr)
+		if e != nil {
 			return fmt.Errorf("connectors.allowed_cidrs: %q is not a CIDR", cidr)
+		}
+		if why := ForbiddenCIDR(p); why != "" {
+			return fmt.Errorf("connectors.allowed_cidrs: %q %s; list a narrower range that excludes it", cidr, why)
 		}
 	}
 	if c.Auth.Mode != "disabled" && c.Auth.Mode != "oidc" {
