@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,25 @@ func (g *Gateway) discover(ctx context.Context, issuer string) (oauthMeta, error
 	g.oauthMeta.entries[issuer] = m
 	g.oauthMeta.mu.Unlock()
 	return m, nil
+}
+
+// auditConnection records what happens to a person's connection to a connector in the audit log, so
+// who linked which account, when, and how it ended can be answered later. actor is the person (a
+// users.id) and target names the connector. rid is the request's ID, or empty for something the gateway
+// did by itself.
+func (g *Gateway) auditConnection(ctx context.Context, rid, actor, action, target string) error {
+	if rid == "" {
+		rid = store.ID()
+	}
+	return g.Store.Audit(ctx, actor, action, target, rid)
+}
+
+// auditText quotes text from the provider (an account name) for the audit log: bounded, one line.
+func auditText(s string) string {
+	if r := []rune(s); len(r) > 100 {
+		s = string(r[:100]) + "…"
+	}
+	return strconv.Quote(s)
 }
 
 func randomToken() string {
@@ -306,12 +326,26 @@ func (g *Gateway) ConnectorCallback(w http.ResponseWriter, r *http.Request) {
 	email, e := g.Store.UserEmail(ctx, user)
 	if e != nil || email == "" || !strings.EqualFold(strings.TrimSpace(info.Email), strings.TrimSpace(email)) {
 		slog.Warn("connector account e-mail mismatch", "connector", name, "user_id", user)
+		// A refusal is the interesting event if someone tries to link an account that is not theirs.
+		// The attempt is refused whether or not it can be recorded.
+		refused := fmt.Sprintf("%s reason=email_mismatch account=%s", name, auditText(firstNonEmpty(info.Username, info.Name, info.Subject)))
+		if ae := g.auditConnection(ctx, r.Header.Get("X-Request-ID"), user, "connector.connect_refused", refused); ae != nil {
+			slog.Error("connector audit unavailable", "action", "connector.connect_refused", "error", ae)
+		}
 		connectPage(w, 403, "Not connected", "The "+name+" account you signed in with does not have the same e-mail address as your Ant Code sign-in. Sign in to "+name+" with your own account and try again.")
 		return
 	}
 	t.Account = firstNonEmpty(info.Username, info.Name, info.Email, info.Subject)
 	if e = g.Store.SaveConnectorToken(ctx, name, user, t); e != nil {
 		connectPage(w, 503, "Not connected", "The connection could not be saved. Try again later.")
+		return
+	}
+	// Linking an account gives the gateway standing to act as that person at the connector, so it must
+	// leave a record: like a sign-in, a connection that cannot be recorded is not kept.
+	if e = g.auditConnection(ctx, r.Header.Get("X-Request-ID"), user, "connector.connect", fmt.Sprintf("%s account=%s", name, auditText(t.Account))); e != nil {
+		slog.Error("connector audit unavailable; the connection was removed", "connector", name, "user_id", user, "error", e)
+		_ = g.Store.DeleteConnectorToken(ctx, name, user)
+		connectPage(w, 503, "Not connected", "The connection could not be recorded. Try again later.")
 		return
 	}
 	slog.Info("connector account connected", "connector", name, "user_id", user)
@@ -351,6 +385,10 @@ func (g *Gateway) userToken(ctx context.Context, c store.Connector, user string)
 	})
 	if errors.Is(e, store.ErrNotFound) {
 		slog.Info("connector connection ended at refresh", "connector", c.Name, "user_id", user)
+		// The provider refused the refresh token, so the gateway dropped the connection on its own.
+		if ae := g.auditConnection(ctx, "", user, "connector.connection_ended", c.Name+" reason=refresh_refused"); ae != nil {
+			slog.Error("connector audit unavailable", "action", "connector.connection_ended", "error", ae)
+		}
 		return "", errNotConnected
 	}
 	if e != nil {
@@ -441,6 +479,10 @@ func (g *Gateway) Disconnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "connectors_unavailable", "The connection could not be removed")
 	default:
 		slog.Info("connector account disconnected", "connector", name, "user_id", *k.Owner)
+		// Disconnecting only takes access away, so an audit failure does not undo it or fail the call.
+		if ae := g.auditConnection(ctx, r.Header.Get("X-Request-ID"), *k.Owner, "connector.disconnect", name); ae != nil {
+			slog.Error("connector audit unavailable", "action", "connector.disconnect", "error", ae)
+		}
 		w.WriteHeader(204)
 	}
 }

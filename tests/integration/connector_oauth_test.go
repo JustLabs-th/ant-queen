@@ -364,6 +364,22 @@ func TestPerUserConnectorOAuth(t *testing.T) {
 		t.Fatalf("not-connected calls logged: %d", notConnected)
 	}
 
+	// A connection that cannot be recorded is not kept, as with a sign-in. Taking the audit table away
+	// stands in for an outage.
+	if _, e := f.rt.Store.DB.Exec(ctx, `ALTER TABLE audit_events RENAME TO audit_events_off`); e != nil {
+		t.Fatal(e)
+	}
+	status, page = connect(link2(t, f, alice, connections), "alice")
+	if _, e := f.rt.Store.DB.Exec(ctx, `ALTER TABLE audit_events_off RENAME TO audit_events`); e != nil {
+		t.Fatal(e)
+	}
+	if status != 503 || !strings.Contains(page, "could not be recorded") {
+		t.Fatalf("connect while the audit log is down: %d %s", status, page)
+	}
+	if connections(alice)[0]["connected"] != false {
+		t.Fatal("a connection that could not be recorded was kept")
+	}
+
 	// Disconnect, and changing the OAuth client disconnects everyone.
 	p.mu.Lock()
 	p.expiresIn = 3600
@@ -386,6 +402,46 @@ func TestPerUserConnectorOAuth(t *testing.T) {
 	// Switching to shared without a new credential drops the client secret instead of sending it as a token.
 	if status, b = put(`{"url":"` + git.URL + `/mcp","auth":"shared"}`); status != 200 || !strings.Contains(b, `"credential_configured":false`) || !strings.Contains(b, `"oauth_client_id":""`) {
 		t.Fatalf("switch to shared: %d %s", status, b)
+	}
+
+	// Every link, refusal and end of a personal connection is in the audit log, with the person as actor.
+	count := func(action string) (n int) {
+		if e := f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action=$1`, action).Scan(&n); e != nil {
+			t.Fatal(e)
+		}
+		return n
+	}
+	for action, want := range map[string]int{
+		"connector.connect":          5, // alice five times, one of them the first
+		"connector.connect_refused":  1, // bob with mallory's account
+		"connector.disconnect":       2, // link2 while connected, then the explicit DELETE
+		"connector.connection_ended": 1, // the provider refused alice's refresh token
+	} {
+		if got := count(action); got != want {
+			t.Errorf("%s recorded %d times, want %d", action, got, want)
+		}
+	}
+	var actor, target, rid string
+	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT a.actor,a.target,a.request_id FROM audit_events a WHERE a.action='connector.connect' ORDER BY a.id LIMIT 1`).Scan(&actor, &target, &rid); e != nil {
+		t.Fatal(e)
+	}
+	var aliceID, bobID string
+	_ = f.rt.Store.DB.QueryRow(ctx, `SELECT id FROM users WHERE subject='alice'`).Scan(&aliceID)
+	_ = f.rt.Store.DB.QueryRow(ctx, `SELECT id FROM users WHERE subject='bob'`).Scan(&bobID)
+	if actor != aliceID || target != `git account="alice"` || rid == "" {
+		t.Errorf("connect audit: actor=%q (alice is %q) target=%q request_id=%q", actor, aliceID, target, rid)
+	}
+	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT actor,target FROM audit_events WHERE action='connector.connect_refused'`).Scan(&actor, &target); e != nil {
+		t.Fatal(e)
+	}
+	if actor != bobID || target != `git reason=email_mismatch account="mallory"` {
+		t.Errorf("refusal audit: actor=%q (bob is %q) target=%q", actor, bobID, target)
+	}
+	// What the audit log holds is names and reasons, never tokens, secrets or e-mail addresses.
+	var secrets int
+	_ = f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action LIKE 'connector.%' AND (target LIKE '%at-%' OR target LIKE '%rt-%' OR target LIKE '%'||$1||'%' OR target LIKE '%@%')`, oauthClientSecret).Scan(&secrets)
+	if secrets != 0 {
+		t.Errorf("%d audit entries hold a token, secret or e-mail address", secrets)
 	}
 }
 
