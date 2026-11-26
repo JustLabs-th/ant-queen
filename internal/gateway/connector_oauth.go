@@ -118,6 +118,31 @@ func auditText(s string) string {
 	return strconv.Quote(s)
 }
 
+// The PKCE verifier proves, at the token endpoint, that whoever redeems the authorization code is who
+// started the sign-in, so it must not be readable from the database while the code is in flight. It is
+// sealed under the gateway's key, bound to its state row so a sealed verifier cannot be moved to
+// another, like the credentials of providers and connectors.
+const pkceScope = "connector-pkce"
+
+func pkceAAD(state string) string { return pkceScope + ":" + store.Hash(state) }
+
+func (g *Gateway) sealVerifier(state, verifier string) (string, error) {
+	sealed, e := g.Store.Cipher.Seal([]byte(verifier), pkceAAD(state))
+	if e != nil {
+		return "", e
+	}
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func (g *Gateway) openVerifier(state, stored string) (string, error) {
+	raw, e := base64.RawURLEncoding.DecodeString(stored)
+	if e != nil {
+		return "", e
+	}
+	b, e := g.Store.Cipher.Open(raw, pkceAAD(state))
+	return string(b), e
+}
+
 func randomToken() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
@@ -173,7 +198,12 @@ func (g *Gateway) ConnectorConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, verifier := randomToken(), randomToken()
-	if e = g.Store.CreateConnectorOAuthState(ctx, state, c.Name, t.User, verifier, oauthStateTTL); e != nil {
+	sealed, e := g.sealVerifier(state, verifier)
+	if e != nil {
+		connectPage(w, 503, "Sign-in unavailable", "Try again later.")
+		return
+	}
+	if e = g.Store.CreateConnectorOAuthState(ctx, state, c.Name, t.User, sealed, oauthStateTTL); e != nil {
 		connectPage(w, 503, "Sign-in unavailable", "Try again later.")
 		return
 	}
@@ -297,8 +327,16 @@ func (g *Gateway) userInfo(ctx context.Context, issuer, access string) (userInfo
 func (g *Gateway) ConnectorCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	name, user, verifier, e := g.Store.TakeConnectorOAuthState(ctx, q.Get("state"))
+	name, user, sealed, e := g.Store.TakeConnectorOAuthState(ctx, q.Get("state"))
 	if e != nil {
+		connectPage(w, 400, "This sign-in has expired", "Ask Ant Code for a new link to connect your account.")
+		return
+	}
+	// A verifier that does not open (one saved in the clear by an older version, or one moved from
+	// another row) is as good as an expired sign-in: the person starts again.
+	verifier, e := g.openVerifier(q.Get("state"), sealed)
+	if e != nil {
+		slog.Warn("connector sign-in state could not be opened", "error", e)
 		connectPage(w, 400, "This sign-in has expired", "Ask Ant Code for a new link to connect your account.")
 		return
 	}
