@@ -44,6 +44,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			slog.Info("http request", "request_id", w.Header().Get("X-Request-ID"), "method", req.Method, "route", chi.RouteContext(req.Context()).RoutePattern(), "duration_ms", time.Since(started).Milliseconds())
 		})
 	})
+	r.Use(hostGuard(c)) // admin surface only, and only without SSO: see hostguard.go
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, map[string]string{"status": "ok"}) })
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		if s.DB.Ping(r.Context()) != nil || q.Client.Ping(r.Context()).Err() != nil {

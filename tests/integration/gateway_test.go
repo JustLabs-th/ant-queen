@@ -104,7 +104,15 @@ func newFixture(t *testing.T, adjust func(*config.Config)) *fixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.server = httptest.NewServer(httptransport.Router(f.c, f.rt.Store, f.rt.Quota, auth, f.rt.Archive))
+	router := httptransport.Router(f.c, f.rt.Store, f.rt.Quota, auth, f.rt.Archive)
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Tests reach the server by its random 127.0.0.1 port, while a person opens the admin UI at
+		// public_url. Without SSO the Host guard only admits public_url's host, so send that one.
+		if u, e := url.Parse(f.c.PublicURL); e == nil && f.c.Auth.Mode == "disabled" {
+			r.Host = u.Host
+		}
+		router.ServeHTTP(w, r)
+	}))
 	t.Cleanup(f.server.Close)
 	f.key, f.token, e = f.rt.Store.CreateKey(ctx, store.Key{Name: "test", Models: []string{"fast", "quality"}, RPM: 1000, Concurrency: 20})
 	if e != nil {

@@ -1,4 +1,6 @@
 listen: "127.0.0.1:8080"
+# The address the admin UI is opened at. With auth.mode disabled, /admin, /auth and /metrics refuse any other
+# Host header (DNS rebinding protection); a loopback URL also accepts localhost, 127.0.0.1 and [::1] on its port.
 public_url: "http://localhost:8080"
 web_url: "http://127.0.0.1:3000"
 database_url: "${DATABASE_URL}"
