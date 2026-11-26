@@ -24,18 +24,20 @@ const (
 // the credential: only whether one is stored. For a shared connector the credential is the bearer
 // token sent upstream; for a per_user connector it is the OAuth client secret.
 type Connector struct {
-	Name                 string    `json:"name"`
-	Kind                 string    `json:"kind"`
-	URL                  string    `json:"url"`
-	Enabled              bool      `json:"enabled"`
-	CredentialConfigured bool      `json:"credential_configured"`
-	Auth                 string    `json:"auth"`
-	OAuthIssuer          string    `json:"oauth_issuer"`
-	OAuthClientID        string    `json:"oauth_client_id"`
-	OAuthScopes          string    `json:"oauth_scopes"`
-	ConnectedUsers       int64     `json:"connected_users"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	Name                 string `json:"name"`
+	Kind                 string `json:"kind"`
+	URL                  string `json:"url"`
+	Enabled              bool   `json:"enabled"`
+	CredentialConfigured bool   `json:"credential_configured"`
+	Auth                 string `json:"auth"`
+	OAuthIssuer          string `json:"oauth_issuer"`
+	OAuthClientID        string `json:"oauth_client_id"`
+	OAuthScopes          string `json:"oauth_scopes"`
+	// AuthHeader is the header a shared credential is sent in; empty means Authorization: Bearer.
+	AuthHeader     string    `json:"auth_header"`
+	ConnectedUsers int64     `json:"connected_users"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // ConnectorToken is one person's OAuth tokens for a per_user connector.
@@ -65,7 +67,7 @@ func (s *Store) Connectors(ctx context.Context) ([]Connector, error) {
 	out := make([]Connector, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, Connector{Name: r.Name, Kind: r.Kind, URL: r.Url, Enabled: r.Enabled, CredentialConfigured: r.CredentialConfigured,
-			Auth: r.Auth, OAuthIssuer: r.OauthIssuer, OAuthClientID: r.OauthClientID, OAuthScopes: r.OauthScopes, ConnectedUsers: r.ConnectedUsers,
+			Auth: r.Auth, OAuthIssuer: r.OauthIssuer, OAuthClientID: r.OauthClientID, OAuthScopes: r.OauthScopes, AuthHeader: r.AuthHeader, ConnectedUsers: r.ConnectedUsers,
 			CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time})
 	}
 	return out, nil
@@ -81,7 +83,7 @@ func (s *Store) Connector(ctx context.Context, name string) (Connector, error) {
 		return Connector{}, e
 	}
 	return Connector{Name: r.Name, Kind: r.Kind, URL: r.Url, Enabled: r.Enabled, CredentialConfigured: r.CredentialSealed != nil,
-		Auth: r.Auth, OAuthIssuer: r.OauthIssuer, OAuthClientID: r.OauthClientID, OAuthScopes: r.OauthScopes, ConnectedUsers: r.ConnectedUsers,
+		Auth: r.Auth, OAuthIssuer: r.OauthIssuer, OAuthClientID: r.OauthClientID, OAuthScopes: r.OauthScopes, AuthHeader: r.AuthHeader, ConnectedUsers: r.ConnectedUsers,
 		CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time}, nil
 }
 
@@ -124,7 +126,7 @@ func (s *Store) PutConnector(ctx context.Context, c Connector, credential *strin
 		return e
 	}
 	if e = q.PutConnector(ctx, dbgen.PutConnectorParams{Name: c.Name, Kind: c.Kind, Url: c.URL, Enabled: c.Enabled, CredentialSealed: sealed,
-		Auth: c.Auth, OauthIssuer: c.OAuthIssuer, OauthClientID: c.OAuthClientID, OauthScopes: c.OAuthScopes}); e != nil {
+		Auth: c.Auth, OauthIssuer: c.OAuthIssuer, OauthClientID: c.OAuthClientID, OauthScopes: c.OAuthScopes, AuthHeader: c.AuthHeader}); e != nil {
 		return e
 	}
 	if credential != nil && *credential == "" {

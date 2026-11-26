@@ -293,6 +293,22 @@ func (a *Admin) DeleteProvider(w http.ResponseWriter, r *http.Request) {
 // [A-Za-z0-9_-] in tool names.
 var connectorName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
+var headerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
+
+// validAuthHeader accepts a header name for a shared credential, except those the gateway or the
+// HTTP transport set themselves.
+func validAuthHeader(h string) bool {
+	if !headerName.MatchString(h) {
+		return false
+	}
+	switch strings.ToLower(h) {
+	case "host", "content-length", "content-type", "transfer-encoding", "connection", "upgrade", "te", "trailer",
+		"keep-alive", "accept", "accept-encoding", "cookie", "mcp-session-id", "mcp-protocol-version", "user-agent":
+		return false
+	}
+	return !strings.HasPrefix(strings.ToLower(h), "proxy-")
+}
+
 func validConnectorName(n string) bool {
 	return connectorName.MatchString(n) && !strings.Contains(n, "__") && !strings.HasSuffix(n, "_")
 }
@@ -319,6 +335,7 @@ func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
 		OAuthIssuer   string  `json:"oauth_issuer"`
 		OAuthClientID string  `json:"oauth_client_id"`
 		OAuthScopes   string  `json:"oauth_scopes"`
+		AuthHeader    string  `json:"auth_header"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -333,10 +350,19 @@ func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
 	in.OAuthIssuer = strings.TrimSuffix(strings.TrimSpace(in.OAuthIssuer), "/")
 	in.OAuthClientID = strings.TrimSpace(in.OAuthClientID)
 	in.OAuthScopes = strings.Join(strings.Fields(in.OAuthScopes), " ")
+	in.AuthHeader = strings.TrimSpace(in.AuthHeader)
+	if strings.EqualFold(in.AuthHeader, "Authorization") {
+		in.AuthHeader = "" // the default, sent as Bearer
+	}
 	if in.Auth == store.ConnectorShared {
 		in.OAuthIssuer, in.OAuthClientID, in.OAuthScopes = "", "", ""
+	} else {
+		in.AuthHeader = ""
 	}
 	switch {
+	case in.AuthHeader != "" && !validAuthHeader(in.AuthHeader):
+		http.Error(w, "invalid auth header: a header name (letters, digits and -) other than one the gateway sets itself", 400)
+		return
 	case in.Auth != store.ConnectorShared && in.Auth != store.ConnectorPerUser:
 		http.Error(w, "invalid auth: shared or per_user", 400)
 		return
@@ -377,10 +403,10 @@ func (a *Admin) PutConnector(w http.ResponseWriter, r *http.Request) {
 			credential = "removed"
 		}
 	}
-	if !a.audit(w, r, "connector.put", fmt.Sprintf("%s enabled=%t auth=%s credential=%s", name, enabled, in.Auth, credential)) {
+	if !a.audit(w, r, "connector.put", fmt.Sprintf("%s enabled=%t auth=%s header=%s credential=%s", name, enabled, in.Auth, firstNonEmpty(in.AuthHeader, "Authorization"), credential)) {
 		return
 	}
-	if e := a.Store.PutConnector(r.Context(), store.Connector{Name: name, Kind: in.Kind, URL: in.URL, Enabled: enabled, Auth: in.Auth, OAuthIssuer: in.OAuthIssuer, OAuthClientID: in.OAuthClientID, OAuthScopes: in.OAuthScopes}, in.Credential); e != nil {
+	if e := a.Store.PutConnector(r.Context(), store.Connector{Name: name, Kind: in.Kind, URL: in.URL, Enabled: enabled, Auth: in.Auth, OAuthIssuer: in.OAuthIssuer, OAuthClientID: in.OAuthClientID, OAuthScopes: in.OAuthScopes, AuthHeader: in.AuthHeader}, in.Credential); e != nil {
 		http.Error(w, "connector update failed", 503)
 		return
 	}
@@ -811,4 +837,13 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, a.settingsView(v))
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }

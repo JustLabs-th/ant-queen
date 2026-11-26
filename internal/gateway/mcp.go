@@ -463,11 +463,13 @@ func (g *Gateway) logFinish(started bool, r store.Request) {
 // mcpUpstream is a short MCP client session with one connector.
 type mcpUpstream struct {
 	url, credential string
-	client          *http.Client
-	max             int64
-	session         string
-	version         string
-	next            int
+	// header carries the credential; empty means Authorization: Bearer.
+	header  string
+	client  *http.Client
+	max     int64
+	session string
+	version string
+	next    int
 }
 
 // upstreamHTTPError is a connector answering with an HTTP error status.
@@ -500,6 +502,9 @@ func (g *Gateway) upstream(ctx context.Context, c store.Connector, k store.Key) 
 	}
 	cfg := g.Config.Connectors.WithDefaults()
 	u := &mcpUpstream{url: c.URL, credential: cred, client: g.connectorClient(), max: cfg.MaxResponseBytes}
+	if c.Auth != store.ConnectorPerUser {
+		u.header = c.AuthHeader
+	}
 	res, e := u.call(ctx, "initialize", map[string]any{
 		"protocolVersion": mcpProtocol,
 		"capabilities":    map[string]any{},
@@ -535,7 +540,11 @@ func (u *mcpUpstream) request(ctx context.Context, method string, body []byte) (
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if u.credential != "" {
-		req.Header.Set("Authorization", "Bearer "+u.credential)
+		if u.header == "" {
+			req.Header.Set("Authorization", "Bearer "+u.credential)
+		} else {
+			req.Header.Set(u.header, u.credential)
+		}
 	}
 	if u.session != "" {
 		req.Header.Set("Mcp-Session-Id", u.session)

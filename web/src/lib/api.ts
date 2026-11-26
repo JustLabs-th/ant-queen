@@ -57,6 +57,8 @@ export type Connector = {
   oauth_issuer: string;
   oauth_client_id: string;
   oauth_scopes: string;
+  /** The header a shared credential is sent in; empty means Authorization: Bearer. */
+  auth_header: string;
   connected_users: number;
   created_at: string;
   updated_at: string;

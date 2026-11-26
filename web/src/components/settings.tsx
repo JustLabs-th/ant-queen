@@ -1017,6 +1017,7 @@ const setupOf = (c: Connector) => ({
   oauth_issuer: c.oauth_issuer,
   oauth_client_id: c.oauth_client_id,
   oauth_scopes: c.oauth_scopes,
+  auth_header: c.auth_header,
 });
 
 function ConnectorForm({
@@ -1055,7 +1056,7 @@ function ConnectorForm({
                 oauth_client_id: String(d.get("oauth_client_id")),
                 oauth_scopes: String(d.get("oauth_scopes") ?? ""),
               }
-            : {}),
+            : { auth_header: String(d.get("auth_header") ?? "") }),
           ...(removeCredential ? { credential: "" } : credential ? { credential } : {}),
         });
       }}
@@ -1153,7 +1154,24 @@ function ConnectorForm({
             </small>
           </label>
         </>
-      ) : null}
+      ) : (
+        <label className="field">
+          Auth header
+          <input
+            name="auth_header"
+            autoComplete="off"
+            spellCheck={false}
+            pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,63}"
+            title="a header name: letters, digits and -"
+            placeholder="Authorization (Bearer)"
+            defaultValue={current?.auth_header}
+          />
+          <small>
+            Leave empty to send Authorization: Bearer &lt;credential&gt;. Otherwise the credential
+            is sent as is in this header, for example ApiKey for Homarr or X-API-Key.
+          </small>
+        </label>
+      )}
       <label className="field">
         {perUser ? "OAuth client secret" : "Credential"}
         <input
@@ -1172,7 +1190,7 @@ function ConnectorForm({
         <small>
           {perUser
             ? "Used only between the gateway and the provider. Never shown again."
-            : "Sent to the server as Authorization: Bearer. Never shown again."}
+            : "Sent to the server in the auth header above. Never shown again."}
         </small>
       </label>
       {current?.credential_configured ? (

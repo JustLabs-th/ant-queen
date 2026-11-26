@@ -228,6 +228,10 @@ paths:
                   description: shared - sent upstream as an Authorization Bearer token; per_user -
                     the OAuth client secret. Omit to keep the stored one; an empty string removes it.
                     Changing auth without a new credential removes the stored one.
+                auth_header:
+                  type: string
+                  description: shared only. Header the credential is sent in, as is; empty (or
+                    Authorization) sends Authorization Bearer.
                 auth:
                   enum: [shared, per_user]
                   default: shared
@@ -915,6 +919,8 @@ components:
         oauth_client_id:
           type: string
         oauth_scopes:
+          type: string
+        auth_header:
           type: string
         connected_users:
           type: integer

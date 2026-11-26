@@ -68,6 +68,7 @@ type Connector struct {
 	OauthIssuer      string             `json:"oauth_issuer"`
 	OauthClientID    string             `json:"oauth_client_id"`
 	OauthScopes      string             `json:"oauth_scopes"`
+	AuthHeader       string             `json:"auth_header"`
 }
 
 type ConnectorOauthState struct {
