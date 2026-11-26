@@ -288,10 +288,25 @@ func (g *Gateway) tokenRequest(ctx context.Context, c store.Connector, form url.
 }
 
 type userInfo struct {
-	Email    string `json:"email"`
-	Username string `json:"preferred_username"`
-	Name     string `json:"name"`
-	Subject  string `json:"sub"`
+	Email         string          `json:"email"`
+	EmailVerified json.RawMessage `json:"email_verified"`
+	Username      string          `json:"preferred_username"`
+	Name          string          `json:"name"`
+	Subject       string          `json:"sub"`
+}
+
+// emailUnverified is true when the provider says the address is not verified: the claim is present
+// and not true. A provider that does not send the claim at all is not held to it, as many do not.
+func (u userInfo) emailUnverified() bool {
+	if len(u.EmailVerified) == 0 || string(u.EmailVerified) == "null" {
+		return false
+	}
+	var b bool
+	if json.Unmarshal(u.EmailVerified, &b) == nil {
+		return !b
+	}
+	var s string
+	return json.Unmarshal(u.EmailVerified, &s) != nil || !strings.EqualFold(strings.TrimSpace(s), "true")
 }
 
 func (g *Gateway) userInfo(ctx context.Context, issuer, access string) (userInfo, error) {
@@ -361,16 +376,31 @@ func (g *Gateway) ConnectorCallback(w http.ResponseWriter, r *http.Request) {
 		connectPage(w, 502, "Not connected", "The account details could not be read from "+name+". Try again later.")
 		return
 	}
-	email, e := g.Store.UserEmail(ctx, user)
-	if e != nil || email == "" || !strings.EqualFold(strings.TrimSpace(info.Email), strings.TrimSpace(email)) {
-		slog.Warn("connector account e-mail mismatch", "connector", name, "user_id", user)
+	// The e-mail address is what ties the provider account to this person, so both addresses must be
+	// theirs: the same, and vouched for by the identity providers (email_verified). Without that, whoever
+	// can type an address into a profile could link, or be linked to, someone else's account.
+	email, verified, e := g.Store.UserEmail(ctx, user)
+	reason, shown := "", ""
+	switch {
+	case e != nil || email == "" || !strings.EqualFold(strings.TrimSpace(info.Email), strings.TrimSpace(email)):
+		reason = "email_mismatch"
+		shown = "The " + name + " account you signed in with does not have the same e-mail address as your Ant Code sign-in. Sign in to " + name + " with your own account and try again."
+	case !verified && !g.Config.Auth.AllowUnverifiedEmail:
+		reason = "gateway_email_unverified"
+		shown = "Your Ant Code sign-in has no verified e-mail address, so " + name + " cannot be matched to you. Ask your administrator to turn on e-mail verification at your identity provider."
+	case info.emailUnverified():
+		reason = "provider_email_unverified"
+		shown = "The e-mail address of your " + name + " account is not verified at " + name + ". Verify it there and try again."
+	}
+	if reason != "" {
+		slog.Warn("connector account refused", "connector", name, "user_id", user, "reason", reason)
 		// A refusal is the interesting event if someone tries to link an account that is not theirs.
 		// The attempt is refused whether or not it can be recorded.
-		refused := fmt.Sprintf("%s reason=email_mismatch account=%s", name, auditText(firstNonEmpty(info.Username, info.Name, info.Subject)))
+		refused := fmt.Sprintf("%s reason=%s account=%s", name, reason, auditText(firstNonEmpty(info.Username, info.Name, info.Subject)))
 		if ae := g.auditConnection(ctx, r.Header.Get("X-Request-ID"), user, "connector.connect_refused", refused); ae != nil {
 			slog.Error("connector audit unavailable", "action", "connector.connect_refused", "error", ae)
 		}
-		connectPage(w, 403, "Not connected", "The "+name+" account you signed in with does not have the same e-mail address as your Ant Code sign-in. Sign in to "+name+" with your own account and try again.")
+		connectPage(w, 403, "Not connected", shown)
 		return
 	}
 	t.Account = firstNonEmpty(info.Username, info.Name, info.Email, info.Subject)

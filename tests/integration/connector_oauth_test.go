@@ -27,8 +27,10 @@ type fakeOAuth struct {
 	refresh   map[string]string     // refresh token -> account
 	accounts  map[string]string     // account -> e-mail
 	expiresIn int64                 // for the next issued access token
-	refreshes atomic.Int64
-	n         int
+	// emailVerified is what userinfo says about the address: "" (nothing), "true" or "false".
+	emailVerified string
+	refreshes     atomic.Int64
+	n             int
 }
 
 type oauthGrant struct{ account, challenge, redirect string }
@@ -89,7 +91,14 @@ func newFakeOAuth(t *testing.T) *fakeOAuth {
 		p.mu.Lock()
 		email := p.accounts[a]
 		p.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]string{"sub": "id-" + a, "preferred_username": a, "email": email})
+		info := map[string]any{"sub": "id-" + a, "preferred_username": a, "email": email}
+		p.mu.Lock()
+		verified := p.emailVerified
+		p.mu.Unlock()
+		if verified != "" {
+			info["email_verified"] = verified == "true"
+		}
+		_ = json.NewEncoder(w).Encode(info)
 	})
 	p.server = httptest.NewServer(mux)
 	t.Cleanup(p.server.Close)
@@ -181,8 +190,8 @@ func TestPerUserConnectorOAuth(t *testing.T) {
 
 	owner := m.sign(t, map[string]any{"sub": "olivia", "email": "olivia@example.test", "groups": []string{"org-owners"}})
 	svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
-	alice := m.sign(t, map[string]any{"sub": "alice", "email": "alice@example.test", "azp": "ant-code", "groups": []string{"/llm-users"}})
-	bob := m.sign(t, map[string]any{"sub": "bob", "email": "bob@example.test", "azp": "ant-code", "groups": []string{"/llm-users"}})
+	alice := m.sign(t, map[string]any{"sub": "alice", "email": "alice@example.test", "email_verified": true, "azp": "ant-code", "groups": []string{"/llm-users"}})
+	bob := m.sign(t, map[string]any{"sub": "bob", "email": "bob@example.test", "email_verified": true, "azp": "ant-code", "groups": []string{"/llm-users"}})
 
 	// Admin API: per_user needs a client ID and a valid issuer; the secret is never returned.
 	put := func(body string) (int, string) {

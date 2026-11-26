@@ -27,7 +27,7 @@ func TestPKCEVerifierIsSealedAtRest(t *testing.T) {
 
 	owner := m.sign(t, map[string]any{"sub": "olivia", "email": "olivia@example.test", "groups": []string{"org-owners"}})
 	svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
-	alice := m.sign(t, map[string]any{"sub": "alice", "email": "alice@example.test", "azp": "ant-code", "groups": []string{"/llm-users"}})
+	alice := m.sign(t, map[string]any{"sub": "alice", "email": "alice@example.test", "email_verified": true, "azp": "ant-code", "groups": []string{"/llm-users"}})
 	if status, b, _ := f.call("PUT", "/admin/api/connectors/git", owner, `{"url":"`+git.URL+`/mcp","auth":"per_user","oauth_issuer":"`+p.server.URL+`","oauth_client_id":"ant-queen-client","oauth_scopes":"read:repository","credential":"`+oauthClientSecret+`"}`, true); status != 200 {
 		t.Fatalf("connector: %d %s", status, b)
 	}

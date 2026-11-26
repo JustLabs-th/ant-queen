@@ -44,6 +44,17 @@ func groupsFrom(claims map[string]json.RawMessage, name string) []string {
 	return out
 }
 
+// claimTrue reports whether a claim says "true": the JSON value true, or the text "true" that some
+// identity providers send. Absent, false, or anything else is not verified.
+func claimTrue(raw json.RawMessage) bool {
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	var s string
+	return json.Unmarshal(raw, &s) == nil && strings.EqualFold(strings.TrimSpace(s), "true")
+}
+
 func nested(claims map[string]json.RawMessage, path []string) json.RawMessage {
 	raw, ok := claims[path[0]]
 	if !ok {
@@ -155,7 +166,7 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 	p.ID, p.Role, p.CanReadPayload = "sub:"+tok.Subject, role, payload
 	p.subject = tok.Subject
 	if a.Store != nil && a.Store.DB != nil {
-		u, err := a.Store.UpsertSSOUser(ctx, tok.Issuer, tok.Subject, email, role, payload, managed)
+		u, err := a.Store.UpsertSSOUser(ctx, tok.Issuer, tok.Subject, email, role, payload, managed, claimTrue(all["email_verified"]))
 		if err != nil {
 			return Principal{}, err
 		}

@@ -188,7 +188,8 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var claims struct {
-		Email string `json:"email"`
+		Email         string          `json:"email"`
+		EmailVerified json.RawMessage `json:"email_verified"`
 	}
 	var all map[string]json.RawMessage
 	if id.Claims(&claims) != nil || id.Claims(&all) != nil {
@@ -209,7 +210,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	role, payload, managed := rolesFor(a.effective(r.Context()), id.Subject, groups)
-	u, e := a.Store.UpsertSSOUser(r.Context(), id.Issuer, id.Subject, claims.Email, role, payload, managed)
+	u, e := a.Store.UpsertSSOUser(r.Context(), id.Issuer, id.Subject, claims.Email, role, payload, managed, claimTrue(claims.EmailVerified))
 	if e != nil {
 		http.Error(w, "session unavailable", 503)
 		return

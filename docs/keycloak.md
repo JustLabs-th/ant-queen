@@ -104,6 +104,25 @@ granted to a Keycloak group), or `resource_access.<client>.roles` for client rol
 "groups" everywhere: `admin_groups`, `payload_groups` and policy names are role names. No extra mapper is needed; the
 standard `roles` client scope puts `realm_access` in the token.
 
+## Verified e-mail addresses
+
+A personal connector (`auth: per_user`) is linked to a person by e-mail: the account they sign in with at the
+connector must have the same address as their gateway sign-in. That only proves anything if both addresses are verified,
+so the gateway requires `email_verified: true`:
+
+- **At Keycloak.** The user's ID or access token must carry `email_verified: true` (the standard `email` client scope
+  adds it, as `true` or `"true"`). Without it the person cannot link a connector account: they see "no verified e-mail
+  address" and the refusal is written to the audit log as `connector.connect_refused ... reason=gateway_email_unverified`.
+  Mark addresses verified in Keycloak (the *Verify Email* required action, or by an administrator). The flag is stored with the
+  address and refreshed at each sign-in or SSO bearer call, so people who signed in before this check existed must sign in
+  once more.
+- **At the connector's provider.** If its userinfo says `email_verified` is false (or anything but true) the link is refused
+  (`reason=provider_email_unverified`). A provider that does not send the claim at all is not held to it, because many
+  do not.
+- `auth.allow_unverified_email: true` accepts addresses the identity provider has not marked verified, for a provider that
+  never sends the claim. Leave it off otherwise: anyone able to edit their e-mail address in the provider could then be
+  linked to, or link, someone else's account. The recorded flag stays `false`.
+
 ## Behaviour notes
 
 - Bearer tokens skip the CSRF header check (no ambient cookie); cookie sessions still require it.

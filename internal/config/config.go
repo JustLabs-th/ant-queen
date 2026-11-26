@@ -56,6 +56,10 @@ type Auth struct {
 	// ServiceClients lists OAuth clients (token "azp") whose client-credentials
 	// tokens act as Admin (not Owner) on /admin/api, e.g. ai-service or provisioning jobs.
 	ServiceClients []string `yaml:"service_clients" json:"service_clients"`
+	// AllowUnverifiedEmail lets an e-mail address the identity provider has not marked verified
+	// (email_verified: true) count where the gateway relies on it: linking a personal connector
+	// account is matched by e-mail. Leave it off unless the provider does not send the claim at all.
+	AllowUnverifiedEmail bool `yaml:"allow_unverified_email" json:"allow_unverified_email"`
 }
 type Provider struct {
 	Type    string `yaml:"type" json:"type"`

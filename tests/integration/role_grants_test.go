@@ -17,7 +17,7 @@ func TestConfigGrantedRolesFollowTheConfigButManualOnesDoNot(t *testing.T) {
 
 	signIn := func(subject, role string, payload, managed bool) store.User {
 		t.Helper()
-		u, e := f.rt.Store.UpsertSSOUser(ctx, issuer, subject, subject+"@corp.test", role, payload, managed)
+		u, e := f.rt.Store.UpsertSSOUser(ctx, issuer, subject, subject+"@corp.test", role, payload, managed, true)
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -17,6 +17,10 @@ auth:
   issuer: "${OIDC_ISSUER}"
   client_id: "${OIDC_CLIENT_ID}"
   client_secret: "${OIDC_CLIENT_SECRET}"
+  # An e-mail address counts only if the identity provider marks it verified (email_verified: true);
+  # linking a personal connector account is matched by e-mail. Turn this on only if your provider
+  # does not send the claim at all (see docs/keycloak.md).
+  allow_unverified_email: false
   owner_subjects: []
   admin_subjects: []
   payload_subjects: []
