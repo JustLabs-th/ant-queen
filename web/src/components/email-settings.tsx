@@ -8,6 +8,7 @@ type EmailSettings = {
   from: string;
   allowed_domains: string[];
   max_recipients: number;
+  allow_send_as_user: boolean;
   smtp: {
     host: string;
     port: number;
@@ -26,13 +27,14 @@ type EmailStatus = {
   error?: string;
   settings: EmailSettings | null;
 };
-type TestResult = { ok: boolean; to?: string; error?: string };
+type TestResult = { ok: boolean; to?: string; from?: string; error?: string };
 
 const blank: EmailSettings = {
   transport: "smtp",
   from: "",
   allowed_domains: [],
   max_recipients: 5,
+  allow_send_as_user: false,
   smtp: {
     host: "",
     port: 0,
@@ -183,6 +185,7 @@ function EmailForm({
     from: saved.from,
     domains: saved.allowed_domains.join("\n"),
     max_recipients: String(saved.max_recipients),
+    as_user: saved.allow_send_as_user,
     host: saved.smtp.host,
     port: saved.smtp.port ? String(saved.smtp.port) : "",
     tls: saved.smtp.tls,
@@ -217,6 +220,7 @@ function EmailForm({
         from: saved.from,
         domains: saved.allowed_domains.join("\n"),
         max_recipients: String(saved.max_recipients),
+        as_user: saved.allow_send_as_user,
         host: saved.smtp.host,
         port: saved.smtp.port ? String(saved.smtp.port) : "",
         tls: saved.smtp.tls,
@@ -224,6 +228,17 @@ function EmailForm({
         hello_name: saved.smtp.hello_name,
         url: saved.http.url,
       });
+
+  function runTest(asMe: boolean) {
+    return run(async () => {
+      setTest(
+        await api<TestResult>("/email/test", {
+          method: "POST",
+          body: JSON.stringify({ as_me: asMe }),
+        }),
+      );
+    });
+  }
 
   function body() {
     const domains = draft.domains
@@ -236,6 +251,7 @@ function EmailForm({
       from: draft.from.trim(),
       allowed_domains: domains,
       max_recipients: Number(draft.max_recipients) || 0,
+      allow_send_as_user: draft.as_user,
       smtp: {
         host: draft.host.trim(),
         port: Number(draft.port) || 0,
@@ -318,7 +334,10 @@ function EmailForm({
               disabled={disabled}
               onChange={(e) => set({ from: e.target.value })}
             />
-            <small>Every message goes out from this address. An agent cannot choose another.</small>
+            <small>
+              Every message goes out from this address, such as for reports sent on a schedule. An
+              agent cannot choose another.
+            </small>
           </label>
           <label className="field">
             Domains that may be mailed
@@ -348,6 +367,25 @@ function EmailForm({
               onChange={(e) => set({ max_recipients: e.target.value })}
             />
           </label>
+
+          <div className="option">
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={draft.as_user}
+                disabled={disabled}
+                onChange={(e) => set({ as_user: e.target.checked })}
+              />
+              Let a person send in their own name
+            </label>
+            <p className="hint">
+              When someone asks for it (for example &quot;send this as me&quot;), the mail goes out
+              from their own address, which must be verified by your sign-in provider and in an
+              allowed domain. Otherwise it goes out from the sender above. Turn this on only if the
+              mail server or API accepts such senders. Every mail ends with a line saying it was
+              sent by Ant Code at that person&apos;s request.
+            </p>
+          </div>
 
           {http ? (
             <>
@@ -464,16 +502,20 @@ function EmailForm({
                     type="button"
                     disabled={busy || unsaved}
                     title={unsaved ? "Save first: the test uses the saved settings." : undefined}
-                    onClick={() =>
-                      void run(async () => {
-                        setTest(
-                          await api<TestResult>("/email/test", { method: "POST", body: "{}" }),
-                        );
-                      })
-                    }
+                    onClick={() => void runTest(false)}
                   >
-                    Send a test e-mail to me
+                    Send a test from the sender address
                   </button>
+                  {saved.allow_send_as_user ? (
+                    <button
+                      type="button"
+                      disabled={busy || unsaved}
+                      title={unsaved ? "Save first: the test uses the saved settings." : undefined}
+                      onClick={() => void runTest(true)}
+                    >
+                      Send a test in my name
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="danger"
@@ -493,7 +535,9 @@ function EmailForm({
           ) : null}
           {test ? (
             test.ok ? (
-              <p role="status">Test e-mail sent to {test.to}. Check the inbox.</p>
+              <p role="status">
+                Test e-mail sent to {test.to} from {test.from}. Check the inbox.
+              </p>
             ) : (
               <p role="alert" className="error">
                 The test e-mail was not sent: {test.error}
@@ -546,8 +590,8 @@ function SecretField({
   onDrop: (v: boolean) => void;
 }) {
   return (
-    <div className="field">
-      <label>
+    <div className="stack">
+      <label className="field">
         {label}
         <input
           type="password"

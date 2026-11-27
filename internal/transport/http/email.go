@@ -26,12 +26,14 @@ type emailHTTPView struct {
 
 // emailSettingsView is the mail configuration as a browser may see it: never a password or token.
 type emailSettingsView struct {
-	Transport      string        `json:"transport"`
-	From           string        `json:"from"`
-	AllowedDomains []string      `json:"allowed_domains"`
-	MaxRecipients  int           `json:"max_recipients"`
-	SMTP           emailSMTPView `json:"smtp"`
-	HTTP           emailHTTPView `json:"http"`
+	Transport      string   `json:"transport"`
+	From           string   `json:"from"`
+	AllowedDomains []string `json:"allowed_domains"`
+	MaxRecipients  int      `json:"max_recipients"`
+	// AllowSendAsUser lets a message go out under the address of the person it is sent for.
+	AllowSendAsUser bool          `json:"allow_send_as_user"`
+	SMTP            emailSMTPView `json:"smtp"`
+	HTTP            emailHTTPView `json:"http"`
 }
 
 func viewOf(c mailer.Config) emailSettingsView {
@@ -52,7 +54,7 @@ func viewOf(c mailer.Config) emailSettingsView {
 		tls = "starttls"
 	}
 	return emailSettingsView{
-		Transport: transport, From: c.From, AllowedDomains: domains, MaxRecipients: max,
+		Transport: transport, From: c.From, AllowedDomains: domains, MaxRecipients: max, AllowSendAsUser: c.AllowSendAsUser,
 		SMTP: emailSMTPView{Host: c.SMTP.Host, Port: c.SMTP.Port, TLS: tls, Username: c.SMTP.Username, HelloName: c.SMTP.HelloName, PasswordConfigured: c.SMTP.Password != ""},
 		HTTP: emailHTTPView{URL: c.HTTP.URL, TokenConfigured: c.HTTP.Token != ""},
 	}
@@ -115,12 +117,13 @@ func secret(in *string, stored string) string {
 // email section; the file stays the way to pin them.
 func (a *Admin) PutEmail(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Enabled        *bool    `json:"enabled"`
-		Transport      string   `json:"transport"`
-		From           string   `json:"from"`
-		AllowedDomains []string `json:"allowed_domains"`
-		MaxRecipients  int      `json:"max_recipients"`
-		SMTP           struct {
+		Enabled         *bool    `json:"enabled"`
+		Transport       string   `json:"transport"`
+		From            string   `json:"from"`
+		AllowedDomains  []string `json:"allowed_domains"`
+		MaxRecipients   int      `json:"max_recipients"`
+		AllowSendAsUser bool     `json:"allow_send_as_user"`
+		SMTP            struct {
 			Host      string  `json:"host"`
 			Port      int     `json:"port"`
 			TLS       string  `json:"tls"`
@@ -162,10 +165,11 @@ func (a *Admin) PutEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := mailer.Config{
-		Transport:      strings.TrimSpace(in.Transport),
-		From:           strings.TrimSpace(in.From),
-		AllowedDomains: domains,
-		MaxRecipients:  in.MaxRecipients,
+		Transport:       strings.TrimSpace(in.Transport),
+		From:            strings.TrimSpace(in.From),
+		AllowedDomains:  domains,
+		MaxRecipients:   in.MaxRecipients,
+		AllowSendAsUser: in.AllowSendAsUser,
 		SMTP: mailer.SMTP{
 			Host: strings.TrimSpace(in.SMTP.Host), Port: in.SMTP.Port, TLS: strings.TrimSpace(in.SMTP.TLS),
 			Username: strings.TrimSpace(in.SMTP.Username), HelloName: strings.TrimSpace(in.SMTP.HelloName),
@@ -230,10 +234,18 @@ func (a *Admin) DeleteEmail(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestEmail sends one test message to the signed-in Owner through the settings in force, so the
-// whole path is tried: the policy, the transport and the mail server. It answers 200 either way, with
-// ok and the reason, because a failed test is a result, not an error of this request.
+// whole path is tried: the policy, the transport and the mail server. With as_me the message goes out
+// under the Owner's own address, as the email tool does for send_as_me. It answers 200 either way,
+// with ok and the reason, because a failed test is a result, not an error of this request.
 func (a *Admin) TestEmail(w http.ResponseWriter, r *http.Request) {
-	to := strings.TrimSpace(identity.From(r.Context()).Email)
+	var in struct {
+		AsMe bool `json:"as_me"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) {
+		return
+	}
+	who := identity.From(r.Context())
+	to := strings.TrimSpace(who.Email)
 	if to == "" {
 		http.Error(w, "your account has no e-mail address to send the test to", 400)
 		return
@@ -250,18 +262,27 @@ func (a *Admin) TestEmail(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]any{"ok": false, "error": reason})
 		return
 	}
-	if !a.audit(w, r, "email.test", "") {
+	opts, why := gateway.MailOptions(r.Context(), a.Store, state.Mailer, &who.ID, in.AsMe)
+	if why != "" {
+		respond(w, map[string]any{"ok": false, "error": why})
 		return
 	}
-	_, e := state.Mailer.Send(r.Context(), mailer.Message{
+	if !a.audit(w, r, "email.test", map[bool]string{false: "system", true: "as_me"}[in.AsMe]) {
+		return
+	}
+	sentFrom := state.Mailer.From()
+	if opts.From != "" {
+		sentFrom = opts.From
+	}
+	_, e := state.Mailer.SendFor(r.Context(), mailer.Message{
 		To:      []string{to},
 		Subject: "Ant Queen test e-mail",
 		Body:    "This message was sent from Settings > Email in the Ant Queen admin console to check that mail works.\n",
-	})
+	}, opts)
 	var pe *mailer.PolicyError
 	switch {
 	case e == nil:
-		respond(w, map[string]any{"ok": true, "to": to})
+		respond(w, map[string]any{"ok": true, "to": to, "from": sentFrom})
 	case errors.As(e, &pe):
 		respond(w, map[string]any{"ok": false, "error": "refused by the mail policy: " + pe.Reason})
 	default:

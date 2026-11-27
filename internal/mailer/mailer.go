@@ -32,9 +32,13 @@ type Config struct {
 	// "*.corp.example" its subdomains. An empty list lets nothing through.
 	AllowedDomains []string `yaml:"allowed_domains" json:"allowed_domains"`
 	// MaxRecipients caps one message (default 5).
-	MaxRecipients int  `yaml:"max_recipients" json:"max_recipients"`
-	SMTP          SMTP `yaml:"smtp" json:"smtp"`
-	HTTP          HTTP `yaml:"http" json:"http"`
+	MaxRecipients int `yaml:"max_recipients" json:"max_recipients"`
+	// AllowSendAsUser lets a message go out under the address of the person it is sent for, when
+	// they ask for it (send_as_me), instead of From. Off by default: the mail server or API may only
+	// accept registered senders, and mail in a person's name is the Owner's call.
+	AllowSendAsUser bool `yaml:"allow_send_as_user" json:"allow_send_as_user"`
+	SMTP            SMTP `yaml:"smtp" json:"smtp"`
+	HTTP            HTTP `yaml:"http" json:"http"`
 }
 
 const (
@@ -83,8 +87,9 @@ type transport interface {
 
 // Mailer applies the policy and delivers through the chosen transport.
 type Mailer struct {
-	policy Policy
-	t      transport
+	policy      Policy
+	t           transport
+	allowAsUser bool
 }
 
 // New builds a Mailer from a valid configuration.
@@ -92,7 +97,7 @@ func New(c Config) (*Mailer, error) {
 	if e := c.Validate(); e != nil {
 		return nil, e
 	}
-	m := &Mailer{policy: Policy{From: c.From, AllowedDomains: c.AllowedDomains, MaxRecipients: c.MaxRecipients}}
+	m := &Mailer{policy: Policy{From: c.From, AllowedDomains: c.AllowedDomains, MaxRecipients: c.MaxRecipients}, allowAsUser: c.AllowSendAsUser}
 	switch c.transport() {
 	case "http":
 		m.t = httpTransport{c.HTTP}
@@ -109,11 +114,43 @@ func New(c Config) (*Mailer, error) {
 // Send checks the message against the policy and delivers it. A *PolicyError means the message was
 // refused and nothing was sent; its text is safe to show to the agent.
 func (m *Mailer) Send(ctx context.Context, msg Message) (Message, error) {
+	return m.SendFor(ctx, msg, Options{})
+}
+
+// Options are what the gateway, not the agent, decides about one message.
+type Options struct {
+	// From sends the message under this address instead of the configured one. It is refused unless
+	// allow_send_as_user is on and the address is a plain one in an allowed domain.
+	From string
+	// Footer is added under the body after the policy has checked it, so the agent cannot remove it
+	// and it does not count against the size the agent may use.
+	Footer string
+}
+
+// AllowsSendAsUser says whether a message may go out under the address of the person it is sent for.
+func (m *Mailer) AllowsSendAsUser() bool { return m.allowAsUser }
+
+// SendFor is Send with Options.
+func (m *Mailer) SendFor(ctx context.Context, msg Message, o Options) (Message, error) {
 	checked, e := m.policy.Check(msg)
 	if e != nil {
 		return Message{}, e
 	}
-	if e = m.t.send(ctx, m.policy.From, checked); e != nil {
+	from := m.policy.From
+	if o.From != "" {
+		if !m.allowAsUser {
+			return Message{}, refuse("sending in a person's own name is not enabled")
+		}
+		addr, domain, e := cleanAddress(o.From)
+		if e != nil || !domainAllowed(domain, m.policy.AllowedDomains) {
+			return Message{}, refuse("your address is not one this service may send as")
+		}
+		from = addr
+	}
+	if o.Footer != "" {
+		checked.Body += "\n\n-- \n" + o.Footer + "\n"
+	}
+	if e = m.t.send(ctx, from, checked); e != nil {
 		return Message{}, fmt.Errorf("the mail could not be sent: %w", e)
 	}
 	return checked, nil

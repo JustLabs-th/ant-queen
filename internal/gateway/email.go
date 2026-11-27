@@ -31,26 +31,28 @@ func (g *Gateway) emailOffered(ctx context.Context, k store.Key, deny []string) 
 }
 
 func (g *Gateway) emailTool(ctx context.Context) map[string]any {
-	from := ""
+	from, asMe := "", false
 	if m := g.Mail.Current(ctx).Mailer; m != nil {
-		from = m.From()
+		from, asMe = m.From(), m.AllowsSendAsUser()
 	}
-	return g.emailToolFor(from)
-}
-
-func (g *Gateway) emailToolFor(from string) map[string]any {
+	props := map[string]any{
+		"to":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Recipient addresses, plain name@domain."},
+		"subject": map[string]any{"type": "string", "description": "One line."},
+		"body":    map[string]any{"type": "string", "description": "Plain text."},
+	}
+	note := ""
+	if asMe {
+		props["send_as_me"] = map[string]any{"type": "boolean", "description": "Send under the user's own address instead. Only when the user asked for the mail to go out in their name."}
+		note = " It can instead go out under the user's own address when they ask for that."
+	}
 	return map[string]any{
 		"name": emailSendTool,
 		"description": "Send an e-mail from the company's address " + from + ". Only company addresses are accepted as recipients, " +
-			"and the message goes out as plain text. Use it only when the user asked for an e-mail to be sent.",
+			"and the message goes out as plain text." + note + " Use it only when the user asked for an e-mail to be sent.",
 		"inputSchema": map[string]any{
-			"type":     "object",
-			"required": []string{"to", "subject", "body"},
-			"properties": map[string]any{
-				"to":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Recipient addresses, plain name@domain."},
-				"subject": map[string]any{"type": "string", "description": "One line."},
-				"body":    map[string]any{"type": "string", "description": "Plain text."},
-			},
+			"type":       "object",
+			"required":   []string{"to", "subject", "body"},
+			"properties": props,
 		},
 	}
 }
@@ -82,7 +84,7 @@ func (g *Gateway) emailCall(ctx context.Context, w http.ResponseWriter, k store.
 	}
 	defer release()
 
-	msg, bad := mailFromArgs(args)
+	msg, asMe, bad := mailFromArgs(args)
 	say := func(state string, status int, code, text string) (any, *rpcError) {
 		record.State, record.Status, record.Error = state, status, code
 		g.logFinish(started, record)
@@ -95,7 +97,11 @@ func (g *Gateway) emailCall(ctx context.Context, w http.ResponseWriter, k store.
 	if mail == nil {
 		return say("completed", 200, "mail_refused", "The mail was not sent: e-mail was switched off a moment ago.")
 	}
-	sent, e := mail.Send(ctx, msg)
+	opts, why := MailOptions(ctx, g.Store, mail, k.Owner, asMe)
+	if why != "" {
+		return say("completed", 200, "mail_refused", "The mail was not sent: "+why)
+	}
+	sent, e := mail.SendFor(ctx, msg, opts)
 	var pe *mailer.PolicyError
 	switch {
 	case errors.As(e, &pe):
@@ -111,21 +117,27 @@ func (g *Gateway) emailCall(ctx context.Context, w http.ResponseWriter, k store.
 
 // mailFromArgs reads the tool arguments strictly: a field of the wrong type is an error the model can
 // read, not something to guess at.
-func mailFromArgs(args map[string]any) (mailer.Message, string) {
-	var m mailer.Message
+func mailFromArgs(args map[string]any) (m mailer.Message, asMe bool, bad string) {
 	for key := range args {
-		if key != "to" && key != "subject" && key != "body" {
-			return m, "unknown argument " + clipText(key) + "; use to, subject and body"
+		if key != "to" && key != "subject" && key != "body" && key != "send_as_me" {
+			return m, false, "unknown argument " + clipText(key) + "; use to, subject, body and send_as_me"
 		}
+	}
+	if v, present := args["send_as_me"]; present {
+		b, ok := v.(bool)
+		if !ok {
+			return m, false, "send_as_me must be true or false"
+		}
+		asMe = b
 	}
 	list, ok := args["to"].([]any)
 	if !ok {
-		return m, "to must be a list of addresses"
+		return m, false, "to must be a list of addresses"
 	}
 	for _, v := range list {
 		s, ok := v.(string)
 		if !ok {
-			return m, "to must be a list of addresses"
+			return m, false, "to must be a list of addresses"
 		}
 		m.To = append(m.To, s)
 	}
@@ -133,9 +145,40 @@ func mailFromArgs(args map[string]any) (mailer.Message, string) {
 	m.Subject, okS = args["subject"].(string)
 	m.Body, okB = args["body"].(string)
 	if !okS || !okB {
-		return m, "subject and body must be text"
+		return m, false, "subject and body must be text"
 	}
-	return m, ""
+	return m, asMe, ""
+}
+
+// MailOptions works out who a message goes out as, and the line written under it, for the person it
+// is sent for (nil when no person is behind the call, as with a key that has no owner). A person's
+// address is used only when their identity provider vouched for it; a refusal says why, for the agent.
+func MailOptions(ctx context.Context, s *store.Store, m *mailer.Mailer, userID *string, asMe bool) (mailer.Options, string) {
+	var email string
+	var verified bool
+	if userID != nil && s != nil {
+		if e, v, err := s.UserEmail(ctx, *userID); err == nil {
+			email, verified = strings.TrimSpace(e), v
+		}
+	}
+	if !verified {
+		email = ""
+	}
+	opts := mailer.Options{Footer: "Sent by Ant Code."}
+	if email != "" {
+		opts.Footer = "Sent by Ant Code at the request of " + email + "."
+	}
+	if !asMe {
+		return opts, ""
+	}
+	switch {
+	case !m.AllowsSendAsUser():
+		return opts, "sending in the user's own name is not enabled; leave send_as_me out"
+	case email == "":
+		return opts, "the user's e-mail address is not known or not verified, so the mail cannot go out in their name; leave send_as_me out"
+	}
+	opts.From = email
+	return opts, ""
 }
 
 func domainsOf(addrs []string) []string {

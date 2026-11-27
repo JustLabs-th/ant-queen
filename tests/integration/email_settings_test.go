@@ -18,7 +18,7 @@ func TestEmailSettingsFromTheAdminUI(t *testing.T) {
 	t.Cleanup(srv.Close)
 	f := emailFixture(t, m, nil)
 	svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
-	owner := m.sign(t, map[string]any{"sub": "olivia", "email": "olivia@example.test", "groups": []string{"org-owners"}})
+	owner := m.sign(t, map[string]any{"sub": "olivia", "email": "olivia@example.test", "email_verified": true, "groups": []string{"org-owners"}})
 	admin := m.sign(t, map[string]any{"sub": "adam", "email": "adam@example.test", "groups": []string{"org-admins"}})
 	alice := m.sign(t, map[string]any{"sub": "alice", "email": "alice@example.test", "azp": "ant-code", "groups": []string{"/llm-users"}})
 
@@ -99,6 +99,22 @@ func TestEmailSettingsFromTheAdminUI(t *testing.T) {
 		t.Fatalf("test mail: %d %s (%d sent) %v", s, bb, api.count(), api.sent)
 	}
 
+	// In a person's own name: refused until the Owner allows it, then the test goes out as the Owner.
+	s, bb, _ = f.call("POST", "/admin/api/email/test", owner, `{"as_me":true}`, true)
+	if s != 200 || !strings.Contains(string(bb), `"ok":false`) || !strings.Contains(string(bb), "not enabled") || api.count() != 2 {
+		t.Fatalf("as me while off: %d %s", s, bb)
+	}
+	if s, b = put(owner, strings.Replace(valid(""), `"max_recipients":3,`, `"max_recipients":3,"allow_send_as_user":true,`, 1)); s != 200 || !strings.Contains(b, `"allow_send_as_user":true`) {
+		t.Fatalf("allow: %d %s", s, b)
+	}
+	s, bb, _ = f.call("POST", "/admin/api/email/test", owner, `{"as_me":true}`, true)
+	if s != 200 || !strings.Contains(string(bb), `"ok":true`) || api.count() != 3 || api.sent[2]["fromAddress"] != "olivia@example.test" || !strings.Contains(api.sent[2]["body"].(string), "Sent by Ant Code at the request of olivia@example.test.") {
+		t.Fatalf("as me: %d %s %v", s, bb, api.sent)
+	}
+	if s, b = put(owner, valid("")); s != 200 || strings.Contains(b, `"allow_send_as_user":true`) {
+		t.Fatalf("allow was not switched off by a save without it: %d %s", s, b)
+	}
+
 	// A mail server that fails is a result of the test, without the token in it.
 	api.mu.Lock()
 	api.status = 500
@@ -116,7 +132,7 @@ func TestEmailSettingsFromTheAdminUI(t *testing.T) {
 		t.Fatalf("narrow: %d %s", s, b)
 	}
 	s, bb, _ = f.call("POST", "/admin/api/email/test", owner, "", true)
-	if s != 200 || !strings.Contains(string(bb), `"ok":false`) || !strings.Contains(string(bb), "mail policy") || api.count() != 2 {
+	if s != 200 || !strings.Contains(string(bb), `"ok":false`) || !strings.Contains(string(bb), "mail policy") || api.count() != 3 {
 		t.Fatalf("outside the domain: %d %s", s, bb)
 	}
 
@@ -158,5 +174,80 @@ func TestEmailSettingsFromTheConfigFileAreReadOnly(t *testing.T) {
 	}
 	if s, b, _ = f.call("PUT", "/admin/api/email", owner, `{"transport":"http","from":"x@corp.example","allowed_domains":["corp.example"],"http":{"url":"http://x.corp.example","token":"t"}}`, true); s != 409 {
 		t.Fatalf("saved over the file: %d %s", s, b)
+	}
+}
+
+// A person can ask for a mail in their own name when the operator allows it. The agent cannot name an
+// address: it can only say "as me", and the gateway uses the address its identity provider vouched for.
+func TestEmailInThePersonsOwnName(t *testing.T) {
+	m := newOIDCMock(t)
+	api := &mailAPI{}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	cfg := func(allow bool) *config.Config {
+		return &config.Config{Email: &mailer.Config{
+			Transport: "http", From: "bot@corp.example", AllowedDomains: []string{"corp.example", "example.test"}, AllowSendAsUser: allow,
+			HTTP: mailer.HTTP{URL: srv.URL + "/api/email", Token: mailToken},
+		}}
+	}
+	person := func(sub, email string, verified bool) string {
+		return m.sign(t, map[string]any{"sub": sub, "email": email, "email_verified": verified, "azp": "ant-code", "groups": []string{"/llm-users"}})
+	}
+	setup := func(allow bool) *fixture {
+		f := emailFixture(t, m, cfg(allow))
+		svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
+		if s, b, _ := f.call("PUT", "/admin/api/policies", svc, `{"name":"llm-users","allowed_models":["fast"],"rpm":100,"concurrency":4,"allowed_connectors":["email"]}`, false); s != 200 {
+			t.Fatalf("policy: %d %s", s, b)
+		}
+		return f
+	}
+	send := func(f *fixture, tok, extra string) string {
+		_, _, raw := rpc(t, f, tok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"email__send","arguments":{"to":["a@corp.example"],"subject":"report","body":"all good"`+extra+`}}}`)
+		return raw
+	}
+	carol := person("carol", "carol@example.test", true)
+	dave := person("dave", "dave@example.test", false)
+	eve := person("eve", "eve@elsewhere.test", true)
+
+	f := setup(true)
+	if _, _, raw := rpc(t, f, carol, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); !strings.Contains(raw, "send_as_me") {
+		t.Fatalf("the option is not offered: %s", raw)
+	}
+	// The usual mail: from the company address, with a line saying who it was sent for.
+	if raw := send(f, carol, ""); !strings.Contains(raw, "The mail was sent") || api.count() != 1 {
+		t.Fatalf("plain: %s", raw)
+	}
+	got := api.sent[0]
+	if got["fromAddress"] != "bot@corp.example" || !strings.HasSuffix(got["body"].(string), "\n\n-- \nSent by Ant Code at the request of carol@example.test.\n") {
+		t.Fatalf("plain mail: %v", got)
+	}
+	// In her name.
+	if raw := send(f, carol, `,"send_as_me":true`); !strings.Contains(raw, "The mail was sent") || api.count() != 2 || api.sent[1]["fromAddress"] != "carol@example.test" {
+		t.Fatalf("as carol: %s %v", raw, api.sent)
+	}
+	// An address nobody vouched for, or outside the allowed domains, is not used; nothing is sent.
+	for name, tok := range map[string]string{"unverified": dave, "outside the domains": eve} {
+		if raw := send(f, tok, `,"send_as_me":true`); !strings.Contains(raw, `"isError":true`) || !strings.Contains(raw, "The mail was not sent") || api.count() != 2 {
+			t.Errorf("%s: %s (%d sent)", name, raw, api.count())
+		}
+	}
+	// She cannot pick an address, and the flag must be a boolean.
+	for name, extra := range map[string]string{"a sender": `,"from":"ceo@corp.example"`, "text flag": `,"send_as_me":"yes"`} {
+		if raw := send(f, carol, extra); !strings.Contains(raw, `"isError":true`) || api.count() != 2 {
+			t.Errorf("%s: %s", name, raw)
+		}
+	}
+	// An unverified person can still send the usual way; the line then names no one.
+	if raw := send(f, dave, ""); !strings.Contains(raw, "The mail was sent") || api.count() != 3 || !strings.HasSuffix(api.sent[2]["body"].(string), "\n\n-- \nSent by Ant Code.\n") || strings.Contains(api.sent[2]["body"].(string), "dave@") {
+		t.Fatalf("unverified, plain: %v", api.sent)
+	}
+
+	// Not allowed by the operator: not offered, and asking for it is refused.
+	f = setup(false)
+	if _, _, raw := rpc(t, f, carol, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); strings.Contains(raw, "send_as_me") {
+		t.Fatalf("offered although off: %s", raw)
+	}
+	if raw := send(f, carol, `,"send_as_me":true`); !strings.Contains(raw, "not enabled") || api.count() != 3 {
+		t.Fatalf("asked while off: %s (%d sent)", raw, api.count())
 	}
 }
