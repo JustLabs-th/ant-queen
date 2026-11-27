@@ -313,15 +313,7 @@ export function Dashboard() {
 }
 
 function BrandMark() {
-  return (
-    <svg className="brand-mark" width="22" height="22" viewBox="0 0 26 26" aria-hidden="true">
-      <path
-        d="M13 2 23 7.5v11L13 24 3 18.5v-11Z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-      />
-      <circle cx="13" cy="13" r="4" fill="currentColor" />
-    </svg>
-  );
+  // The app icon route (app/icon.png), which Next serves under the /admin base path.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img className="brand-mark" src="/admin/icon.png" width="28" height="28" alt="" aria-hidden="true" />;
 }

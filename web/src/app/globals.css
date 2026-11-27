@@ -483,6 +483,7 @@ legend {
 }
 .brand-mark {
   display: block;
+  border-radius: 7px;
 }
 .crumbs {
   display: flex;
@@ -718,7 +719,9 @@ legend {
   color: var(--muted);
 }
 .login .brand-mark {
-  color: var(--resin);
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
 }
 
 /* Surfaces */
