@@ -1,5 +1,13 @@
 # Verification · 2026-11-01
 
+## App icon deploys · 2026-11-27
+
+- Before these, `ea06d12` (default sender for e-mail, migration `00016_email_default_sender.sql`) was running on `jmagent@192.168.100.13`: gateway, worker and web on that tag, `/readyz` 200, the stored row showed `allow_send_as_user=t` and `default_sender=system`.
+- `45d91eb` added `web/src/app/icon.png` (generated with Codex, resized to 512×512, 240 KB), which Next serves as the favicon. Only the web image was built, from `git archive HEAD`, and loaded with `docker save | ssh docker load`. The gateway code was unchanged, so its existing image was tagged `ant-queen-gateway:45d91eb` on the server, because `VERSION` in `.env` selects both images. After `docker compose up -d`: `/readyz` 200, and the `/admin` page links `/admin/icon.png`, which returned 200, `image/png`, 242,721 bytes.
+- `c387b0b` replaced the hexagon brand mark in the console rail and on the sign-in page with that icon (28 px and 56 px). Same procedure: web image built and loaded, gateway image re-tagged. After the switch: gateway, worker and web run `c387b0b`, `/readyz` 200, `/admin` 200. Rollback: set `VERSION=45d91eb` (or `ea06d12`) in `.env` and run `docker compose up -d`; the previous `.env` is kept as `env.before` in `~/ant-queen/updates/<tag>/`.
+- No schema migration in either deploy, so no database dump was taken. Local checks: `pnpm typecheck` and `pnpm build` passed.
+- Not checked: how the icon looks in a browser tab, in the console rail or on the sign-in page. The SSO sign-in could not be done from the build session, and no browser screenshot was taken.
+
 ## Email tool deploy · 2026-11-27
 
 - Deployed commit `6e82d06` (built-in `email__send` tool) to `jmagent@192.168.100.13`: gateway and web images `ant-queen-gateway:6e82d06` and `ant-queen-web:6e82d06`, built from `git archive HEAD` and loaded over `docker save | ssh docker load`. Previous version: `VERSION=94fe474`; its images remain on the server for rollback.
