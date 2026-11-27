@@ -43,11 +43,11 @@ func (g *Gateway) emailTool(ctx context.Context) map[string]any {
 	note := ""
 	switch {
 	case asMe && byDefault:
-		props["send_as_me"] = map[string]any{"type": "boolean", "description": "Default true: the mail goes out under the user's own address. Pass false to send from the company address instead, for a report or notice that is not the user's own message."}
-		note = " Unless send_as_me is false, it goes out under the user's own address, not the company address."
+		props["send_as_me"] = map[string]any{"type": "boolean", "description": "Leave out for the normal case: the mail goes out under the user's own address. Pass false only when the user asked for the company address, or the mail is a notice from the company rather than from them."}
+		note = " Unless send_as_me is false, it goes out under the user's own address, not the company address, so leave send_as_me out for the user's own mail, scheduled reports they asked for included."
 	case asMe:
-		props["send_as_me"] = map[string]any{"type": "boolean", "description": "Send under the user's own address instead. Only when the user asked for the mail to go out in their name."}
-		note = " It can instead go out under the user's own address when they ask for that."
+		props["send_as_me"] = map[string]any{"type": "boolean", "description": "Pass true to send under the user's own address. Do it when the user says the mail is from them (\"send it as me\", \"in my name\", \"from my address\") or it is their own message to someone, such as telling a colleague something on their behalf. Leave it out for a notice from the company."}
+		note = " Without send_as_me it goes out from the company address; with send_as_me true it goes out under the user's own address."
 	}
 	return map[string]any{
 		"name": emailSendTool,

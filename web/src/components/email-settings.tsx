@@ -408,8 +408,8 @@ function EmailForm({
                 Applies to mail like &quot;send an e-mail to Somchai saying…&quot;. In their own
                 name, the mail goes out from the person&apos;s address when that is possible, and
                 from the sender address when it is not (for example an address not verified by your
-                sign-in provider). The agent can still choose the other one when a request says so,
-                such as a daily report from the system.
+                sign-in provider). The agent can still choose the other one when the request says
+                so, such as &quot;send it from the company address&quot;.
               </small>
             </label>
           ) : null}
