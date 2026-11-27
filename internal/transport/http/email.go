@@ -31,9 +31,11 @@ type emailSettingsView struct {
 	AllowedDomains []string `json:"allowed_domains"`
 	MaxRecipients  int      `json:"max_recipients"`
 	// AllowSendAsUser lets a message go out under the address of the person it is sent for.
-	AllowSendAsUser bool          `json:"allow_send_as_user"`
-	SMTP            emailSMTPView `json:"smtp"`
-	HTTP            emailHTTPView `json:"http"`
+	AllowSendAsUser bool `json:"allow_send_as_user"`
+	// DefaultSender is who a message goes out as when the agent does not say: "system" or "user".
+	DefaultSender string        `json:"default_sender"`
+	SMTP          emailSMTPView `json:"smtp"`
+	HTTP          emailHTTPView `json:"http"`
 }
 
 func viewOf(c mailer.Config) emailSettingsView {
@@ -49,12 +51,16 @@ func viewOf(c mailer.Config) emailSettingsView {
 	if max == 0 {
 		max = 5
 	}
+	defaultSender := c.DefaultSender
+	if defaultSender == "" || !c.AllowSendAsUser {
+		defaultSender = "system"
+	}
 	tls := c.SMTP.TLS
 	if tls == "" {
 		tls = "starttls"
 	}
 	return emailSettingsView{
-		Transport: transport, From: c.From, AllowedDomains: domains, MaxRecipients: max, AllowSendAsUser: c.AllowSendAsUser,
+		Transport: transport, From: c.From, AllowedDomains: domains, MaxRecipients: max, AllowSendAsUser: c.AllowSendAsUser, DefaultSender: defaultSender,
 		SMTP: emailSMTPView{Host: c.SMTP.Host, Port: c.SMTP.Port, TLS: tls, Username: c.SMTP.Username, HelloName: c.SMTP.HelloName, PasswordConfigured: c.SMTP.Password != ""},
 		HTTP: emailHTTPView{URL: c.HTTP.URL, TokenConfigured: c.HTTP.Token != ""},
 	}
@@ -123,6 +129,7 @@ func (a *Admin) PutEmail(w http.ResponseWriter, r *http.Request) {
 		AllowedDomains  []string `json:"allowed_domains"`
 		MaxRecipients   int      `json:"max_recipients"`
 		AllowSendAsUser bool     `json:"allow_send_as_user"`
+		DefaultSender   string   `json:"default_sender"`
 		SMTP            struct {
 			Host      string  `json:"host"`
 			Port      int     `json:"port"`
@@ -170,6 +177,7 @@ func (a *Admin) PutEmail(w http.ResponseWriter, r *http.Request) {
 		AllowedDomains:  domains,
 		MaxRecipients:   in.MaxRecipients,
 		AllowSendAsUser: in.AllowSendAsUser,
+		DefaultSender:   strings.TrimSpace(in.DefaultSender),
 		SMTP: mailer.SMTP{
 			Host: strings.TrimSpace(in.SMTP.Host), Port: in.SMTP.Port, TLS: strings.TrimSpace(in.SMTP.TLS),
 			Username: strings.TrimSpace(in.SMTP.Username), HelloName: strings.TrimSpace(in.SMTP.HelloName),
@@ -262,7 +270,7 @@ func (a *Admin) TestEmail(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]any{"ok": false, "error": reason})
 		return
 	}
-	opts, why := gateway.MailOptions(r.Context(), a.Store, state.Mailer, &who.ID, in.AsMe)
+	opts, why := gateway.MailOptions(r.Context(), a.Store, state.Mailer, &who.ID, &in.AsMe)
 	if why != "" {
 		respond(w, map[string]any{"ok": false, "error": why})
 		return

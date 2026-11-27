@@ -29,10 +29,10 @@ func (s *Store) EmailSettings(ctx context.Context) (*EmailSettings, error) {
 		pwSealed, tokenSealed []byte
 	)
 	c := &out.Config
-	e := s.DB.QueryRow(ctx, `SELECT enabled, transport, from_address, allowed_domains, max_recipients, allow_send_as_user,
+	e := s.DB.QueryRow(ctx, `SELECT enabled, transport, from_address, allowed_domains, max_recipients, allow_send_as_user, default_sender,
  smtp_host, smtp_port, smtp_tls, smtp_username, smtp_hello_name, smtp_password_sealed,
  http_url, http_token_sealed, updated_at FROM email_settings WHERE id`).Scan(
-		&out.Enabled, &c.Transport, &c.From, &c.AllowedDomains, &c.MaxRecipients, &c.AllowSendAsUser,
+		&out.Enabled, &c.Transport, &c.From, &c.AllowedDomains, &c.MaxRecipients, &c.AllowSendAsUser, &c.DefaultSender,
 		&c.SMTP.Host, &c.SMTP.Port, &c.SMTP.TLS, &c.SMTP.Username, &c.SMTP.HelloName, &pwSealed,
 		&c.HTTP.URL, &tokenSealed, &out.UpdatedAt)
 	if e == pgx.ErrNoRows {
@@ -73,20 +73,24 @@ func (s *Store) PutEmailSettings(ctx context.Context, enabled bool, c mailer.Con
 			return e
 		}
 	}
+	defaultSender := c.DefaultSender
+	if defaultSender == "" {
+		defaultSender = "system"
+	}
 	domains := c.AllowedDomains
 	if domains == nil {
 		domains = []string{}
 	}
-	_, e = s.DB.Exec(ctx, `INSERT INTO email_settings(id, enabled, transport, from_address, allowed_domains, max_recipients, allow_send_as_user,
+	_, e = s.DB.Exec(ctx, `INSERT INTO email_settings(id, enabled, transport, from_address, allowed_domains, max_recipients, allow_send_as_user, default_sender,
  smtp_host, smtp_port, smtp_tls, smtp_username, smtp_hello_name, smtp_password_sealed, http_url, http_token_sealed)
-VALUES(true, $1, $2, $3, $4, $5, $14, $6, $7, $8, $9, $10, $11, $12, $13)
+VALUES(true, $1, $2, $3, $4, $5, $14, $15, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT(id) DO UPDATE SET enabled=EXCLUDED.enabled, transport=EXCLUDED.transport, from_address=EXCLUDED.from_address,
- allowed_domains=EXCLUDED.allowed_domains, max_recipients=EXCLUDED.max_recipients, allow_send_as_user=EXCLUDED.allow_send_as_user, smtp_host=EXCLUDED.smtp_host,
+ allowed_domains=EXCLUDED.allowed_domains, max_recipients=EXCLUDED.max_recipients, allow_send_as_user=EXCLUDED.allow_send_as_user, default_sender=EXCLUDED.default_sender, smtp_host=EXCLUDED.smtp_host,
  smtp_port=EXCLUDED.smtp_port, smtp_tls=EXCLUDED.smtp_tls, smtp_username=EXCLUDED.smtp_username,
  smtp_hello_name=EXCLUDED.smtp_hello_name, smtp_password_sealed=EXCLUDED.smtp_password_sealed,
  http_url=EXCLUDED.http_url, http_token_sealed=EXCLUDED.http_token_sealed, updated_at=now()`,
 		enabled, c.Transport, c.From, domains, c.MaxRecipients,
-		c.SMTP.Host, c.SMTP.Port, c.SMTP.TLS, c.SMTP.Username, c.SMTP.HelloName, pw, c.HTTP.URL, token, c.AllowSendAsUser)
+		c.SMTP.Host, c.SMTP.Port, c.SMTP.TLS, c.SMTP.Username, c.SMTP.HelloName, pw, c.HTTP.URL, token, c.AllowSendAsUser, defaultSender)
 	return e
 }
 

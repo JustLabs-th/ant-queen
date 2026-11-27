@@ -37,8 +37,12 @@ type Config struct {
 	// they ask for it (send_as_me), instead of From. Off by default: the mail server or API may only
 	// accept registered senders, and mail in a person's name is the Owner's call.
 	AllowSendAsUser bool `yaml:"allow_send_as_user" json:"allow_send_as_user"`
-	SMTP            SMTP `yaml:"smtp" json:"smtp"`
-	HTTP            HTTP `yaml:"http" json:"http"`
+	// DefaultSender is who a message goes out as when the agent does not say: "system" (the default,
+	// From) or "user" (the person it is sent for, where that is possible; From otherwise). It needs
+	// allow_send_as_user. An agent can still ask for the other one in each message.
+	DefaultSender string `yaml:"default_sender" json:"default_sender"`
+	SMTP          SMTP   `yaml:"smtp" json:"smtp"`
+	HTTP          HTTP   `yaml:"http" json:"http"`
 }
 
 const (
@@ -59,6 +63,15 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(d) == "" || strings.ContainsAny(d, " @/\r\n") {
 			return fmt.Errorf("email.allowed_domains: %q is not a domain", d)
 		}
+	}
+	switch c.DefaultSender {
+	case "", "system":
+	case "user":
+		if !c.AllowSendAsUser {
+			return errors.New(`email.default_sender "user" needs email.allow_send_as_user`)
+		}
+	default:
+		return fmt.Errorf(`email.default_sender must be "system" or "user", not %q`, c.DefaultSender)
 	}
 	if c.MaxRecipients < 0 || c.MaxRecipients > 100 {
 		return errors.New("email.max_recipients must be between 1 and 100")
@@ -90,6 +103,7 @@ type Mailer struct {
 	policy      Policy
 	t           transport
 	allowAsUser bool
+	defaultUser bool
 }
 
 // New builds a Mailer from a valid configuration.
@@ -97,7 +111,7 @@ func New(c Config) (*Mailer, error) {
 	if e := c.Validate(); e != nil {
 		return nil, e
 	}
-	m := &Mailer{policy: Policy{From: c.From, AllowedDomains: c.AllowedDomains, MaxRecipients: c.MaxRecipients}, allowAsUser: c.AllowSendAsUser}
+	m := &Mailer{policy: Policy{From: c.From, AllowedDomains: c.AllowedDomains, MaxRecipients: c.MaxRecipients}, allowAsUser: c.AllowSendAsUser, defaultUser: c.AllowSendAsUser && c.DefaultSender == "user"}
 	switch c.transport() {
 	case "http":
 		m.t = httpTransport{c.HTTP}
@@ -125,6 +139,20 @@ type Options struct {
 	// Footer is added under the body after the policy has checked it, so the agent cannot remove it
 	// and it does not count against the size the agent may use.
 	Footer string
+}
+
+// DefaultsToUser says whether a message goes out as the person it is sent for unless the agent asks
+// for the company address.
+func (m *Mailer) DefaultsToUser() bool { return m.defaultUser }
+
+// CanSendAs says whether a message may go out under addr: sending as a person is on, and the address
+// is a plain one in an allowed domain.
+func (m *Mailer) CanSendAs(addr string) bool {
+	if !m.allowAsUser {
+		return false
+	}
+	_, domain, e := cleanAddress(addr)
+	return e == nil && domainAllowed(domain, m.policy.AllowedDomains)
 }
 
 // AllowsSendAsUser says whether a message may go out under the address of the person it is sent for.

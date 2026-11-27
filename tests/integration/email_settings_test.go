@@ -115,6 +115,27 @@ func TestEmailSettingsFromTheAdminUI(t *testing.T) {
 		t.Fatalf("allow was not switched off by a save without it: %d %s", s, b)
 	}
 
+	// The default sender: "user" needs the switch, and is shown back.
+	userDefault := func(allow bool) string {
+		return strings.Replace(valid(""), `"max_recipients":3,`, `"max_recipients":3,"allow_send_as_user":`+map[bool]string{true: "true", false: "false"}[allow]+`,"default_sender":"user",`, 1)
+	}
+	if s, b = put(owner, userDefault(false)); s != 400 || !strings.Contains(b, "default_sender") {
+		t.Fatalf("default user without the switch: %d %s", s, b)
+	}
+	if s, b = put(owner, userDefault(true)); s != 200 || !strings.Contains(b, `"default_sender":"user"`) {
+		t.Fatalf("default user: %d %s", s, b)
+	}
+	// The tests below use the company address, which the test buttons always ask for explicitly.
+	s, bb, _ = f.call("POST", "/admin/api/email/test", owner, `{"as_me":false}`, true)
+	if s != 200 || !strings.Contains(string(bb), `"ok":true`) || api.sent[api.count()-1]["fromAddress"] != "bot@corp.example" {
+		t.Fatalf("test from the company address while the default is the person: %d %s", s, bb)
+	}
+	if s, b = put(owner, valid("")); s != 200 || strings.Contains(b, `"default_sender":"user"`) {
+		t.Fatalf("default was kept without the switch: %d %s", s, b)
+	}
+	sentBefore := api.count()
+	_ = sentBefore
+
 	// A mail server that fails is a result of the test, without the token in it.
 	api.mu.Lock()
 	api.status = 500
@@ -132,7 +153,7 @@ func TestEmailSettingsFromTheAdminUI(t *testing.T) {
 		t.Fatalf("narrow: %d %s", s, b)
 	}
 	s, bb, _ = f.call("POST", "/admin/api/email/test", owner, "", true)
-	if s != 200 || !strings.Contains(string(bb), `"ok":false`) || !strings.Contains(string(bb), "mail policy") || api.count() != 3 {
+	if s != 200 || !strings.Contains(string(bb), `"ok":false`) || !strings.Contains(string(bb), "mail policy") || api.count() != 4 {
 		t.Fatalf("outside the domain: %d %s", s, bb)
 	}
 
@@ -249,5 +270,57 @@ func TestEmailInThePersonsOwnName(t *testing.T) {
 	}
 	if raw := send(f, carol, `,"send_as_me":true`); !strings.Contains(raw, "not enabled") || api.count() != 3 {
 		t.Fatalf("asked while off: %s (%d sent)", raw, api.count())
+	}
+}
+
+// With default_sender "user", a mail goes out in the person's name unless the agent asks for the
+// company address, and falls back to it (rather than failing) when the person's address cannot be used.
+func TestEmailDefaultSenderIsThePerson(t *testing.T) {
+	m := newOIDCMock(t)
+	api := &mailAPI{}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	f := emailFixture(t, m, &config.Config{Email: &mailer.Config{
+		Transport: "http", From: "bot@corp.example", AllowedDomains: []string{"corp.example", "example.test"},
+		AllowSendAsUser: true, DefaultSender: "user",
+		HTTP: mailer.HTTP{URL: srv.URL + "/api/email", Token: mailToken},
+	}})
+	svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
+	if s, b, _ := f.call("PUT", "/admin/api/policies", svc, `{"name":"llm-users","allowed_models":["fast"],"rpm":100,"concurrency":4,"allowed_connectors":["email"]}`, false); s != 200 {
+		t.Fatalf("policy: %d %s", s, b)
+	}
+	person := func(sub, email string, verified bool) string {
+		return m.sign(t, map[string]any{"sub": sub, "email": email, "email_verified": verified, "azp": "ant-code", "groups": []string{"/llm-users"}})
+	}
+	send := func(tok, extra string) string {
+		_, _, raw := rpc(t, f, tok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"email__send","arguments":{"to":["a@corp.example"],"subject":"hi","body":"there"`+extra+`}}}`)
+		return raw
+	}
+	carol := person("carol", "carol@example.test", true)
+	dave := person("dave", "dave@example.test", false)
+	eve := person("eve", "eve@elsewhere.test", true)
+	from := func() string { return api.sent[api.count()-1]["fromAddress"].(string) }
+
+	if _, _, raw := rpc(t, f, carol, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); !strings.Contains(raw, "Unless send_as_me is false") {
+		t.Fatalf("the tool does not say what the default is: %s", raw)
+	}
+	if raw := send(carol, ""); !strings.Contains(raw, "The mail was sent") || from() != "carol@example.test" {
+		t.Fatalf("default: %s %v", raw, api.sent)
+	}
+	if raw := send(carol, `,"send_as_me":false`); !strings.Contains(raw, "The mail was sent") || from() != "bot@corp.example" {
+		t.Fatalf("asked for the company address: %s %v", raw, api.sent)
+	}
+	if raw := send(carol, `,"send_as_me":true`); !strings.Contains(raw, "The mail was sent") || from() != "carol@example.test" {
+		t.Fatalf("asked for the person: %s %v", raw, api.sent)
+	}
+	// An address that cannot be used: the default falls back to the company address, an explicit ask is refused.
+	for name, tok := range map[string]string{"unverified": dave, "outside the domains": eve} {
+		n := api.count()
+		if raw := send(tok, ""); !strings.Contains(raw, "The mail was sent") || api.count() != n+1 || from() != "bot@corp.example" {
+			t.Errorf("%s, default: %s (from %s)", name, raw, from())
+		}
+		if raw := send(tok, `,"send_as_me":true`); !strings.Contains(raw, `"isError":true`) || api.count() != n+1 {
+			t.Errorf("%s, asked: %s", name, raw)
+		}
 	}
 }

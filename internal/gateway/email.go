@@ -31,9 +31,9 @@ func (g *Gateway) emailOffered(ctx context.Context, k store.Key, deny []string) 
 }
 
 func (g *Gateway) emailTool(ctx context.Context) map[string]any {
-	from, asMe := "", false
+	from, asMe, byDefault := "", false, false
 	if m := g.Mail.Current(ctx).Mailer; m != nil {
-		from, asMe = m.From(), m.AllowsSendAsUser()
+		from, asMe, byDefault = m.From(), m.AllowsSendAsUser(), m.DefaultsToUser()
 	}
 	props := map[string]any{
 		"to":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Recipient addresses, plain name@domain."},
@@ -41,7 +41,11 @@ func (g *Gateway) emailTool(ctx context.Context) map[string]any {
 		"body":    map[string]any{"type": "string", "description": "Plain text."},
 	}
 	note := ""
-	if asMe {
+	switch {
+	case asMe && byDefault:
+		props["send_as_me"] = map[string]any{"type": "boolean", "description": "Default true: the mail goes out under the user's own address. Pass false to send from the company address instead, for a report or notice that is not the user's own message."}
+		note = " Unless send_as_me is false, it goes out under the user's own address, not the company address."
+	case asMe:
 		props["send_as_me"] = map[string]any{"type": "boolean", "description": "Send under the user's own address instead. Only when the user asked for the mail to go out in their name."}
 		note = " It can instead go out under the user's own address when they ask for that."
 	}
@@ -117,27 +121,27 @@ func (g *Gateway) emailCall(ctx context.Context, w http.ResponseWriter, k store.
 
 // mailFromArgs reads the tool arguments strictly: a field of the wrong type is an error the model can
 // read, not something to guess at.
-func mailFromArgs(args map[string]any) (m mailer.Message, asMe bool, bad string) {
+func mailFromArgs(args map[string]any) (m mailer.Message, asMe *bool, bad string) {
 	for key := range args {
 		if key != "to" && key != "subject" && key != "body" && key != "send_as_me" {
-			return m, false, "unknown argument " + clipText(key) + "; use to, subject, body and send_as_me"
+			return m, nil, "unknown argument " + clipText(key) + "; use to, subject, body and send_as_me"
 		}
 	}
 	if v, present := args["send_as_me"]; present {
 		b, ok := v.(bool)
 		if !ok {
-			return m, false, "send_as_me must be true or false"
+			return m, nil, "send_as_me must be true or false"
 		}
-		asMe = b
+		asMe = &b
 	}
 	list, ok := args["to"].([]any)
 	if !ok {
-		return m, false, "to must be a list of addresses"
+		return m, nil, "to must be a list of addresses"
 	}
 	for _, v := range list {
 		s, ok := v.(string)
 		if !ok {
-			return m, false, "to must be a list of addresses"
+			return m, nil, "to must be a list of addresses"
 		}
 		m.To = append(m.To, s)
 	}
@@ -145,7 +149,7 @@ func mailFromArgs(args map[string]any) (m mailer.Message, asMe bool, bad string)
 	m.Subject, okS = args["subject"].(string)
 	m.Body, okB = args["body"].(string)
 	if !okS || !okB {
-		return m, false, "subject and body must be text"
+		return m, nil, "subject and body must be text"
 	}
 	return m, asMe, ""
 }
@@ -153,7 +157,7 @@ func mailFromArgs(args map[string]any) (m mailer.Message, asMe bool, bad string)
 // MailOptions works out who a message goes out as, and the line written under it, for the person it
 // is sent for (nil when no person is behind the call, as with a key that has no owner). A person's
 // address is used only when their identity provider vouched for it; a refusal says why, for the agent.
-func MailOptions(ctx context.Context, s *store.Store, m *mailer.Mailer, userID *string, asMe bool) (mailer.Options, string) {
+func MailOptions(ctx context.Context, s *store.Store, m *mailer.Mailer, userID *string, asMe *bool) (mailer.Options, string) {
 	var email string
 	var verified bool
 	if userID != nil && s != nil {
@@ -168,7 +172,13 @@ func MailOptions(ctx context.Context, s *store.Store, m *mailer.Mailer, userID *
 	if email != "" {
 		opts.Footer = "Sent by Ant Code at the request of " + email + "."
 	}
-	if !asMe {
+	// Asked for in this message, or the default when the agent says nothing. Only an explicit ask is
+	// refused when it cannot be done; the default falls back to the company address.
+	explicit := asMe != nil && *asMe
+	if !explicit {
+		if asMe == nil && m.DefaultsToUser() && m.CanSendAs(email) {
+			opts.From = email
+		}
 		return opts, ""
 	}
 	switch {

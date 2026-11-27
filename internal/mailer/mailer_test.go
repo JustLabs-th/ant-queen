@@ -108,3 +108,34 @@ func TestConfigValidation(t *testing.T) {
 		t.Error("default ports")
 	}
 }
+
+func TestDefaultSenderNeedsSendingAsTheUser(t *testing.T) {
+	base := Config{Transport: "http", From: "bot@corp.example", AllowedDomains: []string{"corp.example"}, HTTP: HTTP{URL: "http://mail.corp.example/api", Token: "t"}}
+	for name, tc := range map[string]struct {
+		allow   bool
+		sender  string
+		wantErr bool
+	}{
+		"unset":                   {false, "", false},
+		"system":                  {false, "system", false},
+		"user without the switch": {false, "user", true},
+		"user with the switch":    {true, "user", false},
+		"something else":          {true, "nobody", true},
+	} {
+		c := base
+		c.AllowSendAsUser, c.DefaultSender = tc.allow, tc.sender
+		if e := c.Validate(); (e != nil) != tc.wantErr {
+			t.Errorf("%s: %v", name, e)
+		}
+	}
+	c := base
+	c.AllowSendAsUser, c.DefaultSender = true, "user"
+	m, e := New(c)
+	if e != nil || !m.DefaultsToUser() || !m.CanSendAs("a@corp.example") || m.CanSendAs("a@evil.example") || m.CanSendAs("") {
+		t.Fatalf("mailer: %v", e)
+	}
+	c.AllowSendAsUser, c.DefaultSender = false, ""
+	if m, _ = New(c); m.DefaultsToUser() || m.CanSendAs("a@corp.example") {
+		t.Fatal("sending as the user is on by itself")
+	}
+}

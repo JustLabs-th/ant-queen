@@ -9,6 +9,8 @@ type EmailSettings = {
   allowed_domains: string[];
   max_recipients: number;
   allow_send_as_user: boolean;
+  /** Who a mail goes out as when the agent does not say. */
+  default_sender: "system" | "user";
   smtp: {
     host: string;
     port: number;
@@ -35,6 +37,7 @@ const blank: EmailSettings = {
   allowed_domains: [],
   max_recipients: 5,
   allow_send_as_user: false,
+  default_sender: "system",
   smtp: {
     host: "",
     port: 0,
@@ -186,6 +189,7 @@ function EmailForm({
     domains: saved.allowed_domains.join("\n"),
     max_recipients: String(saved.max_recipients),
     as_user: saved.allow_send_as_user,
+    default_sender: saved.default_sender,
     host: saved.smtp.host,
     port: saved.smtp.port ? String(saved.smtp.port) : "",
     tls: saved.smtp.tls,
@@ -221,6 +225,7 @@ function EmailForm({
         domains: saved.allowed_domains.join("\n"),
         max_recipients: String(saved.max_recipients),
         as_user: saved.allow_send_as_user,
+        default_sender: saved.default_sender,
         host: saved.smtp.host,
         port: saved.smtp.port ? String(saved.smtp.port) : "",
         tls: saved.smtp.tls,
@@ -252,6 +257,7 @@ function EmailForm({
       allowed_domains: domains,
       max_recipients: Number(draft.max_recipients) || 0,
       allow_send_as_user: draft.as_user,
+      default_sender: draft.as_user ? draft.default_sender : "system",
       smtp: {
         host: draft.host.trim(),
         port: Number(draft.port) || 0,
@@ -386,6 +392,27 @@ function EmailForm({
               sent by Ant Code at that person&apos;s request.
             </p>
           </div>
+
+          {draft.as_user ? (
+            <label className="field">
+              When the request does not say who it is from
+              <select
+                value={draft.default_sender}
+                disabled={disabled}
+                onChange={(e) => set({ default_sender: e.target.value as "system" | "user" })}
+              >
+                <option value="system">Send from the sender address above</option>
+                <option value="user">Send in the person&apos;s own name</option>
+              </select>
+              <small>
+                Applies to mail like &quot;send an e-mail to Somchai saying…&quot;. In their own
+                name, the mail goes out from the person&apos;s address when that is possible, and
+                from the sender address when it is not (for example an address not verified by your
+                sign-in provider). The agent can still choose the other one when a request says so,
+                such as a daily report from the system.
+              </small>
+            </label>
+          ) : null}
 
           {http ? (
             <>
