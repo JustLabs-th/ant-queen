@@ -224,8 +224,8 @@ func (g *Gateway) mcpList(ctx context.Context, k store.Key) map[string]any {
 		}()
 	}
 	wg.Wait()
-	if g.emailOffered(k, deny) {
-		tools = append(tools, g.emailTool())
+	if g.emailOffered(ctx, k, deny) {
+		tools = append(tools, g.emailTool(ctx))
 	}
 	needs := []map[string]string{}
 	for _, res := range results {

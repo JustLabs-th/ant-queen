@@ -29,7 +29,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	if c.Auth.Mode == "oidc" && auth != nil {
 		g.Tokens = auth // /v1 also accepts IdP access tokens, limited by group policies
 	}
-	a := Admin{s, c, archive}
+	a := Admin{s, c, archive, g.Mail}
 	r.Use(middleware.Recoverer)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -105,9 +105,13 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/audit", a.Audit)
 			r.Get("/users", a.Users)
 			r.Get("/settings", a.Settings)
+			r.Get("/email", a.Email)
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Put("/settings", a.PutSettings)
+				r.Put("/email", a.PutEmail)
+				r.Delete("/email", a.DeleteEmail)
+				r.Post("/email/test", a.TestEmail)
 				r.Put("/providers/{name}", a.PutProvider)
 				r.Delete("/providers/{name}", a.DeleteProvider)
 				r.Put("/connectors/{name}", a.PutConnector)

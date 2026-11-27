@@ -1,5 +1,12 @@
 # Verification · 2026-11-01
 
+## Email tool deploy · 2026-11-27
+
+- Deployed commit `6e82d06` (built-in `email__send` tool) to `jmagent@192.168.100.13`: gateway and web images `ant-queen-gateway:6e82d06` and `ant-queen-web:6e82d06`, built from `git archive HEAD` and loaded over `docker save | ssh docker load`. Previous version: `VERSION=94fe474`; its images remain on the server for rollback.
+- Before the switch: PostgreSQL dump `~/ant-queen/updates/6e82d06/pre-deploy-gateway.sql.gz` and a copy of the previous `.env` as `env.before` in the same directory.
+- After `docker compose up -d`: gateway, worker and web run the new image; `GET /readyz` returned 200 and the gateway log shows `gateway listening` with no errors. The migrate container exited normally; this change adds no schema migration.
+- The tool is off on this server: the `email:` section (HTTP transport, `http://srt00sv016:7000/api/email`) is not yet in its configuration and no mail API token has been set. No mail was sent and no policy grants the `email` connector. Not checked after deploy: sending through the real mail API, and the admin UI's built-in connector list.
+
 ## Desktop SSO People fix · 2026-11-16
 
 - Reproduced with `TestDesktopSSOSignInAppearsInPeople`: a valid desktop token could load models while `/admin/api/users` returned `200 []`.

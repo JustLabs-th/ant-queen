@@ -1918,6 +1918,77 @@ dialog.confirm h2 {
     font-size: 22px;
   }
 }
+/* Settings: a side menu of topics next to the page of the chosen one. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.subnav {
+  position: sticky;
+  top: 16px;
+}
+.subnav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.subnav a {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: 13px;
+}
+.subnav a small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.subnav a:hover {
+  background: var(--button-hover);
+  color: var(--ink);
+}
+.subnav a[aria-current="page"] {
+  background: var(--soft);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  font-weight: 600;
+}
+@media (max-width: 900px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .subnav {
+    position: static;
+    overflow-x: auto;
+  }
+  .subnav ul {
+    flex-direction: row;
+    gap: 6px;
+  }
+  .subnav a {
+    white-space: nowrap;
+  }
+  .subnav a small {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

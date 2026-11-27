@@ -74,7 +74,7 @@ const groups: { name: string; views: View[]; admin?: boolean }[] = [
   { name: "Settings", views: ["settings"], admin: true },
 ];
 // Filters that follow you between Overview and Requests; everything else belongs to one view.
-const viewScoped = ["request", "state", "owner", "from", "until", "before", "tab"];
+const viewScoped = ["request", "state", "owner", "from", "until", "before", "tab", "section"];
 const clearScoped = Object.fromEntries(viewScoped.map((k) => [k, null]));
 
 export function Dashboard() {

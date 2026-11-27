@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type Catalog } from "@/lib/api";
+import { hrefWith, useUrlState } from "@/lib/url-state";
+import { EmailPanel } from "./email-settings";
 import { ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
 
 type Lists = {
@@ -65,12 +67,81 @@ const lines = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-/** Gateway-wide settings. Everyone with Admin can read them; only an Owner can change them. */
+/** The pages of Settings, in the order of the side menu. */
+const sections = [
+  { id: "overview", name: "In force", hint: "What applies right now" },
+  { id: "conversations", name: "Conversations", hint: "Logging and retention" },
+  { id: "roles", name: "Roles", hint: "Who is Owner, Admin or Viewer" },
+  { id: "ant-code", name: "Ant Code", hint: "Defaults for the app" },
+  { id: "email", name: "Email", hint: "Sender and mail server" },
+] as const;
+type SectionID = (typeof sections)[number]["id"];
+
+/**
+ * Gateway-wide settings, one page per topic behind a side menu. Everyone with Admin can read them;
+ * only an Owner can change them.
+ */
 export function SettingsPanel({
   canEdit,
   generation,
   catalog,
 }: {
+  canEdit: boolean;
+  generation: number;
+  catalog: Catalog;
+}) {
+  const [params, setParams] = useUrlState();
+  const section: SectionID = sections.some((s) => s.id === params.section)
+    ? (params.section as SectionID)
+    : "overview";
+  return (
+    <div className="settings-layout">
+      <nav className="subnav" aria-label="Settings">
+        <ul>
+          {sections.map((s) => (
+            <li key={s.id}>
+              <a
+                href={hrefWith(
+                  { section: s.id === "overview" ? null : s.id },
+                  new URLSearchParams(params).toString(),
+                )}
+                aria-current={section === s.id ? "page" : undefined}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setParams({ section: s.id === "overview" ? null : s.id }, "push");
+                }}
+              >
+                <span>{s.name}</span>
+                <small>{s.hint}</small>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <div className="settings-content">
+        {section === "email" ? (
+          <EmailPanel canEdit={canEdit} generation={generation} />
+        ) : (
+          <GatewaySettings
+            section={section}
+            canEdit={canEdit}
+            generation={generation}
+            catalog={catalog}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function GatewaySettings({
+  section,
+  canEdit,
+  generation,
+  catalog,
+}: {
+  section: Exclude<SectionID, "email">;
   canEdit: boolean;
   generation: number;
   catalog: Catalog;
@@ -121,23 +192,29 @@ export function SettingsPanel({
     <>
       <ErrorNote error={error} />
       {!canEdit ? <p className="hint">Only an Owner can change these settings.</p> : null}
-      <CurrentSettings settings={settings} />
-      <ConversationSettings settings={settings} canEdit={canEdit} busy={busy} save={save} />
-      <RoleSettings
-        key={JSON.stringify(settings)}
-        settings={settings}
-        canEdit={canEdit}
-        busy={busy}
-        save={save}
-      />
-      <ClientSettingsCard
-        key={`client-${JSON.stringify(settings.client)}`}
-        settings={settings}
-        models={Object.keys(catalog.models).sort()}
-        canEdit={canEdit}
-        busy={busy}
-        save={save}
-      />
+      {section === "overview" ? <CurrentSettings settings={settings} /> : null}
+      {section === "conversations" ? (
+        <ConversationSettings settings={settings} canEdit={canEdit} busy={busy} save={save} />
+      ) : null}
+      {section === "roles" ? (
+        <RoleSettings
+          key={JSON.stringify(settings)}
+          settings={settings}
+          canEdit={canEdit}
+          busy={busy}
+          save={save}
+        />
+      ) : null}
+      {section === "ant-code" ? (
+        <ClientSettingsCard
+          key={`client-${JSON.stringify(settings.client)}`}
+          settings={settings}
+          models={Object.keys(catalog.models).sort()}
+          canEdit={canEdit}
+          busy={busy}
+          save={save}
+        />
+      ) : null}
     </>
   );
 }

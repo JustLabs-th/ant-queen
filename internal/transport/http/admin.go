@@ -28,6 +28,8 @@ type Admin struct {
 	Store   *store.Store
 	Config  config.Config
 	Archive capture.Archive
+	// Mail is the gateway's, so what is saved here is what the email tool uses.
+	Mail *gateway.MailSource
 }
 
 func respond(w http.ResponseWriter, v any) {
@@ -319,7 +321,7 @@ func validConnectorName(n string) bool {
 // BuiltinConnectors lists the connectors the gateway provides itself, so a policy can grant them,
 // and whether the configuration has turned each on.
 func (a *Admin) BuiltinConnectors(w http.ResponseWriter, r *http.Request) {
-	respond(w, []map[string]any{{"name": gateway.EmailConnector, "configured": a.Config.Email != nil}})
+	respond(w, []map[string]any{{"name": gateway.EmailConnector, "configured": a.Mail.Current(r.Context()).Mailer != nil}})
 }
 
 func (a *Admin) Connectors(w http.ResponseWriter, r *http.Request) {

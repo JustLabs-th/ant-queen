@@ -26,14 +26,22 @@ var BuiltinConnectors = []string{EmailConnector}
 
 // emailOffered says whether this key sees the email tool: the operator configured mail, the key was
 // granted it, and the company does not deny it.
-func (g *Gateway) emailOffered(k store.Key, deny []string) bool {
-	return g.Mail != nil && slices.Contains(k.Connectors, EmailConnector) && !mcpDenied(deny, emailSendTool)
+func (g *Gateway) emailOffered(ctx context.Context, k store.Key, deny []string) bool {
+	return slices.Contains(k.Connectors, EmailConnector) && !mcpDenied(deny, emailSendTool) && g.Mail.Current(ctx).Mailer != nil
 }
 
-func (g *Gateway) emailTool() map[string]any {
+func (g *Gateway) emailTool(ctx context.Context) map[string]any {
+	from := ""
+	if m := g.Mail.Current(ctx).Mailer; m != nil {
+		from = m.From()
+	}
+	return g.emailToolFor(from)
+}
+
+func (g *Gateway) emailToolFor(from string) map[string]any {
 	return map[string]any{
 		"name": emailSendTool,
-		"description": "Send an e-mail from the company's address " + g.Mail.From() + ". Only company addresses are accepted as recipients, " +
+		"description": "Send an e-mail from the company's address " + from + ". Only company addresses are accepted as recipients, " +
 			"and the message goes out as plain text. Use it only when the user asked for an e-mail to be sent.",
 		"inputSchema": map[string]any{
 			"type":     "object",
@@ -57,7 +65,7 @@ func (g *Gateway) emailCall(ctx context.Context, w http.ResponseWriter, k store.
 		g.logFinish(started, record)
 		return nil, err
 	}
-	if !g.emailOffered(k, deny) || name != emailSendTool {
+	if !g.emailOffered(ctx, k, deny) || name != emailSendTool {
 		// The same answer as for a connector that does not exist, so nothing can be probed.
 		return refuse(403, "connector_not_allowed", &rpcError{-32602, "unknown tool or connector not available to you: " + name})
 	}
@@ -83,7 +91,11 @@ func (g *Gateway) emailCall(ctx context.Context, w http.ResponseWriter, k store.
 	if bad != "" {
 		return say("completed", 200, "mail_refused", "The mail was not sent: "+bad)
 	}
-	sent, e := g.Mail.Send(ctx, msg)
+	mail := g.Mail.Current(ctx).Mailer
+	if mail == nil {
+		return say("completed", 200, "mail_refused", "The mail was not sent: e-mail was switched off a moment ago.")
+	}
+	sent, e := mail.Send(ctx, msg)
 	var pe *mailer.PolicyError
 	switch {
 	case errors.As(e, &pe):
