@@ -126,6 +126,9 @@ func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, c := range in.Connectors {
+		if slices.Contains(gateway.BuiltinConnectors, c) {
+			continue // provided by the gateway itself; it works once the configuration enables it
+		}
 		if _, e := a.Store.Connector(r.Context(), c); e != nil {
 			http.Error(w, "unknown connector", 400)
 			return
@@ -310,7 +313,13 @@ func validAuthHeader(h string) bool {
 }
 
 func validConnectorName(n string) bool {
-	return connectorName.MatchString(n) && !strings.Contains(n, "__") && !strings.HasSuffix(n, "_")
+	return !slices.Contains(gateway.BuiltinConnectors, strings.ToLower(n)) && connectorName.MatchString(n) && !strings.Contains(n, "__") && !strings.HasSuffix(n, "_")
+}
+
+// BuiltinConnectors lists the connectors the gateway provides itself, so a policy can grant them,
+// and whether the configuration has turned each on.
+func (a *Admin) BuiltinConnectors(w http.ResponseWriter, r *http.Request) {
+	respond(w, []map[string]any{{"name": gateway.EmailConnector, "configured": a.Config.Email != nil}})
 }
 
 func (a *Admin) Connectors(w http.ResponseWriter, r *http.Request) {

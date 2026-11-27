@@ -81,3 +81,22 @@ connectors:
   # fc00::/7 ...) is refused at startup: list a narrower range.
   allowed_cidrs: []
   allow_insecure_localhost: false # development only: allows http://localhost
+
+# Built-in e-mail tool (email__send over POST /v1/mcp). Without this section the tool does not exist.
+# A policy or key is granted it by listing "email" among its connectors. The sender is fixed here, a
+# recipient must be in allowed_domains ("corp.example", or "*.corp.example" for subdomains), and an agent
+# cannot add Cc, Bcc, headers or another sender.
+# email:
+#   transport: smtp            # smtp (default) or http
+#   from: ant-queen@corp.example
+#   allowed_domains: [corp.example]
+#   max_recipients: 5
+#   smtp:
+#     host: smtp.corp.example
+#     tls: starttls            # starttls (default, port 587), tls (465) or none (internal relay, port 25, no login)
+#     username: ant-queen
+#     password: change-me      # never sent unless the connection is encrypted
+#     ca_file: /app/certs/corp-ca.pem   # for a company CA; the certificate is always checked
+#   http:                      # the alternative transport: the company's mail API
+#     url: http://mail.internal:7000/api/email
+#     token: change-me

@@ -88,6 +88,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		r.Get("/analytics", a.Analytics)
 		r.Get("/models", a.Models)
 		r.Get("/connectors", a.Connectors)
+		r.Get("/builtin-connectors", a.BuiltinConnectors)
 		r.Get("/requests", a.Requests)
 		r.Get("/requests/{id}", a.Request)
 		r.Get("/requests/{id}/payload", a.Payload)

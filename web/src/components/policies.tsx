@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { api, type Catalog, type Connector, type Policy } from "@/lib/api";
+import { api, type BuiltinConnector, type Catalog, type Connector, type Policy } from "@/lib/api";
 import { formatNumber, money } from "@/lib/format";
 import { CloseIcon, ConfirmDialog, Empty, ErrorNote, PanelHeading } from "./ui";
 
@@ -24,6 +24,7 @@ export function PoliciesPanel({
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<Policy | null>(null);
   const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [builtin, setBuiltin] = useState<BuiltinConnector[]>([]);
   const load = useCallback(async () => setPolicies(await api<Policy[]>("/policies")), []);
   useEffect(() => {
     const c = new AbortController();
@@ -32,6 +33,9 @@ export function PoliciesPanel({
       .catch((e) => !c.signal.aborted && setError(String(e)));
     api<Connector[]>("/connectors", { signal: c.signal })
       .then(setConnectors)
+      .catch((e) => !c.signal.aborted && setError(String(e)));
+    api<BuiltinConnector[]>("/builtin-connectors", { signal: c.signal })
+      .then(setBuiltin)
       .catch((e) => !c.signal.aborted && setError(String(e)));
     return () => c.abort();
   }, [generation]);
@@ -150,7 +154,7 @@ export function PoliciesPanel({
                       <span className="chips">
                         {p.allowed_connectors.map((c) => (
                           <span
-                            className={`chip ${connectors.some((x) => x.name === c) ? "" : "warn-text"}`}
+                            className={`chip ${connectors.some((x) => x.name === c) || builtin.some((x) => x.name === c) ? "" : "warn-text"}`}
                             key={c}
                           >
                             {c}
@@ -234,6 +238,20 @@ export function PoliciesPanel({
             </fieldset>
             <fieldset>
               <legend>Connectors</legend>
+              {builtin.map((c) => (
+                <label className="checkbox" key={c.name}>
+                  <input
+                    name="connectors"
+                    type="checkbox"
+                    value={c.name}
+                    defaultChecked={current ? current.allowed_connectors.includes(c.name) : false}
+                  />
+                  {c.name}
+                  <span className="hint">
+                    {c.configured ? " (built in)" : " (built in, not set up in the configuration)"}
+                  </span>
+                </label>
+              ))}
               {connectors.length ? (
                 connectors.map((c) => (
                   <label className="checkbox" key={c.name}>

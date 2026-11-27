@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"ant-queen/internal/mailer"
 )
 
 type Config struct {
@@ -29,6 +31,8 @@ type Config struct {
 	RequestTimeout  time.Duration       `yaml:"request_timeout" json:"request_timeout"`
 	HeaderTimeout   time.Duration       `yaml:"upstream_header_timeout" json:"upstream_header_timeout"`
 	MaxRetries      int                 `yaml:"max_retries" json:"max_retries"`
+	// Email turns on the built-in email__send tool; without it the tool does not exist.
+	Email *mailer.Config `yaml:"email" json:"email"`
 }
 type Auth struct {
 	Mode            string   `yaml:"mode" json:"mode"`
@@ -205,6 +209,11 @@ func Load(path string) (Config, error) {
 	return c, c.Validate()
 }
 func (c Config) Validate() error {
+	if c.Email != nil {
+		if e := c.Email.Validate(); e != nil {
+			return e
+		}
+	}
 	if c.Connectors.Timeout < 0 || c.Connectors.Timeout > 10*time.Minute || c.Connectors.MaxResponseBytes < 0 || c.Connectors.MaxResponseBytes > 64<<20 {
 		return errors.New("connectors: timeout up to 10m and max_response_bytes up to 64 MiB")
 	}

@@ -46,6 +46,9 @@ export type Policy = {
   allowed_connectors: string[];
 };
 /** An external tool server reached through /v1/mcp. The credential itself is never returned. */
+/** A connector the gateway provides itself (email); it works once the configuration turns it on. */
+export type BuiltinConnector = { name: string; configured: boolean };
+
 export type Connector = {
   name: string;
   kind: "remote_mcp";

@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"ant-queen/internal/config"
+	"ant-queen/internal/mailer"
 	"ant-queen/internal/provider"
 	"ant-queen/internal/quota"
 	"ant-queen/internal/store"
@@ -56,8 +57,10 @@ type Gateway struct {
 	mcpClient     *http.Client
 	mcpClientOnce sync.Once
 	Client        *http.Client
-	Requests      *prometheus.CounterVec
-	Latency       prometheus.Histogram
+	// Mail sends the built-in email__send tool's messages; nil when the email section is absent.
+	Mail     *mailer.Mailer
+	Requests *prometheus.CounterVec
+	Latency  prometheus.Histogram
 }
 
 func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Registry) *Gateway {
@@ -67,6 +70,13 @@ func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Regi
 	t.MaxIdleConnsPerHost = 100
 	t.MaxConnsPerHost = 200
 	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(t), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if c.Email != nil {
+		if m, e := mailer.New(*c.Email); e != nil {
+			slog.Error("email is configured but unusable; the email tool is off", "error", e)
+		} else {
+			g.Mail = m
+		}
+	}
 	g.Requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "gateway_requests_total", Help: "Inference requests by outcome."}, []string{"state"})
 	g.Latency = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_request_duration_seconds", Help: "Total inference request duration.", Buckets: []float64{.1, .5, 1, 5, 15, 60, 180, 600}})
 	g.TTFT = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_time_to_first_write_seconds", Help: "Time to first successful streamed write (includes role/metadata events).", Buckets: []float64{.1, .5, 1, 2, 5, 15, 60}})

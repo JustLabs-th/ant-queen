@@ -179,6 +179,9 @@ func (g *Gateway) usable(ctx context.Context, k store.Key) ([]store.Connector, [
 	}
 	var out []store.Connector
 	for _, c := range all {
+		if c.Name == EmailConnector {
+			continue // the built-in connector is offered separately, whatever is stored under its name
+		}
 		// A per_user connector needs a person: keys without an owner (service tokens, anonymous
 		// API keys) have no account to act as.
 		if c.Auth == store.ConnectorPerUser && k.Owner == nil {
@@ -221,6 +224,9 @@ func (g *Gateway) mcpList(ctx context.Context, k store.Key) map[string]any {
 		}()
 	}
 	wg.Wait()
+	if g.emailOffered(k, deny) {
+		tools = append(tools, g.emailTool())
+	}
 	needs := []map[string]string{}
 	for _, res := range results {
 		if errors.Is(res.err, errNotConnected) {
@@ -337,6 +343,9 @@ func (g *Gateway) mcpCall(ctx context.Context, w http.ResponseWriter, k store.Ke
 		record.Status, record.Error = status, code
 		g.logFinish(started, record)
 		return nil, err
+	}
+	if connector == EmailConnector {
+		return g.emailCall(ctx, w, k, p.Name, p.Arguments, settings.Client.DenyRules, record, started)
 	}
 	c, e := g.Store.Connector(ctx, connector)
 	if e != nil || !c.Enabled || !slices.Contains(k.Connectors, connector) {
