@@ -137,6 +137,14 @@ func rolesFor(c config.Auth, subject string, groups []string) (role string, payl
 // Tokens from an allow-listed service client (client credentials) act as Admin;
 // other tokens (e.g. a CLI user via device code) get roles from their groups.
 func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, error) {
+	if strings.HasPrefix(raw, store.AccessTokenPrefix) && a.Store != nil && a.Store.DB != nil {
+		// A token queen issued itself (the device-code sign-in): look it up, no identity provider involved.
+		t, e := a.Store.LoginFor(ctx, raw)
+		if e != nil {
+			return Principal{}, errors.New("invalid or expired token")
+		}
+		return Principal{ID: t.UserID, Email: t.Email, Role: t.Role, CanReadPayload: t.CanReadPayload, AuthMode: a.Config.Auth.Mode, Groups: t.Groups, subject: t.Subject}, nil
+	}
 	cfg, prov, _ := a.conn(ctx)
 	if prov == nil {
 		return Principal{}, errors.New("bearer tokens need auth.mode oidc")

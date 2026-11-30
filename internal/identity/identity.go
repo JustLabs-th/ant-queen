@@ -133,6 +133,8 @@ func (a *Auth) cookie(name, value string, maxAge int) *http.Cookie {
 type loginState struct {
 	State, Nonce, Verifier string
 	Expires                int64
+	// Next is the page to return to after sign-in (a path on this site); empty means the Admin UI.
+	Next string
 }
 
 func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +143,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _, oc := a.conn(r.Context())
-	v := loginState{store.ID(), store.ID(), oauth2.GenerateVerifier(), time.Now().Add(10 * time.Minute).Unix()}
+	v := loginState{store.ID(), store.ID(), oauth2.GenerateVerifier(), time.Now().Add(10 * time.Minute).Unix(), safeNext(r.URL.Query().Get("next"))}
 	b, _ := json.Marshal(v)
 	sealed, e := a.Store.Cipher.Seal(b, "oidc-login")
 	if e != nil {
@@ -241,7 +243,11 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, a.cookie("gateway_session", session, 8*3600))
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	next := v.Next
+	if next == "" {
+		next = "/admin"
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	c, e := r.Cookie("gateway_session")

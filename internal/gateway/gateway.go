@@ -31,7 +31,7 @@ type TokenKeys interface {
 
 // findKey authenticates a bearer credential: an IdP token when SSO keys are enabled, else an API key.
 func (g *Gateway) findKey(ctx context.Context, tok string) (store.Key, error) {
-	if g.Tokens != nil && strings.Count(tok, ".") == 2 && strings.HasPrefix(tok, "ey") {
+	if g.Tokens != nil && ((strings.Count(tok, ".") == 2 && strings.HasPrefix(tok, "ey")) || strings.HasPrefix(tok, store.AccessTokenPrefix)) {
 		return g.Tokens.KeyForToken(ctx, tok)
 	}
 	return g.Store.FindKey(ctx, tok)

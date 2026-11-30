@@ -3,6 +3,7 @@ package httptransport
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"net/http/httputil"
 	"net/url"
 	"time"
@@ -76,7 +77,10 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		if auth != nil {
 			eff = auth.Effective(r.Context())
 		}
-		respond(w, map[string]string{"issuer": eff.Issuer, "client_id": eff.DeviceClientID, "api_base": c.PublicURL + "/v1", "audience": eff.ServiceAudience})
+		base := strings.TrimRight(c.PublicURL, "/")
+		respond(w, map[string]string{"issuer": eff.Issuer, "client_id": eff.DeviceClientID, "api_base": base + "/v1", "audience": eff.ServiceAudience,
+			// Tools that know these sign in through queen; older ones use the issuer directly.
+			"device_authorization_endpoint": base + "/auth/device", "token_endpoint": base + "/auth/token", "revocation_endpoint": base + "/auth/revoke"})
 	}
 	r.Get("/.well-known/ant-queen", discovery)
 	// The same document under /v1, for deployments whose proxies forward only /v1/* to the gateway.
@@ -84,6 +88,12 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Get("/auth/login", auth.Login)
 	r.Get("/auth/callback", auth.Callback)
 	r.Post("/auth/backchannel-logout", auth.BackchannelLogout)
+	// Signing in a tool (ant-drones, ant-worker) through queen: see docs/login-broker.md.
+	r.Post("/auth/device", auth.DeviceStart)
+	r.Get("/auth/device/verify", auth.DeviceVerify)
+	r.Post("/auth/device/decision", auth.DeviceDecision)
+	r.Post("/auth/token", auth.Token)
+	r.Post("/auth/revoke", auth.Revoke)
 	r.With(auth.Middleware, auth.CSRF).Post("/auth/logout", auth.Logout)
 	// Workers enrol and dial in, ant-drones drives them. Each authenticates inside its own handler, so none
 	// of these sits behind the browser session middleware.
