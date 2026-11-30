@@ -152,6 +152,10 @@ func TestDeviceLoginThroughQueen(t *testing.T) {
 	if !strings.HasPrefix(access, "qa_") || !strings.HasPrefix(refresh, "qr_") {
 		t.Fatalf("tokens: %v", out)
 	}
+	// The tool also learns who signed in, since its tokens carry no claims of their own.
+	if claims, _ := out["claims"].(map[string]any); claims["email"] != "user@example.test" {
+		t.Fatalf("claims: %v", out["claims"])
+	}
 	// The grant is single use.
 	if code, out := pollDevice(t, f, device); code != 400 || out["error"] != "invalid_grant" && out["error"] != "access_denied" {
 		t.Fatalf("second exchange: %d %v", code, out)

@@ -244,12 +244,20 @@ func (a *Auth) Token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in is unavailable")
 		return
 	}
+	out := map[string]any{
+		"access_token": t.Access, "token_type": "Bearer", "expires_in": int(store.AccessTokenTTL.Seconds()),
+		"refresh_token": t.Refresh, "refresh_expires_in": int(store.RefreshTokenTTL.Seconds()), "scope": "openid profile email",
+	}
+	// At sign-in the tool also learns who the person is: the claims the identity provider sent (name, e-mail,
+	// groups ...), so it can greet them. Tokens are opaque and carry no claims of their own.
+	if r.PostForm.Get("grant_type") != "refresh_token" {
+		if claims := a.claimsOf(r, t.UserID); claims != nil {
+			out["claims"] = claims
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"access_token": t.Access, "token_type": "Bearer", "expires_in": int(store.AccessTokenTTL.Seconds()),
-		"refresh_token": t.Refresh, "scope": "openid profile email",
-	})
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // Revoke is POST /auth/revoke: a tool signs itself out. It answers 200 whether or not the token was known.
@@ -265,4 +273,21 @@ func (a *Auth) Revoke(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// claimsOf flattens the person's last sign-in snapshot to claim name and value.
+func (a *Auth) claimsOf(r *http.Request, userID string) map[string]json.RawMessage {
+	raw, _, e := a.Store.LastClaims(r.Context(), userID)
+	if e != nil || len(raw) == 0 {
+		return nil
+	}
+	var snap ClaimsSnapshot
+	if json.Unmarshal(raw, &snap) != nil {
+		return nil
+	}
+	out := make(map[string]json.RawMessage, len(snap.Claims))
+	for name, c := range snap.Claims {
+		out[name] = c.Value
+	}
+	return out
 }

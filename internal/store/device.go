@@ -48,6 +48,7 @@ type LoginTokens struct {
 	Access, Refresh string
 	AccessExpires   time.Time
 	Groups          []string
+	UserID          string
 }
 
 // LoginIdentity is who an access token belongs to.
@@ -214,7 +215,7 @@ func issueLogin(ctx context.Context, tx pgx.Tx, userID, clientID string, groups 
 		groups = []string{}
 	}
 	g, _ := json.Marshal(groups)
-	t := LoginTokens{Access: AccessTokenPrefix + ID() + ID(), Refresh: refreshTokenPrefix + ID() + ID(), AccessExpires: time.Now().Add(AccessTokenTTL), Groups: groups}
+	t := LoginTokens{Access: AccessTokenPrefix + ID() + ID(), Refresh: refreshTokenPrefix + ID() + ID(), AccessExpires: time.Now().Add(AccessTokenTTL), Groups: groups, UserID: userID}
 	_, e := tx.Exec(ctx, `INSERT INTO login_tokens(id,user_id,client_id,access_hash,refresh_hash,groups,access_expires_at,refresh_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
 		ID(), userID, clientID, Hash(t.Access), Hash(t.Refresh), g, t.AccessExpires, time.Now().Add(RefreshTokenTTL))
 	return t, e
