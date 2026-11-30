@@ -132,6 +132,12 @@ func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many connectors", 400)
 		return
 	}
+	groups, e := cleanNames("groups", in.Groups)
+	if e != nil || len(groups) > 100 {
+		http.Error(w, "groups are IdP group names, up to 100", 400)
+		return
+	}
+	in.Groups = groups
 	for _, c := range in.Connectors {
 		if slices.Contains(gateway.BuiltinConnectors, c) {
 			continue // provided by the gateway itself; it works once the configuration enables it

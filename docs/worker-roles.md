@@ -130,6 +130,65 @@ the preview ("using `deployer`, attached to A's access to `build-server`").
 - The existing `ClientSettings` becomes the **baseline user role** every person has, so nothing changes for
   chat-only use, and its `deny_rules` keep applying to everyone on top of their roles.
 
+### Two gates, then a role
+
+Signing in to a tool and getting a role are separate questions, answered in this order
+(`login-broker.md` has the sign-in side):
+
+1. **May this person use tools at all?** The **tool access** gate. A person passes if one of their IdP groups
+   (or roles) is listed with *tool access* on the Access page (below). If none is, queen issues no token and
+   says why. This is not the same as having a role: it is the question "is this person meant to use
+   ant-drones".
+2. **Which user role do they get?** Queen maps their groups to user roles with the table on the Access page
+   (`role_bindings`, kind `group`). Roles from several groups combine as described above.
+3. **If no mapping matches, they get the default user role.** Because gate 1 already passed, the default
+   goes only to people who are meant to use tools. Someone who fails gate 1 never reaches a role at all.
+4. **At work:** what they may do = their user role intersected with the agent's role.
+
+The names in the IdP (`ai-user`, `tianyan`) are only keys into the table. Queen's roles keep their own names
+(`reader`, `analyst`, `developer`, `deployer`), so a customer's naming never leaks into queen, and renaming a
+group at the IdP means editing one row. For customers who want no setup, an optional **direct mode** treats a
+role name arriving from the IdP as queen's role of the same name.
+
+The IdP stays the source of truth: queen stores the table and the default role, and per-person changes are
+the exception.
+
+### One page for a group: Access
+
+> **Built so far (Access, step 1):** the *tool access* gate and the Access page with its tool-access and policies
+> columns, and policies that list their groups (`policies.groups`, `access_groups`, migration 00020). Not built
+> yet: the user-role column and the group-to-role mapping, the default role, and the Admin UI role column.
+> Until some group has tool access, signing a tool in needs a matching policy, as before.
+
+Today a group's settings are spread over three places: Policies (models and limits), Roles (Admin UI role)
+and, soon, user roles. They all key on the same IdP group, so they get one page. **Settings → Access**, one
+row per group:
+
+| Column | Meaning |
+|---|---|
+| Group | The IdP group or role name, as the "Your sign-in" panel shows it |
+| Tool access | Whether this group passes gate 1 |
+| Policy | Which models and limits its members get (a policy, see below) |
+| User role | Which role in ant-drones and on agents |
+| Admin UI role | Owner, Admin, Viewer, or none (today's Roles page) |
+
+Each column can stay empty; an empty cell means "nothing from this group". The page also shows the preview
+("a person in groups A and B would get ..."), which the Roles page has today, and warns about gaps: a group
+with tool access and no policy ("can sign in, cannot call a model"), or a policy no group uses.
+
+**What changes for Policies.** A policy is found today by its **name being equal to a group name**, which
+is also what makes a policy the sign-in gate. Under this design:
+
+- A policy becomes a named set of models and limits that **lists the groups it applies to** (many groups to
+  one policy, and one group may add a second policy; the existing merge rules apply). It no longer has to be
+  named like the group.
+- A policy is no longer the sign-in gate. Gate 1 is *tool access*. A person may pass it and still have no
+  policy, which means they can sign in and cannot call a model; the Access page warns about it, and the
+  tool says so.
+- Existing policies keep working with no migration: a policy with no group list matches the group of the same
+  name, as now. Editing one on the Access page gives it an explicit list.
+- `client:<azp>` policies for service clients are unchanged.
+
 ### The default user role
 
 Someone who signs in for the first time must not end up with nothing, and must not end up with more than an
@@ -138,8 +197,9 @@ it works like `users.granted_role` does for the Admin UI role: it follows the co
 changes it by hand.
 
 1. When queen creates a person's row (the same place for a browser sign-in and for a token from ant-drones,
-   which already share one provisioning path) and the person gets **no user role from any IdP group**,
-   queen binds them to the default role as a `user` binding with `source = 'default'`.
+   which already share one provisioning path), the person has passed the **tool access** gate, and they get
+   **no user role from any group mapping**, queen binds them to the default role as a `user` binding with
+   `source = 'default'`.
 2. A binding with `source = 'default'` **follows the default**: if the Owner later changes
    `default_user_role`, every such binding changes with it.
 3. When an Admin or Owner edits that person's roles, the binding becomes `source = 'manual'`. It no longer
@@ -291,6 +351,12 @@ and `workers.agent_role` an *agent* role, checked in Go when saved and by a trig
 5. Live updates (`permissions/updated`) and expiry/refresh.
 
 ## Open questions
+
+- **Tool access by group or by role claim?** Keycloak sends realm roles (`realm_access.roles`) and groups
+  (paths). The table should accept either, as the Roles page does through "Groups claim"; mixing two claims
+  needs the multi-claim support listed in `sso-setup.md`.
+- **Direct mode** (an IdP role named like a queen role is that role): useful, but it lets whoever administers
+  the IdP grant queen roles without an Owner's say. Should it be off by default?
 
 - **In ant-drones' own engine, is the user role a ceiling or the rule?** I propose a ceiling: the person
   may still set stricter rules in their own `settings.json`, never looser than their user role.

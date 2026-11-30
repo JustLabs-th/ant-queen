@@ -94,6 +94,7 @@ const lines = (s: string) =>
 const sections = [
   { id: "overview", name: "In force", hint: "What applies right now" },
   { id: "conversations", name: "Conversations", hint: "Logging and retention" },
+  { id: "access", name: "Access", hint: "What each group gets" },
   { id: "sso", name: "Single sign-on", hint: "How queen connects to Keycloak" },
   { id: "roles", name: "Roles", hint: "Who is Owner, Admin or Viewer" },
   { id: "ant-code", name: "Ant Code", hint: "Defaults for the app" },
@@ -146,6 +147,8 @@ export function SettingsPanel({
       <div className="settings-content">
         {section === "email" ? (
           <EmailPanel canEdit={canEdit} generation={generation} />
+        ) : section === "access" ? (
+          <AccessSettings canEdit={canEdit} generation={generation} />
         ) : (
           <GatewaySettings
             section={section}
@@ -165,7 +168,7 @@ function GatewaySettings({
   generation,
   catalog,
 }: {
-  section: Exclude<SectionID, "email">;
+  section: Exclude<SectionID, "email" | "access">;
   canEdit: boolean;
   generation: number;
   catalog: Catalog;
@@ -787,6 +790,192 @@ function SsoSettings({
         </ConfirmDialog>
       ) : null}
     </>
+  );
+}
+
+type AccessRow = { name: string; tool_access: boolean; policies: string[]; listed: boolean };
+type AccessView = { rows: AccessRow[]; configured: boolean };
+
+/**
+ * One row per identity-provider group: may it sign tools in (ant-drones, ant-worker), and which policies
+ * give it models. Groups come from the people who sign in (see "Your sign-in" under Roles) and from the
+ * policies that name them.
+ */
+function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation: number }) {
+  const [view, setView] = useState<AccessView | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
+
+  useEffect(() => {
+    const c = new AbortController();
+    api<AccessView>("/access", { signal: c.signal })
+      .then((v) => {
+        setView(v);
+        setError("");
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) setError(String(e));
+      });
+    return () => c.abort();
+  }, [generation]);
+
+  async function change(run: () => Promise<AccessView>) {
+    setBusy(true);
+    try {
+      setView(await run());
+      setError("");
+      return true;
+    } catch (e) {
+      setError(e instanceof APIError ? e.message : String(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  const put = (name: string, tool_access: boolean) =>
+    change(() =>
+      api<AccessView>("/access", { method: "PUT", body: JSON.stringify({ name, tool_access }) }),
+    );
+
+  if (!view)
+    return (
+      <section className="panel">
+        <ErrorNote error={error} />
+        {!error ? (
+          <p role="status" className="loading">
+            Loading…
+          </p>
+        ) : null}
+      </section>
+    );
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Access by group"
+        description="What each identity-provider group gets. Tool access lets its members sign in to ant-drones and other tools. Policies give them models and limits."
+      />
+      <ErrorNote error={error} />
+      {!view.configured ? (
+        <p className="hint settings-body">
+          No group has tool access yet, so a person can sign a tool in when one of their groups matches a policy.
+          Give a group tool access and that becomes the rule.
+        </p>
+      ) : null}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Group</th>
+              <th>Tool access</th>
+              <th>Policies</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {view.rows.map((r) => (
+              <tr key={r.name}>
+                <td>
+                  <code>{r.name}</code>
+                </td>
+                <td>
+                  <input
+                    type="checkbox"
+                    aria-label={`Tool access for ${r.name}`}
+                    checked={r.tool_access}
+                    disabled={!canEdit || busy}
+                    onChange={(e) => void put(r.name, e.target.checked)}
+                  />
+                </td>
+                <td>
+                  {r.policies.length ? (
+                    <span className="chips">
+                      {r.policies.map((p) => (
+                        <span className="chip" key={p}>
+                          {p}
+                        </span>
+                      ))}
+                    </span>
+                  ) : r.tool_access ? (
+                    <span className="hint">None: can sign in, cannot call a model</span>
+                  ) : (
+                    <span className="hint">None</span>
+                  )}
+                </td>
+                <td>
+                  {canEdit && r.listed ? (
+                    <button disabled={busy} onClick={() => setRemoving(r.name)}>
+                      Remove
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+            {!view.rows.length ? (
+              <tr>
+                <td colSpan={4}>
+                  <span className="hint">No groups yet. Add the group your people sign in with.</span>
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
+      {canEdit ? (
+        <form
+          className="inline-setting"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const name = adding.trim();
+            if (name)
+              void put(name, true).then((ok) => {
+                if (ok) setAdding("");
+              });
+          }}
+        >
+          <label className="field">
+            Add a group with tool access
+            <input
+              value={adding}
+              onChange={(e) => setAdding(e.target.value)}
+              maxLength={200}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="ai-user"
+            />
+            <small>
+              The name as it appears under “Groups queen read” on the Roles page. A leading “/” is ignored.
+            </small>
+          </label>
+          <div className="actions">
+            <button className="primary" disabled={busy || !adding.trim()}>
+              Add
+            </button>
+          </div>
+        </form>
+      ) : null}
+      {removing ? (
+        <ConfirmDialog
+          title={`Remove ${removing}?`}
+          confirmLabel="Remove"
+          busy={busy}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() =>
+            void change(() =>
+              api<AccessView>(`/access?name=${encodeURIComponent(removing)}`, { method: "DELETE" }),
+            ).then((ok) => {
+              if (ok) setRemoving(null);
+            })
+          }
+        >
+          <p>
+            The group loses tool access. Policies that name it are not changed, and people already signed in keep
+            their sign-in until it ends or is revoked.
+          </p>
+        </ConfirmDialog>
+      ) : null}
+    </section>
   );
 }
 

@@ -63,6 +63,10 @@ export function PoliciesPanel({
           name,
           allowed_models: models,
           allowed_connectors: allowedConnectors,
+          groups: String(d.get("groups") ?? "")
+            .split("\n")
+            .map((g) => g.trim())
+            .filter(Boolean),
           rpm: Number(d.get("rpm")),
           concurrency: Number(d.get("concurrency")),
           monthly_budget_microusd: Math.round(Number(d.get("budget") || 0) * 1e6),
@@ -222,6 +226,19 @@ export function PoliciesPanel({
                 </small>
               </label>
             )}
+            <label className="field">
+              Groups it applies to
+              <textarea
+                name="groups"
+                rows={3}
+                spellCheck={false}
+                defaultValue={current?.groups?.join("\n") ?? ""}
+                placeholder="One per line. Leave empty to use the group named like the policy."
+              />
+              <small>
+                Several groups can share one policy. People in any of them get these models and limits.
+              </small>
+            </label>
             <fieldset>
               <legend>Models</legend>
               {Object.keys(catalog.models).map((n) => (

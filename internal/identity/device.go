@@ -173,12 +173,10 @@ func (a *Auth) DeviceDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups := a.groupsOf(r, uid)
-	if _, e := a.Store.ResolvePolicy(r.Context(), groups); e != nil {
-		reason := "You are not allowed to use the gateway: no access policy matches your groups."
-		if !errors.Is(e, store.ErrNoPolicy) {
-			a.page(w, http.StatusServiceUnavailable, devicePage{Title: "Try again", Message: "Sign-in is unavailable right now."})
-			return
-		}
+	if reason, e := a.mayUseTools(r, groups); e != nil {
+		a.page(w, http.StatusServiceUnavailable, devicePage{Title: "Try again", Message: "Sign-in is unavailable right now."})
+		return
+	} else if reason != "" {
 		_ = a.Store.DecideDevice(r.Context(), code, uid, false, groups, reason)
 		_ = a.Store.Audit(r.Context(), uid, "auth.device_refused", code, store.ID())
 		a.page(w, http.StatusOK, devicePage{Title: "Not allowed", Message: reason + " Ask an administrator to give your group access."})
@@ -290,4 +288,27 @@ func (a *Auth) claimsOf(r *http.Request, userID string) map[string]json.RawMessa
 		out[name] = c.Value
 	}
 	return out
+}
+
+// mayUseTools is the tool access gate: the reason a person is refused, or "" when they may sign tools in.
+// Once an Owner has given any group tool access (the Access page) that is the rule. Before that the rule
+// is the one in force before the page existed: the groups must match an access policy.
+func (a *Auth) mayUseTools(r *http.Request, groups []string) (string, error) {
+	allowed, configured, e := a.Store.ToolAccess(r.Context(), groups)
+	if e != nil {
+		return "", e
+	}
+	if configured {
+		if allowed {
+			return "", nil
+		}
+		return "None of your groups is allowed to use tools.", nil
+	}
+	if _, e := a.Store.ResolvePolicy(r.Context(), groups); e != nil {
+		if errors.Is(e, store.ErrNoPolicy) {
+			return "You are not allowed to use the gateway: no access policy matches your groups.", nil
+		}
+		return "", e
+	}
+	return "", nil
 }

@@ -44,6 +44,8 @@ export type Policy = {
   monthly_budget_microusd: number;
   /** Connectors the matching identities may call through /v1/mcp. */
   allowed_connectors: string[];
+  /** The identity-provider groups this policy applies to; empty means the group named like the policy. */
+  groups?: string[];
 };
 /** An external tool server reached through /v1/mcp. The credential itself is never returned. */
 /** A connector the gateway provides itself (email); it works once the configuration turns it on. */

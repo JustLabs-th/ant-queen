@@ -21,10 +21,12 @@ type Policy struct {
 	Budget      int64    `json:"monthly_budget_microusd"`
 	// Connectors the matching identities may call through /v1/mcp.
 	Connectors []string `json:"allowed_connectors"`
+	// Groups are the IdP groups this policy applies to. Empty means the group named like the policy.
+	Groups []string `json:"groups"`
 }
 
 func (s *Store) Policies(ctx context.Context) ([]Policy, error) {
-	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors FROM policies ORDER BY name`)
+	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors,groups FROM policies ORDER BY name`)
 	if e != nil {
 		return nil, e
 	}
@@ -32,7 +34,7 @@ func (s *Store) Policies(ctx context.Context) ([]Policy, error) {
 	out := []Policy{}
 	for rows.Next() {
 		var p Policy
-		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget, &p.Connectors); e != nil {
+		if e = rows.Scan(&p.Name, &p.Models, &p.RPM, &p.Concurrency, &p.Budget, &p.Connectors, &p.Groups); e != nil {
 			return nil, e
 		}
 		out = append(out, p)
@@ -44,9 +46,12 @@ func (s *Store) PutPolicy(ctx context.Context, p Policy) error {
 	if p.Connectors == nil {
 		p.Connectors = []string{}
 	}
-	_, e := s.DB.Exec(ctx, `INSERT INTO policies(name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors) VALUES($1,$2,$3,$4,$5,$6)
-ON CONFLICT(name) DO UPDATE SET allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,allowed_connectors=EXCLUDED.allowed_connectors,updated_at=now()`,
-		p.Name, p.Models, p.RPM, p.Concurrency, p.Budget, p.Connectors)
+	if p.Groups == nil {
+		p.Groups = []string{}
+	}
+	_, e := s.DB.Exec(ctx, `INSERT INTO policies(name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors,groups) VALUES($1,$2,$3,$4,$5,$6,$7)
+ON CONFLICT(name) DO UPDATE SET allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,allowed_connectors=EXCLUDED.allowed_connectors,groups=EXCLUDED.groups,updated_at=now()`,
+		p.Name, p.Models, p.RPM, p.Concurrency, p.Budget, p.Connectors, p.Groups)
 	return e
 }
 
@@ -98,7 +103,7 @@ func (s *Store) ResolvePolicy(ctx context.Context, names []string) (Policy, erro
 	if len(names) == 0 {
 		return Policy{}, ErrNoPolicy
 	}
-	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors FROM policies WHERE name=ANY($1)`, names)
+	rows, e := s.DB.Query(ctx, `SELECT name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors FROM policies WHERE name=ANY($1) OR groups && $1`, names)
 	if e != nil {
 		return Policy{}, e
 	}

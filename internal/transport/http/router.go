@@ -138,6 +138,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/users", a.Users)
 			r.Get("/settings", a.Settings)
 			r.Get("/me/claims", a.MyClaims)
+			r.Get("/access", a.Access)
 			r.Post("/roles/preview", a.PreviewRoles)
 			r.Get("/email", a.Email)
 			r.Get("/workers", a.Workers)
@@ -146,6 +147,8 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Put("/settings", a.PutSettings)
+				r.Put("/access", a.PutAccess)
+				r.Delete("/access", a.DeleteAccess)
 				r.Put("/settings/sso", a.PutSSO)
 				r.Delete("/settings/sso", a.DeleteSSO)
 				r.Post("/settings/sso/test", a.TestSSO)
