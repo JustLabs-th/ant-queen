@@ -102,6 +102,7 @@ func (a *Auth) effective(ctx context.Context) config.Auth {
 	c.OwnerGroups = union(c.OwnerGroups, s.OwnerGroups)
 	c.AdminGroups = union(c.AdminGroups, s.AdminGroups)
 	c.PayloadGroups = union(c.PayloadGroups, s.PayloadGroups)
+	c.ToolGroups = union(c.ToolGroups, s.ToolGroups)
 	c.ServiceClients = union(c.ServiceClients, s.ServiceClients)
 	return c
 }

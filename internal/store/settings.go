@@ -14,10 +14,13 @@ const (
 	OwnerGroupsKey       = "owner_groups"
 	AdminGroupsKey       = "admin_groups"
 	PayloadGroupsKey     = "payload_groups"
+	ToolGroupsKey        = "tool_groups"
 	ServiceClientsKey    = "service_clients"
 	ClientKey            = "client"
 	ConnectorCaptureKey  = "connector_capture"
 	SSOKey               = "sso"
+	DefaultRoleMemberKey = "default_role_member"
+	DefaultRoleAdminKey  = "default_role_admin"
 )
 
 // ClientSettings are what Ant Code reads from GET /v1/client-config. Empty values leave the
@@ -50,6 +53,7 @@ type Settings struct {
 	OwnerGroups    []string       `json:"owner_groups"`
 	AdminGroups    []string       `json:"admin_groups"`
 	PayloadGroups  []string       `json:"payload_groups"`
+	ToolGroups     []string       `json:"tool_groups"`
 	ServiceClients []string       `json:"service_clients"`
 	Client         ClientSettings `json:"client"`
 	// ConnectorCapture stores connector tool arguments and results with each /v1/mcp call
@@ -60,6 +64,10 @@ type Settings struct {
 	// SSO is the identity-provider connection an Owner set in the Admin UI. Each field that is set
 	// replaces the config value; the rest still come from the config file (see docs/sso-setup.md).
 	SSO SSOSettings `json:"sso"`
+	// DefaultRoleMember and DefaultRoleAdmin are the user roles for a person who has none, for everyone
+	// else and for those who are Owner or Admin of queen. Empty means the built-in `reader`.
+	DefaultRoleMember string `json:"default_role_member"`
+	DefaultRoleAdmin  string `json:"default_role_admin"`
 }
 
 // captureEncryptedSQL is the current capture mode as an SQL expression: on unless an
@@ -114,6 +122,8 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.AdminGroups
 		case PayloadGroupsKey:
 			target = &out.PayloadGroups
+		case ToolGroupsKey:
+			target = &out.ToolGroups
 		case ServiceClientsKey:
 			target = &out.ServiceClients
 		case ClientKey:
@@ -124,6 +134,10 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.DefaultDriveLabel
 		case SSOKey:
 			target = &out.SSO
+		case DefaultRoleMemberKey:
+			target = &out.DefaultRoleMember
+		case DefaultRoleAdminKey:
+			target = &out.DefaultRoleAdmin
 		default:
 			continue
 		}

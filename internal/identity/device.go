@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -290,16 +291,18 @@ func (a *Auth) claimsOf(r *http.Request, userID string) map[string]json.RawMessa
 	return out
 }
 
-// mayUseTools is the tool access gate: the reason a person is refused, or "" when they may sign tools in.
-// Once an Owner has given any group tool access (the Access page) that is the rule. Before that the rule
-// is the one in force before the page existed: the groups must match an access policy.
+// ToolGroups are the groups allowed to sign tools in: those in the config file plus those an Owner chose
+// under "Roles from SSO" on the Single sign-on page.
+func (a *Auth) ToolGroups(ctx context.Context) []string {
+	return a.effective(ctx).ToolGroups
+}
+
+// mayUseTools is the sign-in gate for tools: the reason a person is refused, or "" when they may sign in.
+// Once any group is chosen for tools, a person needs one of those groups. Before that, the rule is the one
+// in force before the choice existed: the groups must match an access policy.
 func (a *Auth) mayUseTools(r *http.Request, groups []string) (string, error) {
-	allowed, configured, e := a.Store.ToolAccess(r.Context(), groups)
-	if e != nil {
-		return "", e
-	}
-	if configured {
-		if allowed {
+	if allowed := a.ToolGroups(r.Context()); len(allowed) > 0 {
+		if anyIn(groups, allowed) {
 			return "", nil
 		}
 		return "None of your groups is allowed to use tools.", nil

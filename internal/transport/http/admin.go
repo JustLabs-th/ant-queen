@@ -667,6 +667,7 @@ func (a *Admin) settingsView(ctx context.Context, v store.Settings) map[string]a
 		"owner_groups":       list(v.OwnerGroups),
 		"admin_groups":       list(v.AdminGroups),
 		"payload_groups":     list(v.PayloadGroups),
+		"tool_groups":        list(v.ToolGroups),
 		"service_clients":    list(v.ServiceClients),
 		"client":             clientView(v.Client),
 		"config": map[string]any{
@@ -676,6 +677,7 @@ func (a *Admin) settingsView(ctx context.Context, v store.Settings) map[string]a
 			"owner_groups":    list(c.OwnerGroups),
 			"admin_groups":    list(c.AdminGroups),
 			"payload_groups":  list(c.PayloadGroups),
+			"tool_groups":     list(c.ToolGroups),
 			"service_clients": list(c.ServiceClients),
 			// Only how many: subjects are personal identifiers.
 			"owner_subjects": len(c.OwnerSubjects),
@@ -806,6 +808,7 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 		OwnerGroups       *[]string             `json:"owner_groups"`
 		AdminGroups       *[]string             `json:"admin_groups"`
 		PayloadGroups     *[]string             `json:"payload_groups"`
+		ToolGroups        *[]string             `json:"tool_groups"`
 		ServiceClients    *[]string             `json:"service_clients"`
 		Client            *store.ClientSettings `json:"client"`
 		ConnectorCapture  *bool                 `json:"connector_capture"`
@@ -841,7 +844,7 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 	for _, l := range []struct {
 		key string
 		in  *[]string
-	}{{store.OwnerGroupsKey, in.OwnerGroups}, {store.AdminGroupsKey, in.AdminGroups}, {store.PayloadGroupsKey, in.PayloadGroups}, {store.ServiceClientsKey, in.ServiceClients}} {
+	}{{store.OwnerGroupsKey, in.OwnerGroups}, {store.AdminGroupsKey, in.AdminGroups}, {store.PayloadGroupsKey, in.PayloadGroups}, {store.ToolGroupsKey, in.ToolGroups}, {store.ServiceClientsKey, in.ServiceClients}} {
 		if l.in == nil {
 			continue
 		}

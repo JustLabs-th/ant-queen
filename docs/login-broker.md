@@ -54,13 +54,14 @@ Public endpoints: `POST /auth/device`, `GET /auth/device/verify`, `POST /auth/de
 
 ## 3. Rules and decisions
 
-- **Who may sign a tool in.** Built today: the person's groups (the snapshot from their browser sign-in, see
-  `docs/sso-setup.md`, step 1b) must match at least one access policy; no policy means no tokens, with a message
-  on the page and `access_denied` for the tool. **Planned** (`worker-roles.md`, "Two gates, then a role"): the
-  rule becomes *tool access*, a flag on a group on the Access page, separate from policies. A person may then
-  sign in without having a policy, and the tool tells them they cannot call a model yet. Until the Access
-  page exists, the policy match stays the rule. Either way it is separate from the Admin UI role, and the
-  rule is one function, so it can grow (blocked list, required group) in one place.
+- **Who may sign a tool in.** An Owner chooses the groups (or roles) allowed to use tools under "Roles from SSO"
+  on the Single sign-on page (setting `tool_groups`, or `auth.tool_groups` in the config file). At approval the
+  person's groups (the snapshot from their browser sign-in, see `docs/sso-setup.md`, step 1b) must include one of
+  them, otherwise no tokens are issued, with a message on the page and `access_denied` for the tool. Until a
+  group is chosen, the earlier rule applies: the groups must match an access policy. Having tool access does not
+  imply a model: a person with no policy can sign in and cannot call one, and the tool says so. The rule is
+  separate from the Admin UI role and lives in one function (`mayUseTools`), so it can grow (blocked list,
+  required group) in one place.
 - **Tokens are opaque.** `qa_` access (1 h) and `qr_` refresh (7 days), random, stored as SHA-256 hashes, so
   revoking is a row update and takes effect on the next request. Not JWTs: nothing needs to read them offline.
 - **Refresh replaces both tokens**; the old refresh token is refused afterwards. A stolen refresh token is

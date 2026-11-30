@@ -61,6 +61,9 @@ type Auth struct {
 	OwnerGroups   []string `yaml:"owner_groups" json:"owner_groups"`
 	AdminGroups   []string `yaml:"admin_groups" json:"admin_groups"`
 	PayloadGroups []string `yaml:"payload_groups" json:"payload_groups"`
+	// ToolGroups are the groups whose members may sign in to ant-drones and other tools through queen. When
+	// none is set (here or on the Admin UI), a person needs a matching access policy instead.
+	ToolGroups []string `yaml:"tool_groups" json:"tool_groups"`
 	// ServiceAudience is the "aud" a bearer access token must carry (default: client_id).
 	ServiceAudience string `yaml:"service_audience" json:"service_audience"`
 	// DeviceClientID is the public Keycloak client desktop and CLI tools sign in with (device
@@ -251,7 +254,7 @@ func (c Config) Validate() error {
 	if c.Auth.Mode == "oidc" && (c.Auth.Issuer == "" || c.Auth.ClientID == "" || c.Auth.ClientSecret == "") {
 		return errors.New("OIDC issuer, client_id and client_secret required")
 	}
-	if c.Auth.Mode != "oidc" && (len(c.Auth.ServiceClients) > 0 || len(c.Auth.OwnerGroups) > 0 || len(c.Auth.AdminGroups) > 0 || len(c.Auth.PayloadGroups) > 0) {
+	if c.Auth.Mode != "oidc" && (len(c.Auth.ServiceClients) > 0 || len(c.Auth.OwnerGroups) > 0 || len(c.Auth.AdminGroups) > 0 || len(c.Auth.PayloadGroups) > 0 || len(c.Auth.ToolGroups) > 0) {
 		return errors.New("auth groups and service_clients require auth.mode oidc")
 	}
 	if c.DatabaseURL == "" || c.RedisURL == "" {

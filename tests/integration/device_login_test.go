@@ -283,11 +283,11 @@ func TestToolAccessGateAndPolicyGroups(t *testing.T) {
 	}
 	m.setGroups("/org-owners")
 	owner, _ := oidcLogin(t, f, m)
-	if code, body := ownerCall(t, f, owner, "PUT", "/admin/api/access", `{"name":"ai-user","tool_access":true}`); code != 200 || !strings.Contains(body, `"configured":true`) {
-		t.Fatalf("grant tool access: %d %s", code, body)
+	if code, body := ownerCall(t, f, owner, "PUT", "/admin/api/settings", `{"tool_groups":["ai-user"]}`); code != 200 || !strings.Contains(body, `"tool_groups":["ai-user"]`) {
+		t.Fatalf("choose the groups for tools: %d %s", code, body)
 	}
 	code, body := ownerCall(t, f, owner, "GET", "/admin/api/access", "")
-	if code != 200 || !strings.Contains(body, `"name":"ops","tool_access":false,"policies":["engineering"]`) {
+	if code != 200 || !strings.Contains(body, `"name":"ops","policies":["engineering"]`) {
 		t.Fatalf("the page lists a group a policy names: %d %s", code, body)
 	}
 

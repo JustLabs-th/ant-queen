@@ -4,11 +4,13 @@ import { api, APIError, type Catalog } from "@/lib/api";
 import { hrefWith, useUrlState } from "@/lib/url-state";
 import { EmailPanel } from "./email-settings";
 import { CloseIcon, ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
+import { RolePicker, UserRolesPanel, useUserRoles, type UserRolesView } from "./user-roles";
 
 type Lists = {
   owner_groups: string[];
   admin_groups: string[];
   payload_groups: string[];
+  tool_groups: string[];
   service_clients: string[];
 };
 type ListKey = keyof Lists;
@@ -78,6 +80,11 @@ const listFields: { key: ListKey; label: string; hint: string }[] = [
     hint: "Viewers who may also open prompts and replies.",
   },
   {
+    key: "tool_groups",
+    label: "Use ant-drones and other tools",
+    hint: "Who may sign in to tools through queen. Their roles for tools are set under Access. Leave empty to let anyone with a matching policy sign in.",
+  },
+  {
     key: "service_clients",
     label: "Service clients (Admin)",
     hint: "OAuth client IDs whose client-credentials tokens act as Admin on the admin API.",
@@ -94,9 +101,9 @@ const lines = (s: string) =>
 const sections = [
   { id: "overview", name: "In force", hint: "What applies right now" },
   { id: "conversations", name: "Conversations", hint: "Logging and retention" },
-  { id: "access", name: "Access", hint: "What each group gets" },
-  { id: "sso", name: "Single sign-on", hint: "How queen connects to Keycloak" },
-  { id: "roles", name: "Roles", hint: "Who is Owner, Admin or Viewer" },
+  { id: "user-roles", name: "Tool roles", hint: "What a person may make an agent do" },
+  { id: "access", name: "Access", hint: "Groups, tool access and defaults" },
+  { id: "sso", name: "Single sign-on", hint: "Keycloak, and who may use this console" },
   { id: "ant-code", name: "Ant Code", hint: "Defaults for the app" },
   { id: "email", name: "Email", hint: "Sender and mail server" },
 ] as const;
@@ -116,9 +123,9 @@ export function SettingsPanel({
   catalog: Catalog;
 }) {
   const [params, setParams] = useUrlState();
-  const section: SectionID = sections.some((s) => s.id === params.section)
-    ? (params.section as SectionID)
-    : "overview";
+  // The old Roles page now lives under Single sign-on; keep its links working.
+  const wanted = params.section === "roles" ? "sso" : params.section;
+  const section: SectionID = sections.some((s) => s.id === wanted) ? (wanted as SectionID) : "overview";
   return (
     <div className="settings-layout">
       <nav className="subnav" aria-label="Settings">
@@ -147,6 +154,8 @@ export function SettingsPanel({
       <div className="settings-content">
         {section === "email" ? (
           <EmailPanel canEdit={canEdit} generation={generation} />
+        ) : section === "user-roles" ? (
+          <UserRolesPanel canEdit={canEdit} generation={generation} />
         ) : section === "access" ? (
           <AccessSettings canEdit={canEdit} generation={generation} />
         ) : (
@@ -168,7 +177,7 @@ function GatewaySettings({
   generation,
   catalog,
 }: {
-  section: Exclude<SectionID, "email" | "access">;
+  section: Exclude<SectionID, "email" | "access" | "user-roles">;
   canEdit: boolean;
   generation: number;
   catalog: Catalog;
@@ -224,15 +233,13 @@ function GatewaySettings({
         <ConversationSettings settings={settings} canEdit={canEdit} busy={busy} save={save} />
       ) : null}
       {section === "sso" ? (
-        <SsoSettings
-          key={JSON.stringify(settings.config.sso)}
-          settings={settings}
-          canEdit={canEdit}
-          onSettings={setSettings}
-        />
-      ) : null}
-      {section === "roles" ? (
         <>
+          <SsoSettings
+            key={JSON.stringify(settings.config.sso)}
+            settings={settings}
+            canEdit={canEdit}
+            onSettings={setSettings}
+          />
           <RoleSettings
             key={JSON.stringify(settings)}
             settings={settings}
@@ -535,7 +542,7 @@ const ssoFields: { key: Exclude<SsoField, "client_secret">; label: string; hint:
   {
     key: "groups_claim",
     label: "Groups claim",
-    hint: "The token claim that lists a person’s groups, for the Roles page. A dotted name such as realm_access.roles works.",
+    hint: "The token claim that lists a person’s groups, for the console access below. A dotted name such as realm_access.roles works.",
     placeholder: "groups",
   },
 ];
@@ -793,20 +800,21 @@ function SsoSettings({
   );
 }
 
-type AccessRow = { name: string; tool_access: boolean; policies: string[]; listed: boolean };
-type AccessView = { rows: AccessRow[]; configured: boolean };
+type AccessRow = { name: string; policies: string[]; roles: string[]; tools: boolean; listed: boolean };
+type AccessView = { rows: AccessRow[]; tools_configured: boolean };
 
 /**
- * One row per identity-provider group: may it sign tools in (ant-drones, ant-worker), and which policies
- * give it models. Groups come from the people who sign in (see "Your sign-in" under Roles) and from the
- * policies that name them.
+ * One row per identity-provider group: the tool roles it maps to (optional: roles can also be given to one
+ * person on the People page) and the policies that give it models. Which groups may use tools at all is
+ * chosen under "Roles from SSO" on the Single sign-on page.
  */
 function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation: number }) {
   const [view, setView] = useState<AccessView | null>(null);
+  const roles = useUserRoles(generation);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState("");
-  const [removing, setRemoving] = useState<string | null>(null);
+  const [addRole, setAddRole] = useState("");
 
   useEffect(() => {
     const c = new AbortController();
@@ -821,10 +829,11 @@ function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation:
     return () => c.abort();
   }, [generation]);
 
-  async function change(run: () => Promise<AccessView>) {
+  async function putRoles(name: string, next: string[]) {
     setBusy(true);
     try {
-      setView(await run());
+      setView(await api<AccessView>("/access", { method: "PUT", body: JSON.stringify({ name, roles: next }) }));
+      roles.reload();
       setError("");
       return true;
     } catch (e) {
@@ -834,10 +843,19 @@ function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation:
       setBusy(false);
     }
   }
-  const put = (name: string, tool_access: boolean) =>
-    change(() =>
-      api<AccessView>("/access", { method: "PUT", body: JSON.stringify({ name, tool_access }) }),
-    );
+  async function putDefault(key: "member" | "admin", role: string) {
+    setBusy(true);
+    try {
+      roles.setView(
+        await api<UserRolesView>("/user-roles/defaults", { method: "PUT", body: JSON.stringify({ [key]: role }) }),
+      );
+      setError("");
+    } catch (e) {
+      setError(e instanceof APIError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (!view)
     return (
@@ -850,17 +868,19 @@ function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation:
         ) : null}
       </section>
     );
+  const choices = roles.view?.roles ?? [];
+  const firstRole = addRole || choices.find((r) => r.name === "reader")?.name || choices[0]?.name || "";
   return (
     <section className="panel">
       <PanelHeading
         title="Access by group"
-        description="What each identity-provider group gets. Tool access lets its members sign in to ant-drones and other tools. Policies give them models and limits."
+        description="What each identity-provider group gets as a tool user: the tool roles it maps to, and the policies that give it models and limits. Mapping a group to roles is optional; an administrator can give roles to one person on the People page."
       />
       <ErrorNote error={error} />
-      {!view.configured ? (
+      {!view.tools_configured ? (
         <p className="hint settings-body">
-          No group has tool access yet, so a person can sign a tool in when one of their groups matches a policy.
-          Give a group tool access and that becomes the rule.
+          No group is chosen for tools yet, so a person can sign a tool in when one of their groups matches a policy.
+          Choose the groups under “Roles from SSO” on the Single sign-on page.
         </p>
       ) : null}
       <div className="table-scroll">
@@ -868,9 +888,8 @@ function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation:
           <thead>
             <tr>
               <th>Group</th>
-              <th>Tool access</th>
+              <th>Tool roles</th>
               <th>Policies</th>
-              <th />
             </tr>
           </thead>
           <tbody>
@@ -878,15 +897,18 @@ function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation:
               <tr key={r.name}>
                 <td>
                   <code>{r.name}</code>
+                  {view.tools_configured ? <small>{r.tools ? "May use tools" : "Not chosen for tools"}</small> : null}
                 </td>
                 <td>
-                  <input
-                    type="checkbox"
-                    aria-label={`Tool access for ${r.name}`}
-                    checked={r.tool_access}
-                    disabled={!canEdit || busy}
-                    onChange={(e) => void put(r.name, e.target.checked)}
-                  />
+                  {roles.view ? (
+                    <RolePicker
+                      label={`Tool roles for ${r.name}`}
+                      roles={choices}
+                      value={r.roles}
+                      disabled={!canEdit || busy}
+                      onChange={(next) => void putRoles(r.name, next)}
+                    />
+                  ) : null}
                 </td>
                 <td>
                   {r.policies.length ? (
@@ -897,25 +919,18 @@ function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation:
                         </span>
                       ))}
                     </span>
-                  ) : r.tool_access ? (
+                  ) : r.tools ? (
                     <span className="hint">None: can sign in, cannot call a model</span>
                   ) : (
                     <span className="hint">None</span>
                   )}
                 </td>
-                <td>
-                  {canEdit && r.listed ? (
-                    <button disabled={busy} onClick={() => setRemoving(r.name)}>
-                      Remove
-                    </button>
-                  ) : null}
-                </td>
               </tr>
             ))}
             {!view.rows.length ? (
               <tr>
-                <td colSpan={4}>
-                  <span className="hint">No groups yet. Add the group your people sign in with.</span>
+                <td colSpan={3}>
+                  <span className="hint">No groups yet. Map a group below, or add a policy for it.</span>
                 </td>
               </tr>
             ) : null}
@@ -928,52 +943,70 @@ function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation:
           onSubmit={(e) => {
             e.preventDefault();
             const name = adding.trim();
-            if (name)
-              void put(name, true).then((ok) => {
+            if (name && firstRole)
+              void putRoles(name, [firstRole]).then((ok) => {
                 if (ok) setAdding("");
               });
           }}
         >
-          <label className="field">
-            Add a group with tool access
-            <input
-              value={adding}
-              onChange={(e) => setAdding(e.target.value)}
-              maxLength={200}
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="ai-user"
-            />
-            <small>
-              The name as it appears under “Groups queen read” on the Roles page. A leading “/” is ignored.
-            </small>
-          </label>
+          <div className="split-fields">
+            <label className="field">
+              Map a group to a role
+              <input
+                value={adding}
+                onChange={(e) => setAdding(e.target.value)}
+                maxLength={200}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="ai-user"
+              />
+              <small>
+                The name as it appears under “Groups queen read” on the Single sign-on page. A leading “/” is ignored.
+              </small>
+            </label>
+            <label className="field">
+              Role
+              <select value={firstRole} onChange={(e) => setAddRole(e.target.value)}>
+                {choices.map((x) => (
+                  <option key={x.name} value={x.name}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <div className="actions">
-            <button className="primary" disabled={busy || !adding.trim()}>
+            <button className="primary" disabled={busy || !adding.trim() || !firstRole}>
               Add
             </button>
           </div>
         </form>
       ) : null}
-      {removing ? (
-        <ConfirmDialog
-          title={`Remove ${removing}?`}
-          confirmLabel="Remove"
-          busy={busy}
-          onCancel={() => setRemoving(null)}
-          onConfirm={() =>
-            void change(() =>
-              api<AccessView>(`/access?name=${encodeURIComponent(removing)}`, { method: "DELETE" }),
-            ).then((ok) => {
-              if (ok) setRemoving(null);
-            })
-          }
-        >
-          <p>
-            The group loses tool access. Policies that name it are not changed, and people already signed in keep
-            their sign-in until it ends or is revoked.
+      {roles.view ? (
+        <div className="inline-setting">
+          <strong>Default role</strong>
+          <p className="hint">
+            For a person who may use tools but whose groups map to no role and who has none of their own.
           </p>
-        </ConfirmDialog>
+          <div className="split-fields">
+            {(["member", "admin"] as const).map((k) => (
+              <label className="field" key={k}>
+                {k === "member" ? "Members" : "Admins of queen"}
+                <select
+                  value={roles.view?.defaults[k] ?? "reader"}
+                  disabled={!canEdit || busy}
+                  onChange={(e) => void putDefault(k, e.target.value)}
+                >
+                  {roles.view?.roles.map((x) => (
+                    <option key={x.name} value={x.name}>
+                      {x.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+        </div>
       ) : null}
     </section>
   );
@@ -1203,9 +1236,10 @@ function RoleSettings({ settings, canEdit, busy, save }: Props) {
         title="Roles from SSO"
         description={
           <>
-            Names of groups or roles in the <code>{c.groups_claim || "groups"}</code> claim of the
-            SSO token. Entries here add to those in the config file, which can only be changed
-            there.
+            Which groups or roles in the <code>{c.groups_claim || "groups"}</code> claim of the SSO token
+            may use this console and what they may do there, and which may use ant-drones and other
+            tools. What people may do inside the tools is set under Tool roles and Access. Entries here
+            add to those in the config file, which can only be changed there.
           </>
         }
       />

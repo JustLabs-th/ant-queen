@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, roleLabel, type Role } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { Empty, ErrorNote, PanelHeading } from "./ui";
+import { RolePicker, type UserRolesView } from "./user-roles";
 type User = {
   id: string;
   email: string;
@@ -10,9 +11,66 @@ type User = {
   role: Role;
   can_read_payload: boolean;
 };
+type Resolved = { roles: string[]; sources: { role: string; from: string }[] };
+
+/** A person's roles for tools: what they have and where it came from, and assigning some by hand. */
+function PersonRolesCell({ user, roles, canEdit }: { user: User; roles: UserRolesView["roles"]; canEdit: boolean }) {
+  const [resolved, setResolved] = useState<Resolved | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const c = new AbortController();
+    api<Resolved>(`/users/${user.id}/roles`, { signal: c.signal })
+      .then(setResolved)
+      .catch((e) => {
+        if (!c.signal.aborted) setError(String(e));
+      });
+    return () => c.abort();
+  }, [user.id]);
+  if (error) return <span className="hint">{error}</span>;
+  if (!resolved) return <span className="hint">…</span>;
+  const byHand = resolved.sources.filter((x) => x.from === "person").map((x) => x.role);
+  const from = (role: string) => resolved.sources.find((x) => x.role === role)?.from ?? "";
+  return (
+    <>
+      <span className="chips">
+        {resolved.roles.map((r) => (
+          <span className="chip" key={r}>
+            {r}
+            <span className="chip-source">
+              {from(r) === "person" ? "set by hand" : from(r) === "default" ? "default" : from(r).replace("group:", "group ")}
+            </span>
+          </span>
+        ))}
+      </span>
+      {canEdit ? (
+        <RolePicker
+          label={`Roles set by hand for ${user.email || user.subject}`}
+          roles={roles}
+          value={byHand}
+          disabled={busy}
+          onChange={(next) => {
+            setBusy(true);
+            api<Resolved>(`/users/${user.id}/roles`, { method: "PUT", body: JSON.stringify({ roles: next }) })
+              .then(setResolved)
+              .catch((e) => setError(String(e)))
+              .finally(() => setBusy(false));
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState("");
+  const [roles, setRoles] = useState<UserRolesView["roles"]>([]);
+  useEffect(() => {
+    api<UserRolesView>("/user-roles")
+      .then((v) => setRoles(v.roles))
+      .catch(() => {});
+  }, []);
   useEffect(() => {
     const c = new AbortController();
     api<User[]>("/users", { signal: c.signal })
@@ -54,6 +112,7 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
               <th>User</th>
               <th>Role</th>
               <th>Payload access</th>
+              <th>Roles for tools</th>
             </tr>
           </thead>
           <tbody>
@@ -85,6 +144,9 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
                     disabled={!canEdit || u.id === currentID}
                     onChange={(e) => update(u, { can_read_payload: e.target.checked })}
                   />
+                </td>
+                <td>
+                  <PersonRolesCell user={u} roles={roles} canEdit={canEdit} />
                 </td>
               </tr>
             ))}

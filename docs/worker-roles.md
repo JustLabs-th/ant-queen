@@ -136,7 +136,7 @@ Signing in to a tool and getting a role are separate questions, answered in this
 (`login-broker.md` has the sign-in side):
 
 1. **May this person use tools at all?** The **tool access** gate. A person passes if one of their IdP groups
-   (or roles) is listed with *tool access* on the Access page (below). If none is, queen issues no token and
+   (or roles) is in the *use tools* list under **Roles from SSO** on the Single sign-on page (`tool_groups`). If none is, queen issues no token and
    says why. This is not the same as having a role: it is the question "is this person meant to use
    ant-drones".
 2. **Which user role do they get?** Queen maps their groups to user roles with the table on the Access page
@@ -155,26 +155,36 @@ the exception.
 
 ### One page for a group: Access
 
-> **Built so far (Access, step 1):** the *tool access* gate and the Access page with its tool-access and policies
-> columns, and policies that list their groups (`policies.groups`, `access_groups`, migration 00020). Not built
-> yet: the user-role column and the group-to-role mapping, the default role, and the Admin UI role column.
-> Until some group has tool access, signing a tool in needs a matching policy, as before.
+> **Built (Access and Tool roles):** the *tool access* gate (the "use tools" list under Roles from SSO, setting
+> `tool_groups`), the Access page, policies that list their groups (migration 00020; the per-group flag it first
+> added was dropped by migration 00022), and Tool roles: the roles themselves, the group-to-role mapping, the two defaults
+> (members and admins of queen), roles given to one person on the People page, and a preview (migration 00021).
+> Not built: ant-drones using the role (it is stored and worked out at queen but nothing filters tools by it
+> yet), and the "member" class that may not open this console. Until some group is chosen for tools, signing a tool
+> in needs a matching policy, as before.
 
-Today a group's settings are spread over three places: Policies (models and limits), Roles (Admin UI role)
-and, soon, user roles. They all key on the same IdP group, so they get one page. **Settings → Access**, one
-row per group:
+Two questions are asked about the same IdP group, and they live on two pages because they have two audiences:
+
+| Page | Question | Audience |
+|---|---|---|
+| **Settings → Single sign-on** | *Who may use this admin console, and as what* (Owner, Admin, may read conversations, service clients), and *which groups may use tools at all*. All in one list under "Roles from SSO". Sits next to the connection to the identity provider and the "Your sign-in" panel that shows the claims. | People who run queen |
+| **Settings → Access** | *What a tool user gets:* the tool roles a group maps to (optional) and the policies that give it models. One row per group. | People who use ant-drones and workers |
+| **Settings → Tool roles** | *What a tool role allows.* The roles themselves. | Owners |
+
+**Settings → Access**, one row per group:
 
 | Column | Meaning |
 |---|---|
 | Group | The IdP group or role name, as the "Your sign-in" panel shows it |
-| Tool access | Whether this group passes gate 1 |
-| Policy | Which models and limits its members get (a policy, see below) |
-| User role | Which role in ant-drones and on agents |
-| Admin UI role | Owner, Admin, Viewer, or none (today's Roles page) |
+| Tool roles | Which roles it maps to; may stay empty, because an administrator may give some roles by hand |
+| Policies | Which models and limits its members get (a policy, see below) |
 
-Each column can stay empty; an empty cell means "nothing from this group". The page also shows the preview
-("a person in groups A and B would get ..."), which the Roles page has today, and warns about gaps: a group
-with tool access and no policy ("can sign in, cannot call a model"), or a policy no group uses.
+Below the table, **default roles**: one for members and one for admins of queen, for a person who passed
+gate 1 and has no role from a group or by hand. A person's roles are worked out when they are asked for (hand,
+then groups, then default), so changing a default moves everyone still on it at once.
+
+The page warns about gaps: a group chosen for tools and no policy ("can sign in, cannot call a model"), or a
+policy no group uses. A person's roles, and where each came from, are on the People page.
 
 **What changes for Policies.** A policy is found today by its **name being equal to a group name**, which
 is also what makes a policy the sign-in gate. Under this design:
@@ -182,7 +192,7 @@ is also what makes a policy the sign-in gate. Under this design:
 - A policy becomes a named set of models and limits that **lists the groups it applies to** (many groups to
   one policy, and one group may add a second policy; the existing merge rules apply). It no longer has to be
   named like the group.
-- A policy is no longer the sign-in gate. Gate 1 is *tool access*. A person may pass it and still have no
+- A policy is no longer the sign-in gate. Gate 1 is the *use tools* list. A person may pass it and still have no
   policy, which means they can sign in and cannot call a model; the Access page warns about it, and the
   tool says so.
 - Existing policies keep working with no migration: a policy with no group list matches the group of the same
@@ -197,7 +207,7 @@ it works like `users.granted_role` does for the Admin UI role: it follows the co
 changes it by hand.
 
 1. When queen creates a person's row (the same place for a browser sign-in and for a token from ant-drones,
-   which already share one provisioning path), the person has passed the **tool access** gate, and they get
+   which already share one provisioning path), the person has passed the **use tools** gate, and they get
    **no user role from any group mapping**, queen binds them to the default role as a `user` binding with
    `source = 'default'`.
 2. A binding with `source = 'default'` **follows the default**: if the Owner later changes
@@ -352,7 +362,7 @@ and `workers.agent_role` an *agent* role, checked in Go when saved and by a trig
 
 ## Open questions
 
-- **Tool access by group or by role claim?** Keycloak sends realm roles (`realm_access.roles`) and groups
+- **Use-tools list by group or by role claim?** Keycloak sends realm roles (`realm_access.roles`) and groups
   (paths). The table should accept either, as the Roles page does through "Groups claim"; mixing two claims
   needs the multi-claim support listed in `sso-setup.md`.
 - **Direct mode** (an IdP role named like a queen role is that role): useful, but it lets whoever administers

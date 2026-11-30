@@ -1,55 +1,65 @@
 package httptransport
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
 
+	"ant-queen/internal/identity"
 	"ant-queen/internal/store"
 )
 
-// The Access page: one row per IdP group, saying what the group gets. Today that is tool access (may
-// sign tools in) and the policies that apply to it; user roles and Admin UI roles join the row later
-// (docs/worker-roles.md, "One page for a group: Access").
+// The Access page: one row per IdP group, saying what the group gets as a tool user: its tool roles and the
+// policies (models and limits) that apply to it. Which groups may use tools at all is chosen under "Roles from
+// SSO" on the Single sign-on page, next to the console roles (docs/worker-roles.md).
 
 type accessRow struct {
-	Name       string   `json:"name"`
-	ToolAccess bool     `json:"tool_access"`
-	Policies   []string `json:"policies"`
-	// Listed is true when an Owner added the group to this page; false for a group known only because a
-	// policy names it.
+	Name     string   `json:"name"`
+	Policies []string `json:"policies"`
+	// Roles are the tool roles this group maps to.
+	Roles []string `json:"roles"`
+	// Tools is whether the group is allowed to use tools (chosen under Roles from SSO).
+	Tools bool `json:"tools"`
+	// Listed is true when an Owner mapped the group to roles here; false for a group known only because a
+	// policy names it or it is allowed to use tools.
 	Listed bool `json:"listed"`
 }
 
 type accessView struct {
 	Rows []accessRow `json:"rows"`
-	// Configured is whether any group has tool access. Until one has, signing a tool in needs a policy
-	// match, as before the page existed.
-	Configured bool `json:"configured"`
+	// ToolsConfigured is whether any group is allowed to use tools. Until one is, signing a tool in needs a
+	// policy match.
+	ToolsConfigured bool `json:"tools_configured"`
 }
 
 func (a *Admin) accessView(r *http.Request) (accessView, error) {
-	groups, e := a.Store.AccessGroups(r.Context())
-	if e != nil {
-		return accessView{}, e
-	}
 	policies, e := a.Store.Policies(r.Context())
 	if e != nil {
 		return accessView{}, e
 	}
+	bound, e := a.Store.RoleBindings(r.Context(), "group")
+	if e != nil {
+		return accessView{}, e
+	}
+	var toolGroups []string
+	if a.Auth != nil {
+		toolGroups = a.Auth.ToolGroups(r.Context())
+	}
 	rows := map[string]*accessRow{}
 	row := func(name string) *accessRow {
 		if rows[name] == nil {
-			rows[name] = &accessRow{Name: name, Policies: []string{}}
+			rows[name] = &accessRow{Name: name, Policies: []string{}, Roles: []string{}}
 		}
 		return rows[name]
 	}
-	view := accessView{}
-	for _, g := range groups {
-		x := row(g.Name)
-		x.ToolAccess, x.Listed = g.ToolAccess, true
-		view.Configured = view.Configured || g.ToolAccess
+	for g, roles := range bound {
+		x := row(g)
+		x.Roles, x.Listed = roles, true
+	}
+	for _, g := range toolGroups {
+		row(strings.TrimPrefix(g, "/")).Tools = true
 	}
 	for _, p := range policies {
 		if strings.HasPrefix(p.Name, "client:") {
@@ -66,7 +76,7 @@ func (a *Admin) accessView(r *http.Request) (accessView, error) {
 			}
 		}
 	}
-	view.Rows = make([]accessRow, 0, len(rows))
+	view := accessView{ToolsConfigured: len(toolGroups) > 0, Rows: make([]accessRow, 0, len(rows))}
 	for _, x := range rows {
 		sort.Strings(x.Policies)
 		view.Rows = append(view.Rows, *x)
@@ -85,9 +95,12 @@ func (a *Admin) Access(w http.ResponseWriter, r *http.Request) {
 	respond(w, v)
 }
 
-// PutAccess sets what a group gets (Owner). It adds the group to the page if it is not there.
+// PutAccess sets the tool roles a group maps to (Owner). An empty list removes the mapping.
 func (a *Admin) PutAccess(w http.ResponseWriter, r *http.Request) {
-	var in store.AccessGroup
+	var in struct {
+		Name  string   `json:"name"`
+		Roles []string `json:"roles"`
+	}
 	if !decode(w, r, &in) {
 		return
 	}
@@ -96,39 +109,20 @@ func (a *Admin) PutAccess(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), 400)
 		return
 	}
-	in.Name = names[0]
-	target := in.Name
-	if in.ToolAccess {
-		target += " tool_access=on"
-	} else {
-		target += " tool_access=off"
-	}
-	if !a.audit(w, r, "access.put", target) {
+	if len(in.Roles) > 20 {
+		http.Error(w, "at most 20 roles", 400)
 		return
 	}
-	if a.Store.PutAccessGroup(r.Context(), in) != nil {
+	if !a.audit(w, r, "access.put", names[0]+" roles="+strings.Join(in.Roles, ",")) {
+		return
+	}
+	switch e := a.Store.SetBindings(r.Context(), "group", names[0], in.Roles, identity.From(r.Context()).ID); {
+	case errors.Is(e, store.ErrNotFound):
+		http.Error(w, e.Error(), 400)
+		return
+	case e != nil:
 		http.Error(w, "access update failed", 503)
 		return
 	}
 	a.Access(w, r)
-}
-
-// DeleteAccess removes a group from the page (Owner). Policies that name it are not touched.
-func (a *Admin) DeleteAccess(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("name")), "/")
-	if name == "" {
-		http.Error(w, "name required", 400)
-		return
-	}
-	if !a.audit(w, r, "access.delete", name) {
-		return
-	}
-	switch e := a.Store.DeleteAccessGroup(r.Context(), name); e {
-	case nil:
-		a.Access(w, r)
-	case store.ErrNotFound:
-		http.NotFound(w, r)
-	default:
-		http.Error(w, "access update failed", 503)
-	}
 }
