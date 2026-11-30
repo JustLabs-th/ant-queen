@@ -44,6 +44,18 @@ Code: `internal/store/sso.go`, `internal/identity/connection.go`, `internal/tran
 `SsoSettings` component in `web/src/components/gateway-settings.tsx`; tests in
 `tests/integration/sso_settings_test.go`.
 
+## Step 1b: see your claims and try the role mapping (built)
+
+Settings → Roles has a "Your sign-in" panel. At each browser sign-in queen keeps one snapshot of what the
+identity provider sent (`users.last_claims`, migration 00018): the groups it read from the groups claim, every
+other claim from the ID and access tokens (noise such as `nonce`, `exp`, `sid` left out, long values cut), and
+the claims that hold a list of strings, which are the candidates for the groups claim. A person sees only their
+own snapshot (`GET /admin/api/me/claims`). "Try the role mapping" (`POST /admin/api/roles/preview`) applies the
+saved mapping to the person's own groups or to groups typed in, and says which entries matched.
+
+Not covered: sign-ins by desktop token (device code) keep no snapshot; an Owner cannot look at someone else's
+claims; the preview ignores edits that are not saved yet.
+
 ## Step 2: first-run setup and mode switch
 
 Goal: a customer installs queen with no SSO, signs in nowhere, and turns SSO on from the page.

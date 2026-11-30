@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -207,8 +208,8 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	groups := groupsFrom(all, cfg.GroupsClaim)
 	// Keycloak puts realm_access / resource_access roles in the access token, not the ID token.
 	// The access token comes straight from the token endpoint; verify it anyway before trusting it.
+	var atClaims map[string]json.RawMessage
 	if at, e := prov.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(r.Context(), tok.AccessToken); e == nil {
-		var atClaims map[string]json.RawMessage
 		if at.Subject == id.Subject && at.Claims(&atClaims) == nil {
 			for _, g := range groupsFrom(atClaims, cfg.GroupsClaim) {
 				if !slices.Contains(groups, g) {
@@ -224,6 +225,10 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := u.ID
+	// Best effort: a snapshot that cannot be saved must not stop anyone signing in.
+	if e := a.Store.SaveClaims(r.Context(), uid, snapshot(all, atClaims, groups, cfg.GroupsClaim)); e != nil {
+		slog.Warn("could not save the sign-in claims", "error", e)
+	}
 	session := store.ID() + store.ID()
 	_, e = a.Store.DB.Exec(r.Context(), `INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '8 hours')`, store.Hash(session), uid)
 	if e != nil {

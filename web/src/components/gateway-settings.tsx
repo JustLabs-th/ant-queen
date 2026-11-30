@@ -229,13 +229,16 @@ function GatewaySettings({
         />
       ) : null}
       {section === "roles" ? (
-        <RoleSettings
-          key={JSON.stringify(settings)}
-          settings={settings}
-          canEdit={canEdit}
-          busy={busy}
-          save={save}
-        />
+        <>
+          <RoleSettings
+            key={JSON.stringify(settings)}
+            settings={settings}
+            canEdit={canEdit}
+            busy={busy}
+            save={save}
+          />
+          <SignInClaims generation={generation} />
+        </>
       ) : null}
       {section === "ant-code" ? (
         <ClientSettingsCard
@@ -784,6 +787,210 @@ function SsoSettings({
         </ConfirmDialog>
       ) : null}
     </>
+  );
+}
+
+type MyClaims =
+  | { available: false; reason: string }
+  | {
+      available: true;
+      at: string | null;
+      snapshot: {
+        groups_claim: string;
+        groups: string[];
+        claims: Record<string, { from: "id" | "access"; value: unknown }>;
+        candidates: string[];
+      };
+    };
+type Preview = {
+  groups: string[];
+  result: {
+    role: string;
+    can_read_payload: boolean;
+    managed: boolean;
+    owner_matches: string[];
+    admin_matches: string[];
+    payload_matches: string[];
+    by_subject: boolean;
+  };
+};
+
+const shown = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+
+/**
+ * What the identity provider sent when you last signed in, and a way to try the role mapping on it
+ * (or on groups you type) before relying on it. It shows only your own sign-in.
+ */
+function SignInClaims({ generation }: { generation: number }) {
+  const [mine, setMine] = useState<MyClaims | null>(null);
+  const [error, setError] = useState("");
+  const [typed, setTyped] = useState("");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const c = new AbortController();
+    api<MyClaims>("/me/claims", { signal: c.signal })
+      .then((v) => {
+        setMine(v);
+        setError("");
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) setError(String(e));
+      });
+    return () => c.abort();
+  }, [generation]);
+
+  async function tryIt(groups: string[]) {
+    setBusy(true);
+    try {
+      setPreview(
+        await api<Preview>("/roles/preview", { method: "POST", body: JSON.stringify({ groups }) }),
+      );
+      setError("");
+    } catch (e) {
+      setError(e instanceof APIError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const snap = mine && mine.available ? mine.snapshot : null;
+  const names = snap ? Object.keys(snap.claims).sort() : [];
+  const roleName: Record<string, string> = { owner: "Owner", admin: "Admin", viewer: "Viewer" };
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Your sign-in"
+        description="What the identity provider sent when you last signed in. Use it to see which claim holds your groups and which names to enter above. Only you can see this."
+      />
+      <div className="settings-body">
+        <ErrorNote error={error} />
+        {!mine && !error ? (
+          <p role="status" className="loading">
+            Loading…
+          </p>
+        ) : null}
+        {mine && !mine.available ? <p className="hint">{mine.reason}</p> : null}
+        {snap ? (
+          <>
+            <div>
+              <strong>Groups queen read</strong>{" "}
+              <small>
+                from the <code>{snap.groups_claim}</code> claim
+                {mine && mine.available && mine.at ? `, at your sign-in on ${new Date(mine.at).toLocaleString()}` : ""}
+              </small>
+              <p>
+                {snap.groups.length ? (
+                  <span className="chips">
+                    {snap.groups.map((g) => (
+                      <span className="chip" key={g}>
+                        {g}
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="hint">
+                    None. The token has no <code>{snap.groups_claim}</code> claim with groups in it.
+                    {snap.candidates.length
+                      ? " Claims that hold a list and could be the right one are named below."
+                      : " Ask the identity provider’s administrator to add a groups mapper to the client."}
+                  </span>
+                )}
+              </p>
+              {snap.candidates.length ? (
+                <p>
+                  <small>Claims that hold a list:</small>{" "}
+                  <span className="chips">
+                    {snap.candidates.map((n) => (
+                      <span className="chip" key={n}>
+                        {n}
+                        {n === snap.groups_claim ? <span className="chip-source">in use</span> : null}
+                      </span>
+                    ))}
+                  </span>
+                  <br />
+                  <small>
+                    To read groups from another claim, change “Groups claim” under Single sign-on.
+                  </small>
+                </p>
+              ) : null}
+            </div>
+            <div>
+              <strong>Try the role mapping</strong>
+              <p className="hint">
+                Uses the role mapping that is saved, not edits above you have not saved yet.
+              </p>
+              <div className="actions">
+                <button disabled={busy} onClick={() => void tryIt([])}>
+                  With my groups
+                </button>
+              </div>
+              <label className="field">
+                Or groups you type, one per line
+                <textarea
+                  rows={3}
+                  value={typed}
+                  spellCheck={false}
+                  onChange={(e) => setTyped(e.target.value)}
+                  placeholder="finance&#10;org-admins"
+                />
+              </label>
+              <div className="actions">
+                <button disabled={busy || !lines(typed).length} onClick={() => void tryIt(lines(typed))}>
+                  With these groups
+                </button>
+              </div>
+              {preview ? (
+                <p role="status">
+                  <strong>{roleName[preview.result.role] ?? preview.result.role}</strong>
+                  {preview.result.can_read_payload ? ", may read conversations" : ", may not read conversations"}.{" "}
+                  <small>
+                    {[
+                      ["Owner", preview.result.owner_matches],
+                      ["Admin", preview.result.admin_matches],
+                      ["Read conversations", preview.result.payload_matches],
+                    ]
+                      .filter(([, m]) => (m as string[]).length)
+                      .map(([n, m]) => `${n}: ${(m as string[]).join(", ")}`)
+                      .join(" · ") ||
+                      (preview.result.by_subject
+                        ? "Matched by account, not by group."
+                        : "No group matched, so this is the default.")}
+                  </small>
+                </p>
+              ) : null}
+            </div>
+            <details>
+              <summary>All claims in your token ({names.length})</summary>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Claim</th>
+                      <th>Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {names.map((n) => (
+                      <tr key={n}>
+                        <td>
+                          <code>{n}</code>
+                          <small>{snap.claims[n].from === "id" ? "ID token" : "access token"}</small>
+                        </td>
+                        <td>
+                          <code>{shown(snap.claims[n].value)}</code>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </>
+        ) : null}
+      </div>
+    </section>
   );
 }
 

@@ -127,6 +127,8 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/audit", a.Audit)
 			r.Get("/users", a.Users)
 			r.Get("/settings", a.Settings)
+			r.Get("/me/claims", a.MyClaims)
+			r.Post("/roles/preview", a.PreviewRoles)
 			r.Get("/email", a.Email)
 			r.Get("/workers", a.Workers)
 			r.Get("/worker-access", a.WorkerAccess)

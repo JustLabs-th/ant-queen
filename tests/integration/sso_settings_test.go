@@ -129,3 +129,61 @@ func TestSSOSettingsAreOwnerOnly(t *testing.T) {
 		}
 	}
 }
+
+// An Owner sees the claims their identity provider sent at sign-in, and can ask what role a set of
+// groups would get, before touching the role mapping.
+func TestSSOClaimsAndRolePreview(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	m.setGroups("/org-admins", "/finance")
+	admin, status := oidcLogin(t, f, m)
+	if status != 303 {
+		t.Fatal("login", status)
+	}
+
+	code, body := ownerCall(t, f, admin, "GET", "/admin/api/me/claims", "")
+	if code != 200 || !strings.Contains(body, `"available":true`) {
+		t.Fatalf("claims: %d %s", code, body)
+	}
+	var got struct {
+		Snapshot struct {
+			GroupsClaim string                    `json:"groups_claim"`
+			Groups      []string                  `json:"groups"`
+			Claims      map[string]map[string]any `json:"claims"`
+			Candidates  []string                  `json:"candidates"`
+		} `json:"snapshot"`
+	}
+	if e := json.Unmarshal([]byte(body), &got); e != nil {
+		t.Fatal(e)
+	}
+	s := got.Snapshot
+	if s.GroupsClaim != "groups" || len(s.Groups) != 2 || s.Groups[0] != "org-admins" {
+		t.Fatalf("groups: %+v", s)
+	}
+	if _, ok := s.Claims["email"]; !ok {
+		t.Errorf("email claim missing: %v", s.Claims)
+	}
+	for _, noisy := range []string{"nonce", "exp", "iat"} {
+		if _, ok := s.Claims[noisy]; ok {
+			t.Errorf("%s should be left out", noisy)
+		}
+	}
+	if len(s.Candidates) != 1 || s.Candidates[0] != "groups" {
+		t.Errorf("candidates: %v", s.Candidates)
+	}
+
+	// Own groups, no body: an Admin group member is an Admin.
+	code, body = ownerCall(t, f, admin, "POST", "/admin/api/roles/preview", `{}`)
+	if code != 200 || !strings.Contains(body, `"role":"admin"`) || !strings.Contains(body, `"admin_matches":["org-admins"]`) {
+		t.Fatalf("own preview: %d %s", code, body)
+	}
+	// Typed groups.
+	code, body = ownerCall(t, f, admin, "POST", "/admin/api/roles/preview", `{"groups":["/org-owners"]}`)
+	if code != 200 || !strings.Contains(body, `"role":"owner"`) {
+		t.Fatalf("owner preview: %d %s", code, body)
+	}
+	code, body = ownerCall(t, f, admin, "POST", "/admin/api/roles/preview", `{"groups":["nobody"]}`)
+	if code != 200 || !strings.Contains(body, `"role":"viewer"`) || !strings.Contains(body, `"can_read_payload":false`) {
+		t.Fatalf("viewer preview: %d %s", code, body)
+	}
+}
