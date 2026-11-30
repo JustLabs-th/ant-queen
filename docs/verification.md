@@ -1,5 +1,13 @@
 # Verification · 2026-11-01
 
+## Worker link deploy · 2026-11-30
+
+- Deployed `482ae93` (worker link relay, migration `00017_workers.sql`, Workers page in the Admin UI) to `jmagent@192.168.100.13`. Previous version: `2d6863b`. Gateway and web images `ant-queen-gateway:482ae93` and `ant-queen-web:482ae93` were built from `git archive HEAD` and loaded with `docker save | ssh docker load`.
+- Before the switch: PostgreSQL dump `~/ant-queen/updates/482ae93/pre-deploy-gateway.sql.gz` (gzip test passed), `env.before`, and a copy of `compose.override.yaml`. The web-only override (`ant-queen-web:2d6863b-srt`) was moved to `updates/482ae93/compose.override.yaml.removed`, because the SRT login label is now in the source and `VERSION` selects both images. Rollback: set `VERSION=2d6863b` in `.env` and run `docker compose up -d`; to get the SRT web image back, restore the override file.
+- After `docker compose up -d`: gateway, worker and web run `482ae93`, the migration reached version 17, `workers` exists and is empty, `/readyz` 200, `/admin` 200, `/admin/api/workers` and `/v1/link/control` 401 without credentials, no errors in the gateway or worker log.
+- Local checks before the deploy: relay unit and handler tests, the link integration tests against a throwaway PostgreSQL, `pnpm typecheck`, and the Workers page in a browser (enrollment token, grant form). `go test -race` was not run (no cgo on the build machine), and four archive integration tests fail on Windows with a directory-sync error that predates this change.
+- Not checked: a WebSocket through the production proxy (nginx/Coolify question still open), an SSO sign-in to the Workers page, and a real worker connecting; none exists yet.
+
 ## send_as_me guidance deploy · 2026-11-30
 
 - Deployed `2d6863b` to `jmagent@192.168.100.13`: the `send_as_me` guidance in the `email__send` tool description (`internal/gateway/email.go`) and the reworded default-sender help text in Settings → Email. Previous version: `c387b0b`.
@@ -80,3 +88,9 @@ The following additions were verified against the local mock-provider preview:
 - Preview schema was preserved during backend reload, and migration 3 adds request operation/first-output fields without deleting request records. The public preview continues on port 18080 with simulated providers and optional SSO disabled.
 
 Playground credentials remain in component memory; copied cURL uses an environment variable. Opening a captured request in Playground does not send it until Run is pressed. No paid model calls, external IdP changes or production deployment were performed.
+## 2026-11-30 SRT sign-in
+
+- Production web runs `ant-queen-web:2d6863b-srt`, built from deployed revision `2d6863b` with the login label changed to SRT. The host's `compose.override.yaml` selects only the web image.
+- An anonymous browser confirmed the SRT link, no password form, and navigation to Keycloak. Keycloak confirmed that `/Digital Transformation/FA` inherits `ant-queen-admin` through the shared `admin` role. An authenticated FA session was not exercised.
+- To roll back the web release, move the web-only override out of the Compose directory and recreate the web service from the original Compose file.
+
