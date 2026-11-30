@@ -54,6 +54,8 @@ type Settings struct {
 	// ConnectorCapture stores connector tool arguments and results with each /v1/mcp call
 	// (sealed when capture_encryption is on). Off by default: only who called what, and the outcome.
 	ConnectorCapture bool `json:"connector_capture"`
+	// DefaultDriveLabel is the worker label everyone may drive without a grant (docs/worker-link.md, section 7).
+	DefaultDriveLabel string `json:"default_drive_label"`
 }
 
 // captureEncryptedSQL is the current capture mode as an SQL expression: on unless an
@@ -114,6 +116,8 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.Client
 		case ConnectorCaptureKey:
 			target = &out.ConnectorCapture
+		case DefaultDriveLabelKey:
+			target = &out.DefaultDriveLabel
 		default:
 			continue
 		}

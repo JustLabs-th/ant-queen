@@ -33,6 +33,15 @@ type Config struct {
 	MaxRetries      int                 `yaml:"max_retries" json:"max_retries"`
 	// Email turns on the built-in email__send tool; without it the tool does not exist.
 	Email *mailer.Config `yaml:"email" json:"email"`
+	// Link configures the worker link (docs/worker-link.md).
+	Link Link `yaml:"link" json:"link"`
+}
+
+// Link settings for the relay between ant-drones and ant-worker.
+type Link struct {
+	// TrustForwarded reads a worker's address from X-Forwarded-For (set it when queen is behind a proxy).
+	// The address is only shown to Admins as "last seen from"; no decision depends on it.
+	TrustForwarded bool `yaml:"trust_forwarded" json:"trust_forwarded"`
 }
 type Auth struct {
 	Mode            string   `yaml:"mode" json:"mode"`

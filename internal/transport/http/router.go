@@ -17,6 +17,7 @@ import (
 	"ant-queen/internal/config"
 	"ant-queen/internal/gateway"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/link"
 	"ant-queen/internal/quota"
 	"ant-queen/internal/store"
 )
@@ -29,7 +30,17 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	if c.Auth.Mode == "oidc" && auth != nil {
 		g.Tokens = auth // /v1 also accepts IdP access tokens, limited by group policies
 	}
-	a := Admin{s, c, archive, g.Mail}
+	// The worker link (docs/worker-link.md). It needs the database, so tests that pass none get no link.
+	var lk *link.Handler
+	if s != nil {
+		var people link.People
+		if c.Auth.Mode == "oidc" && auth != nil {
+			people = auth
+		}
+		lk = link.New(s, people)
+		lk.TrustForwarded = c.Link.TrustForwarded
+	}
+	a := Admin{s, c, archive, g.Mail, lk}
 	r.Use(middleware.Recoverer)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -70,6 +81,13 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Get("/auth/callback", auth.Callback)
 	r.Post("/auth/backchannel-logout", auth.BackchannelLogout)
 	r.With(auth.Middleware, auth.CSRF).Post("/auth/logout", auth.Logout)
+	// Workers enrol and dial in, ant-drones drives them. Each authenticates inside its own handler, so none
+	// of these sits behind the browser session middleware.
+	if lk != nil {
+		r.Post("/v1/link/enroll", lk.Enroll)
+		r.Get("/v1/link/worker", lk.Worker)
+		r.Get("/v1/link/control", lk.Control)
+	}
 	r.Get("/v1/models", g.Models)
 	r.Get("/v1/client-config", g.ClientConfig)
 	r.HandleFunc("/v1/mcp", g.MCP)
@@ -106,6 +124,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/users", a.Users)
 			r.Get("/settings", a.Settings)
 			r.Get("/email", a.Email)
+			r.Get("/workers", a.Workers)
+			r.Get("/worker-access", a.WorkerAccess)
+			r.Delete("/worker-access/{id}", a.RevokeWorkerAccess)
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Put("/settings", a.PutSettings)
@@ -117,6 +138,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 				r.Put("/connectors/{name}", a.PutConnector)
 				r.Delete("/connectors/{name}", a.DeleteConnector)
 				r.Patch("/users/{id}", a.UpdateUser)
+				r.Post("/workers/enrollments", a.CreateEnrollment)
+				r.Post("/workers/{id}/revoke", a.RevokeWorker)
+				r.Post("/worker-access", a.GrantWorkerAccess)
 			})
 		})
 	})

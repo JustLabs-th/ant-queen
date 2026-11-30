@@ -6,6 +6,7 @@ import { hrefWith, useUrlState, type ParamPatch } from "@/lib/url-state";
 import { ConnectorsPanel, KeysPanel, ModelsPanel, ProvidersPanel } from "./settings";
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
+import { WorkersPanel } from "./workers";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
 import { PoliciesPanel } from "./policies";
@@ -20,6 +21,7 @@ type View =
   | "keys"
   | "policies"
   | "people"
+  | "workers"
   | "audit"
   | "providers"
   | "models"
@@ -48,6 +50,10 @@ const pages: Record<View, { name: string; description: string }> = {
     description: "Which SSO groups and service clients can call models with their own token.",
   },
   people: { name: "People", description: "Accounts appear here after their first SSO sign-in." },
+  workers: {
+    name: "Workers",
+    description: "Edge machines that run an ant-worker, and who may drive them.",
+  },
   audit: {
     name: "Audit log",
     description: "Administrative actions and payload access, newest first.",
@@ -69,7 +75,7 @@ const pages: Record<View, { name: string; description: string }> = {
 };
 const groups: { name: string; views: View[]; admin?: boolean }[] = [
   { name: "Traffic", views: ["overview", "requests", "playground"] },
-  { name: "Access", views: ["keys", "policies", "people", "audit"], admin: true },
+  { name: "Access", views: ["keys", "policies", "people", "workers", "audit"], admin: true },
   { name: "Setup", views: ["providers", "models", "connectors"] },
   { name: "Settings", views: ["settings"], admin: true },
 ];
@@ -138,7 +144,7 @@ export function Dashboard() {
         <h1>Sign in to Ant Queen</h1>
         <p>Use your organization’s single sign-on to manage the gateway.</p>
         <a className="button primary" href="/auth/login">
-          Continue with SSO
+          SRT
         </a>
       </main>
     );
@@ -303,6 +309,8 @@ export function Dashboard() {
             <SettingsPanel canEdit={owner} generation={generation} catalog={catalog} />
           ) : view === "people" ? (
             <UsersPanel key={generation} currentID={me.id} canEdit={owner} />
+          ) : view === "workers" ? (
+            <WorkersPanel canEdit={owner} generation={generation} />
           ) : (
             <AuditPanel key={generation} />
           )}

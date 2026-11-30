@@ -21,6 +21,7 @@ import (
 	"ant-queen/internal/config"
 	"ant-queen/internal/gateway"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/link"
 	"ant-queen/internal/store"
 )
 
@@ -30,6 +31,8 @@ type Admin struct {
 	Archive capture.Archive
 	// Mail is the gateway's, so what is saved here is what the email tool uses.
 	Mail *gateway.MailSource
+	// Link is the worker relay, which knows which workers are connected.
+	Link *link.Handler
 }
 
 func respond(w http.ResponseWriter, v any) {
@@ -764,6 +767,7 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 		ServiceClients    *[]string             `json:"service_clients"`
 		Client            *store.ClientSettings `json:"client"`
 		ConnectorCapture  *bool                 `json:"connector_capture"`
+		DefaultDriveLabel *string               `json:"default_drive_label"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -816,6 +820,17 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 			action = "settings.connector_capture_on"
 		}
 		changes = append(changes, change{store.ConnectorCaptureKey, action, fmt.Sprint(*in.ConnectorCapture), *in.ConnectorCapture})
+	}
+	if in.DefaultDriveLabel != nil {
+		label := strings.TrimSpace(*in.DefaultDriveLabel)
+		var v any = label
+		if label == "" {
+			v = nil
+		} else if !store.ValidLabel(label) {
+			http.Error(w, "default_drive_label is a worker label: letters, digits, dot, dash and underscore", 400)
+			return
+		}
+		changes = append(changes, change{store.DefaultDriveLabelKey, "settings.default_drive_label", label, v})
 	}
 	if in.Client != nil {
 		c, e := a.cleanClient(r.Context(), *in.Client)

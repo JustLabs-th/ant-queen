@@ -943,6 +943,16 @@ pre {
 .split-main {
   flex: 999 1 640px;
 }
+/* Several panels stacked in the main column (Workers, then who may drive them). */
+.stack-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.inline-setting {
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--line);
+}
 .side-panel {
   flex: 1 1 360px;
   padding: 18px 20px 22px;
