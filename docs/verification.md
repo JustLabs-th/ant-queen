@@ -1,5 +1,12 @@
 # Verification · 2026-11-01
 
+## SSO settings page deploy · 2026-11-30
+
+- Deployed `b21147c` (Settings → Single sign-on, read-only) to `jmagent@192.168.100.13`. Previous version: `482ae93`. The page shows the issuer, client ID, redirect URI, token audience, desktop client ID, groups claim and discovery URL; `/admin/api/settings` returns only whether a client secret is set, never its value.
+- Gateway and web images `ant-queen-gateway:b21147c` and `ant-queen-web:b21147c` were built from `git archive HEAD` and loaded with `docker save | ssh docker load`. The previous `.env` is kept as `env.before` in `~/ant-queen/updates/b21147c/`. Rollback: set `VERSION=482ae93` in `.env` and run `docker compose up -d`.
+- After `docker compose up -d`: gateway, worker and web run `b21147c`, `/readyz`, `/admin` and `/.well-known/ant-queen` return 200, no errors in the gateway or worker log. No schema migration, so no database dump was taken. Local checks: `go build`, `go vet`, `pnpm typecheck`, and the page in a browser against a throwaway PostgreSQL with SSO off (values showed "Not set").
+- Not checked: the page with the real Keycloak values (needs an SSO sign-in), and the response body of `/admin/api/settings` on the server.
+
 ## Worker link deploy · 2026-11-30
 
 - Deployed `482ae93` (worker link relay, migration `00017_workers.sql`, Workers page in the Admin UI) to `jmagent@192.168.100.13`. Previous version: `2d6863b`. Gateway and web images `ant-queen-gateway:482ae93` and `ant-queen-web:482ae93` were built from `git archive HEAD` and loaded with `docker save | ssh docker load`.
