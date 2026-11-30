@@ -35,6 +35,17 @@ type Settings = Lists & {
     retention_days: number;
     owner_subjects: number;
     admin_subjects: number;
+    sso: {
+      issuer: string;
+      client_id: string;
+      client_secret_set: boolean;
+      service_audience: string;
+      device_client_id: string;
+      allow_unverified_email: boolean;
+      redirect_uri: string;
+      login_url: string;
+      discovery_url: string;
+    };
   };
 };
 
@@ -71,6 +82,7 @@ const lines = (s: string) =>
 const sections = [
   { id: "overview", name: "In force", hint: "What applies right now" },
   { id: "conversations", name: "Conversations", hint: "Logging and retention" },
+  { id: "sso", name: "Single sign-on", hint: "How queen connects to Keycloak" },
   { id: "roles", name: "Roles", hint: "Who is Owner, Admin or Viewer" },
   { id: "ant-code", name: "Ant Code", hint: "Defaults for the app" },
   { id: "email", name: "Email", hint: "Sender and mail server" },
@@ -196,6 +208,7 @@ function GatewaySettings({
       {section === "conversations" ? (
         <ConversationSettings settings={settings} canEdit={canEdit} busy={busy} save={save} />
       ) : null}
+      {section === "sso" ? <SsoSettings settings={settings} /> : null}
       {section === "roles" ? (
         <RoleSettings
           key={JSON.stringify(settings)}
@@ -462,6 +475,100 @@ function ConversationSettings({ settings, canEdit, busy, save }: Props) {
           <p>This change is recorded in the audit log.</p>
         </ConfirmDialog>
       ) : null}
+    </section>
+  );
+}
+
+/**
+ * The values queen uses to connect to the identity provider. They come from the config file and the
+ * environment, so this page only shows them. The client secret is never sent to the browser.
+ */
+function SsoSettings({ settings }: { settings: Settings }) {
+  const c = settings.config;
+  const s = c.sso;
+  const on = c.auth_mode === "oidc";
+  const mono = (v: string) => (v ? <code>{v}</code> : <span className="hint">Not set</span>);
+  const rows: { name: string; value: ReactNode; note?: string }[] = [
+    {
+      name: "Sign-in",
+      value: <strong>{on ? "On (OpenID Connect)" : "Off"}</strong>,
+      note: on
+        ? "People sign in to the Admin UI with the identity provider."
+        : "SSO is off, so everyone who can reach the Admin UI has full access.",
+    },
+    {
+      name: "Issuer",
+      value: mono(s.issuer),
+      note: "The realm URL. Queen reads the provider’s endpoints and keys from its discovery document.",
+    },
+    {
+      name: "Client ID",
+      value: mono(s.client_id),
+      note: "The confidential client the Admin UI signs in with.",
+    },
+    {
+      name: "Client secret",
+      value: <strong>{s.client_secret_set ? "Set" : "Not set"}</strong>,
+      note: "Kept in the config file or environment. It is never shown here.",
+    },
+    {
+      name: "Redirect URI",
+      value: mono(s.redirect_uri),
+      note: "Add this as a valid redirect URI on the client in Keycloak.",
+    },
+    {
+      name: "Token audience",
+      value: mono(s.service_audience),
+      note: "The “aud” a bearer access token must carry for the API and the worker link.",
+    },
+    {
+      name: "Desktop client ID",
+      value: mono(s.device_client_id),
+      note: "The public client Ant Code and ant-drones sign in with (device code).",
+    },
+    {
+      name: "Groups claim",
+      value: mono(c.groups_claim),
+      note: "Where the groups for the Roles page are read from.",
+    },
+    {
+      name: "Unverified e-mail",
+      value: <strong>{s.allow_unverified_email ? "Accepted" : "Not accepted"}</strong>,
+      note: "Whether an e-mail the provider has not marked verified is trusted when linking connector accounts.",
+    },
+    {
+      name: "Discovery for apps",
+      value: mono(s.discovery_url),
+      note: "Desktop and CLI tools read the issuer, client and API address from here.",
+    },
+  ];
+  return (
+    <section className="panel">
+      <PanelHeading
+        title="Single sign-on"
+        description="How this gateway connects to Keycloak. These values are set in the config file or the environment and are shown here to read, not to change."
+      />
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Setting</th>
+              <th>Value</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.name}>
+                <td>{r.name}</td>
+                <td>
+                  {r.value}
+                  {r.note ? <small>{r.note}</small> : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

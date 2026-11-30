@@ -668,6 +668,19 @@ func (a *Admin) settingsView(v store.Settings) map[string]any {
 			// Only how many: subjects are personal identifiers.
 			"owner_subjects": len(c.OwnerSubjects),
 			"admin_subjects": len(c.AdminSubjects),
+			// How queen connects to the identity provider. From the config file, so read-only here.
+			// The client secret is never sent, only whether one is set.
+			"sso": map[string]any{
+				"issuer":                 c.Issuer,
+				"client_id":              c.ClientID,
+				"client_secret_set":      c.ClientSecret != "",
+				"service_audience":       c.ServiceAudience,
+				"device_client_id":       c.DeviceClientID,
+				"allow_unverified_email": c.AllowUnverifiedEmail,
+				"redirect_uri":           strings.TrimRight(a.Config.PublicURL, "/") + "/auth/callback",
+				"login_url":              strings.TrimRight(a.Config.PublicURL, "/") + "/auth/login",
+				"discovery_url":          strings.TrimRight(a.Config.PublicURL, "/") + "/.well-known/ant-queen",
+			},
 		},
 	}
 }
