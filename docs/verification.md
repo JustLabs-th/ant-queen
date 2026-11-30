@@ -1,5 +1,12 @@
 # Verification · 2026-11-01
 
+## send_as_me guidance deploy · 2026-11-30
+
+- Deployed `2d6863b` to `jmagent@192.168.100.13`: the `send_as_me` guidance in the `email__send` tool description (`internal/gateway/email.go`) and the reworded default-sender help text in Settings → Email. Previous version: `c387b0b`.
+- Gateway and web images `ant-queen-gateway:2d6863b` and `ant-queen-web:2d6863b` were built from `git archive HEAD` and loaded with `docker save | ssh docker load`. The previous `.env` is kept as `env.before` in `~/ant-queen/updates/2d6863b/`. Rollback: set `VERSION=c387b0b` in `.env` and run `docker compose up -d`.
+- After `docker compose up -d`: gateway, worker and web run `2d6863b`, `/readyz` 200, `/admin` 200. No schema migration, so no database dump was taken. Local checks before the deploy: the email integration tests passed against a throwaway PostgreSQL, and `pnpm typecheck` passed.
+- Not checked: sending a real mail with the new description, and the Settings → Email page on the server.
+
 ## App icon deploys · 2026-11-27
 
 - Before these, `ea06d12` (default sender for e-mail, migration `00016_email_default_sender.sql`) was running on `jmagent@192.168.100.13`: gateway, worker and web on that tag, `/readyz` 200, the stored row showed `allow_send_as_user=t` and `default_sender=system`.
