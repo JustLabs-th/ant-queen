@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"strings"
 	"testing"
@@ -101,5 +102,95 @@ func TestShippedMigrationsApplyToAnEmptyDatabase(t *testing.T) {
 	var n int
 	if e := conn.QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name IN ('granted_role','email_verified') AND table_schema=current_schema()`).Scan(&n); e != nil || n != 2 {
 		t.Fatalf("the latest migrations did not run: %d, %v", n, e)
+	}
+}
+
+// Roles replace the lists of groups kept as settings and the groups a policy named for itself. A server that
+// had them keeps what each group could do: the lists become roles with console access, and each policy becomes
+// a role that gives it to its groups.
+func TestRolesMigrationKeepsWhatGroupsHad(t *testing.T) {
+	dsn, conn := scoped(t)
+	ctx := context.Background()
+	all := migrationsFS()
+	before := fstest.MapFS{}
+	entries, e := fs.ReadDir(all, ".")
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, en := range entries {
+		if en.Name() < "00021" {
+			b, e := fs.ReadFile(all, en.Name())
+			if e != nil {
+				t.Fatal(e)
+			}
+			before[en.Name()] = &fstest.MapFile{Data: b}
+		}
+	}
+	if e := migrate(ctx, dsn, before); e != nil {
+		t.Fatal(e)
+	}
+	for _, q := range []string{
+		`INSERT INTO settings(key, value) VALUES ('owner_groups', '["/org-owners"]'), ('admin_groups', '["org-admins","/ops"]'), ('payload_groups', '["auditors"]')`,
+		// A policy named like its group, one that lists groups, one for a service client and one named like a
+		// ready-made role.
+		`INSERT INTO policies(name, allowed_models, rpm, concurrency) VALUES ('llm-users', '{fast}', 10, 1)`,
+		`INSERT INTO policies(name, allowed_models, rpm, concurrency, groups) VALUES ('engineering', '{fast}', 10, 1, '{finance,/ops}')`,
+		`INSERT INTO policies(name, allowed_models, rpm, concurrency) VALUES ('client:ai-service', '{fast}', 10, 1)`,
+		`INSERT INTO policies(name, allowed_models, rpm, concurrency) VALUES ('developer', '{fast}', 10, 1)`,
+	} {
+		if _, e := conn.Exec(q); e != nil {
+			t.Fatalf("%s: %v", q, e)
+		}
+	}
+	if e := Migrate(ctx, dsn); e != nil {
+		t.Fatal(e)
+	}
+	roles := func(group string) string {
+		rows, e := conn.Query(`SELECT role FROM role_bindings WHERE kind='group' AND subject=$1 ORDER BY role`, group)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var r string
+			_ = rows.Scan(&r)
+			out = append(out, r)
+		}
+		return strings.Join(out, ",")
+	}
+	for group, want := range map[string]string{
+		"org-owners":        "queen-owner",
+		"org-admins":        "queen-admin",
+		"ops":               "engineering,queen-admin",
+		"auditors":          "queen-auditor",
+		"llm-users":         "llm-users",
+		"finance":           "engineering",
+		"client:ai-service": "",
+	} {
+		if got := roles(group); got != want {
+			t.Errorf("group %s has roles %q, want %q", group, got, want)
+		}
+	}
+	var console string
+	var read bool
+	if e := conn.QueryRow(`SELECT console, read_conversations FROM roles WHERE name='queen-auditor'`).Scan(&console, &read); e != nil || console != "viewer" || !read {
+		t.Errorf("auditors: %q %v %v", console, read, e)
+	}
+	var tool, pol string
+	if e := conn.QueryRow(`SELECT tool_set, policies[1] FROM roles WHERE name='llm-users'`).Scan(&tool, &pol); e != nil || tool != "reader" || pol != "llm-users" {
+		t.Errorf("a policy's role gives the policy and the reader tool set: %q %q %v", tool, pol, e)
+	}
+	var builtin bool
+	var policy1 string
+	if e := conn.QueryRow(`SELECT builtin, COALESCE(policies[1],'') FROM roles WHERE name='developer'`).Scan(&builtin, &policy1); e != nil || !builtin || policy1 != "" {
+		t.Errorf("a policy named like a ready-made role must not change that role: %v %q %v", builtin, policy1, e)
+	}
+	var n int
+	if e := conn.QueryRow(`SELECT count(*) FROM roles WHERE name='developer-access' AND policies = '{developer}'`).Scan(&n); e != nil || n != 1 {
+		t.Errorf("it gets its own role instead: %d %v", n, e)
+	}
+	if e := conn.QueryRow(`SELECT count(*) FROM settings WHERE key IN ('owner_groups','admin_groups','payload_groups','tool_groups')`).Scan(&n); e != nil || n != 0 {
+		t.Errorf("the old lists must go: %d %v", n, e)
 	}
 }

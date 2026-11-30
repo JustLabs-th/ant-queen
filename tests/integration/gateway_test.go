@@ -45,6 +45,8 @@ type fixture struct {
 	// lastBody is the body of the last request that reached the upstream.
 	lastBody atomic.Value
 	mode   atomic.Value
+	// explicitRoles turns off the convenience below, for tests of the role model itself.
+	explicitRoles bool
 }
 
 func newFixture(t *testing.T, adjust func(*config.Config)) *fixture {
@@ -114,6 +116,16 @@ func newFixture(t *testing.T, adjust func(*config.Config)) *fixture {
 		router.ServeHTTP(w, r)
 	}))
 	t.Cleanup(f.server.Close)
+	if f.c.Auth.Mode == "oidc" {
+		// Under SSO, unless a test says otherwise, a person with no role of their own may open the console
+		// read-only, as every person could before roles decided it.
+		if e = f.rt.Store.PutRole(ctx, store.Role{Name: "console-viewer", Console: store.ConsoleViewer, Policies: []string{}}); e != nil {
+			t.Fatal(e)
+		}
+		if e = f.rt.Store.SetSetting(ctx, store.DefaultRoleKey, "console-viewer"); e != nil {
+			t.Fatal(e)
+		}
+	}
 	f.key, f.token, e = f.rt.Store.CreateKey(ctx, store.Key{Name: "test", Models: []string{"fast", "quality"}, RPM: 1000, Concurrency: 20})
 	if e != nil {
 		t.Fatal(e)
@@ -196,7 +208,30 @@ func (f *fixture) call(method, path, token, body string, admin bool) (int, []byt
 	if e != nil {
 		f.t.Fatal(e)
 	}
+	if method == "PUT" && path == "/admin/api/policies" && resp.StatusCode == 200 && !f.explicitRoles {
+		f.grantPolicyToItsGroup(body)
+	}
 	return resp.StatusCode, b, resp.Header
+}
+
+// grantPolicyToItsGroup gives the group named like a new policy a role with that policy, the reader tool set
+// and read-only console access, which is what naming a policy after a group used to give by itself. Policies for
+// service clients are left.
+func (f *fixture) grantPolicyToItsGroup(body string) {
+	f.t.Helper()
+	var p struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal([]byte(body), &p) != nil || p.Name == "" || strings.HasPrefix(p.Name, "client:") {
+		return
+	}
+	ctx := context.Background()
+	if e := f.rt.Store.PutRole(ctx, store.Role{Name: p.Name, ToolSet: "reader", Policies: []string{p.Name}, Console: store.ConsoleViewer}); e != nil {
+		f.t.Fatal(e)
+	}
+	if e := f.rt.Store.SetBindings(ctx, "group", p.Name, []string{p.Name}, ""); e != nil {
+		f.t.Fatal(e)
+	}
 }
 func chat(model string, stream bool) string {
 	return fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"private prompt"}],"stream":%t,"max_tokens":100,"stream_options":{"include_usage":true}}`, model, stream)

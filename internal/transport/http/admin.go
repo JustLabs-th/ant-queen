@@ -111,7 +111,8 @@ func (a *Admin) Policies(w http.ResponseWriter, r *http.Request) {
 	respond(w, v)
 }
 
-// PutPolicy creates or replaces the policy of an IdP group ("org-admins") or service client ("client:ai-service").
+// PutPolicy creates or replaces a named policy: models and limits that roles give, or that a service client
+// ("client:ai-service") has.
 func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
 	var in store.Policy
 	if !decode(w, r, &in) {
@@ -132,12 +133,6 @@ func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many connectors", 400)
 		return
 	}
-	groups, e := cleanNames("groups", in.Groups)
-	if e != nil || len(groups) > 100 {
-		http.Error(w, "groups are IdP group names, up to 100", 400)
-		return
-	}
-	in.Groups = groups
 	for _, c := range in.Connectors {
 		if slices.Contains(gateway.BuiltinConnectors, c) {
 			continue // provided by the gateway itself; it works once the configuration enables it
@@ -613,7 +608,7 @@ func (a *Admin) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Role != identity.RoleOwner && in.Role != identity.RoleAdmin && in.Role != identity.RoleViewer {
+	if in.Role != identity.RoleOwner && in.Role != identity.RoleAdmin && in.Role != identity.RoleViewer && in.Role != identity.RoleNone {
 		http.Error(w, "invalid role", 400)
 		return
 	}
@@ -664,10 +659,6 @@ func (a *Admin) settingsView(ctx context.Context, v store.Settings) map[string]a
 		"capture_encryption": v.CaptureEncryption,
 		"connector_capture":  v.ConnectorCapture,
 		"retention_days":     v.RetentionDays,
-		"owner_groups":       list(v.OwnerGroups),
-		"admin_groups":       list(v.AdminGroups),
-		"payload_groups":     list(v.PayloadGroups),
-		"tool_groups":        list(v.ToolGroups),
 		"service_clients":    list(v.ServiceClients),
 		"client":             clientView(v.Client),
 		"config": map[string]any{
@@ -677,7 +668,6 @@ func (a *Admin) settingsView(ctx context.Context, v store.Settings) map[string]a
 			"owner_groups":    list(c.OwnerGroups),
 			"admin_groups":    list(c.AdminGroups),
 			"payload_groups":  list(c.PayloadGroups),
-			"tool_groups":     list(c.ToolGroups),
 			"service_clients": list(c.ServiceClients),
 			// Only how many: subjects are personal identifiers.
 			"owner_subjects": len(c.OwnerSubjects),
@@ -805,10 +795,6 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		CaptureEncryption *bool                 `json:"capture_encryption"`
 		RetentionDays     *int                  `json:"retention_days"`
-		OwnerGroups       *[]string             `json:"owner_groups"`
-		AdminGroups       *[]string             `json:"admin_groups"`
-		PayloadGroups     *[]string             `json:"payload_groups"`
-		ToolGroups        *[]string             `json:"tool_groups"`
 		ServiceClients    *[]string             `json:"service_clients"`
 		Client            *store.ClientSettings `json:"client"`
 		ConnectorCapture  *bool                 `json:"connector_capture"`
@@ -844,7 +830,7 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 	for _, l := range []struct {
 		key string
 		in  *[]string
-	}{{store.OwnerGroupsKey, in.OwnerGroups}, {store.AdminGroupsKey, in.AdminGroups}, {store.PayloadGroupsKey, in.PayloadGroups}, {store.ToolGroupsKey, in.ToolGroups}, {store.ServiceClientsKey, in.ServiceClients}} {
+	}{{store.ServiceClientsKey, in.ServiceClients}} {
 		if l.in == nil {
 			continue
 		}

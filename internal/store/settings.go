@@ -11,16 +11,11 @@ import (
 const (
 	CaptureEncryptionKey = "capture_encryption"
 	RetentionDaysKey     = "retention_days"
-	OwnerGroupsKey       = "owner_groups"
-	AdminGroupsKey       = "admin_groups"
-	PayloadGroupsKey     = "payload_groups"
-	ToolGroupsKey        = "tool_groups"
 	ServiceClientsKey    = "service_clients"
 	ClientKey            = "client"
 	ConnectorCaptureKey  = "connector_capture"
 	SSOKey               = "sso"
-	DefaultRoleMemberKey = "default_role_member"
-	DefaultRoleAdminKey  = "default_role_admin"
+	DefaultRoleKey       = "default_role"
 )
 
 // ClientSettings are what Ant Code reads from GET /v1/client-config. Empty values leave the
@@ -45,15 +40,12 @@ type ClientSettings struct {
 }
 
 // Settings are the values set in the Admin UI. Lists add to the operator config rather than
-// replace it, so config (for example owner_subjects) always remains a way back in.
+// replace it, so config (for example owner_subjects) always remains a way back in. Who may enter the
+// console and use tools is not here: roles decide it (roles.go).
 type Settings struct {
 	CaptureEncryption bool `json:"capture_encryption"`
 	// RetentionDays overrides capture.retention_days for new requests; 0 means the config value.
 	RetentionDays  int            `json:"retention_days"`
-	OwnerGroups    []string       `json:"owner_groups"`
-	AdminGroups    []string       `json:"admin_groups"`
-	PayloadGroups  []string       `json:"payload_groups"`
-	ToolGroups     []string       `json:"tool_groups"`
 	ServiceClients []string       `json:"service_clients"`
 	Client         ClientSettings `json:"client"`
 	// ConnectorCapture stores connector tool arguments and results with each /v1/mcp call
@@ -64,10 +56,9 @@ type Settings struct {
 	// SSO is the identity-provider connection an Owner set in the Admin UI. Each field that is set
 	// replaces the config value; the rest still come from the config file (see docs/sso-setup.md).
 	SSO SSOSettings `json:"sso"`
-	// DefaultRoleMember and DefaultRoleAdmin are the user roles for a person who has none, for everyone
-	// else and for those who are Owner or Admin of queen. Empty means the built-in `reader`.
-	DefaultRoleMember string `json:"default_role_member"`
-	DefaultRoleAdmin  string `json:"default_role_admin"`
+	// DefaultRole is the role for a person who has none from a group or by hand. Empty means such a person
+	// gets nothing: no console, no tools.
+	DefaultRole string `json:"default_role"`
 }
 
 // captureEncryptedSQL is the current capture mode as an SQL expression: on unless an
@@ -116,14 +107,6 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.CaptureEncryption
 		case RetentionDaysKey:
 			target = &out.RetentionDays
-		case OwnerGroupsKey:
-			target = &out.OwnerGroups
-		case AdminGroupsKey:
-			target = &out.AdminGroups
-		case PayloadGroupsKey:
-			target = &out.PayloadGroups
-		case ToolGroupsKey:
-			target = &out.ToolGroups
 		case ServiceClientsKey:
 			target = &out.ServiceClients
 		case ClientKey:
@@ -134,10 +117,8 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.DefaultDriveLabel
 		case SSOKey:
 			target = &out.SSO
-		case DefaultRoleMemberKey:
-			target = &out.DefaultRoleMember
-		case DefaultRoleAdminKey:
-			target = &out.DefaultRoleAdmin
+		case DefaultRoleKey:
+			target = &out.DefaultRole
 		default:
 			continue
 		}

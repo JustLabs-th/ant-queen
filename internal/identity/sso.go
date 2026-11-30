@@ -86,9 +86,10 @@ func (a *Auth) RolesFor(subject string, groups []string) (role string, payload, 
 	return rolesFor(a.Config.Auth, subject, groups)
 }
 
-// effective is the auth config plus the role mapping and service clients an Owner added in the
-// Admin UI. UI values only add to the config, so config entries (owner_subjects in particular)
-// keep working whatever is set in the UI. If the settings cannot be read, the config alone applies.
+// effective is the auth config plus the service clients an Owner added in the Admin UI. UI values only add to
+// the config, so config entries (owner_subjects in particular) keep working whatever is set in the UI. Who may
+// enter the console and use tools is decided by roles (access.go), not by lists here. If the settings cannot be
+// read, the config alone applies.
 func (a *Auth) effective(ctx context.Context) config.Auth {
 	c := a.Config.Auth
 	if a.Store == nil || a.Store.DB == nil {
@@ -99,10 +100,6 @@ func (a *Auth) effective(ctx context.Context) config.Auth {
 		slog.Warn("settings unavailable; using the config role mapping only", "error", e)
 		return c
 	}
-	c.OwnerGroups = union(c.OwnerGroups, s.OwnerGroups)
-	c.AdminGroups = union(c.AdminGroups, s.AdminGroups)
-	c.PayloadGroups = union(c.PayloadGroups, s.PayloadGroups)
-	c.ToolGroups = union(c.ToolGroups, s.ToolGroups)
 	c.ServiceClients = union(c.ServiceClients, s.ServiceClients)
 	return c
 }
@@ -176,6 +173,10 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 	p.ID, p.Role, p.CanReadPayload = "sub:"+tok.Subject, role, payload
 	p.subject = tok.Subject
 	if a.Store != nil && a.Store.DB != nil {
+		var err error
+		if role, payload, managed, err = a.consoleFor(ctx, c, tok.Issuer, tok.Subject, groups); err != nil {
+			return Principal{}, err
+		}
 		u, err := a.Store.UpsertSSOUser(ctx, tok.Issuer, tok.Subject, email, role, payload, managed, claimTrue(all["email_verified"]))
 		if err != nil {
 			return Principal{}, err
@@ -199,7 +200,16 @@ func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
 	if e != nil {
 		return store.Key{}, e
 	}
-	names := slices.Clone(p.Groups)
+	// The models a person may call come from their roles; a service client has its own "client:<azp>" policy.
+	userID := ""
+	if !p.External && p.Client == "" {
+		userID = p.ID
+	}
+	acc, e := a.Store.ResolveAccess(ctx, userID, p.Groups)
+	if e != nil {
+		return store.Key{}, e
+	}
+	names := slices.Clone(acc.Policies)
 	if p.Client != "" {
 		names = append(names, "client:"+p.Client)
 	}

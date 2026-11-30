@@ -54,14 +54,12 @@ Public endpoints: `POST /auth/device`, `GET /auth/device/verify`, `POST /auth/de
 
 ## 3. Rules and decisions
 
-- **Who may sign a tool in.** An Owner chooses the groups (or roles) allowed to use tools under "Roles from SSO"
-  on the Single sign-on page (setting `tool_groups`, or `auth.tool_groups` in the config file). At approval the
-  person's groups (the snapshot from their browser sign-in, see `docs/sso-setup.md`, step 1b) must include one of
-  them, otherwise no tokens are issued, with a message on the page and `access_denied` for the tool. Until a
-  group is chosen, the earlier rule applies: the groups must match an access policy. Having tool access does not
-  imply a model: a person with no policy can sign in and cannot call one, and the tool says so. The rule is
-  separate from the Admin UI role and lives in one function (`mayUseTools`), so it can grow (blocked list,
-  required group) in one place.
+- **Who may sign a tool in.** A person whose roles include at least one role with a Tool set (Settings → Roles).
+  At approval the person's roles are worked out from their groups (the snapshot from their browser sign-in, see
+  `docs/sso-setup.md`, step 1b) and from roles an administrator gave them by hand; if none has a Tool set, no
+  tokens are issued, with a message on the page and `access_denied` for the tool. Having a Tool set does not imply
+  a model: a role with no policy signs in and cannot call one, and the tool says so. The rule is separate from
+  access to the console and lives in one function (`mayUseTools`).
 - **Tokens are opaque.** `qa_` access (1 h) and `qr_` refresh (7 days), random, stored as SHA-256 hashes, so
   revoking is a row update and takes effect on the next request. Not JWTs: nothing needs to read them offline.
 - **Refresh replaces both tokens**; the old refresh token is refused afterwards. A stolen refresh token is
@@ -117,5 +115,4 @@ provider needs no desktop setup at all. Until the clients are updated, keep it.
 ## 7. Open questions
 
 - Is 7 days right for the refresh token, or should it be shorter for tools on shared machines?
-- Should the rule require a policy match, or a separate "may use tools" group per customer?
 - Should a person be able to limit their own sign-ins (see and sign out their other devices) without an Admin?

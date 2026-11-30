@@ -43,20 +43,27 @@ func TestUISettingsAddRolesAndRetention(t *testing.T) {
 		t.Fatalf("owner from config: %s", body)
 	}
 	if _, body = role("/ui-admins"); !strings.Contains(body, `"role":"viewer"`) {
-		t.Fatalf("ui-admins before the setting: %s", body)
+		t.Fatalf("ui-admins before the role: %s", body)
 	}
 
-	for _, bad := range []string{`{"retention_days":5000}`, `{"retention_days":-1}`, `{"admin_groups":["a","/a"]}`, `{"admin_groups":[" "]}`, `{"admin_groups":["a,b"]}`, `{}`} {
+	for _, bad := range []string{`{"retention_days":5000}`, `{"retention_days":-1}`, `{"admin_groups":["a"]}`, `{}`} {
 		if code, b := put(owner, bad); code != 400 {
 			t.Fatalf("%s accepted: %d %s", bad, code, b)
 		}
 	}
-	code, b := put(owner, `{"admin_groups":["/ui-admins"],"retention_days":7}`)
-	if code != 200 || !strings.Contains(b, `"admin_groups":["ui-admins"]`) || !strings.Contains(b, `"retention_days":7`) || !strings.Contains(b, `"config":{`) {
+	code, b := put(owner, `{"retention_days":7}`)
+	if code != 200 || !strings.Contains(b, `"retention_days":7`) || !strings.Contains(b, `"config":{`) {
 		t.Fatalf("save: %d %s", code, b)
 	}
+	// Admin console access for a group is a role now: create it, then map the group to it.
+	if code, b = ownerCall(t, f, owner, "PUT", "/admin/api/roles/ui-admin", `{"console":"admin"}`); code != 200 {
+		t.Fatalf("create the role: %d %s", code, b)
+	}
+	if code, b = ownerCall(t, f, owner, "PUT", "/admin/api/role-groups", `{"name":"/ui-admins","roles":["ui-admin"]}`); code != 200 || !strings.Contains(b, `"name":"ui-admins"`) {
+		t.Fatalf("map the group: %d %s", code, b)
+	}
 	var audited int
-	if e := f.rt.Store.DB.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE action IN ('settings.admin_groups','settings.retention_days')`).Scan(&audited); e != nil || audited != 2 {
+	if e := f.rt.Store.DB.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE action IN ('role.put','role.group','settings.retention_days')`).Scan(&audited); e != nil || audited != 3 {
 		t.Fatalf("audit rows %d %v", audited, e)
 	}
 
@@ -81,11 +88,14 @@ func TestUISettingsAddRolesAndRetention(t *testing.T) {
 	}
 
 	// Cleared: back to the config alone.
-	if code, b = put(owner, `{"admin_groups":[],"retention_days":0}`); code != 200 || !strings.Contains(b, `"admin_groups":[]`) || !strings.Contains(b, `"retention_days":0`) {
+	if code, b = ownerCall(t, f, owner, "PUT", "/admin/api/role-groups", `{"name":"ui-admins","roles":[]}`); code != 200 {
+		t.Fatalf("unmap the group: %d %s", code, b)
+	}
+	if code, b = put(owner, `{"retention_days":0}`); code != 200 || !strings.Contains(b, `"retention_days":0`) {
 		t.Fatalf("clear: %d %s", code, b)
 	}
 	if _, body = role("/ui-admins"); !strings.Contains(body, `"role":"viewer"`) {
-		t.Fatalf("ui-admins after clearing: %s", body)
+		t.Fatalf("ui-admins after unmapping: %s", body)
 	}
 	status, out, h = f.call("POST", "/v1/chat/completions", f.token, chat("fast", false), false)
 	if status != 200 {

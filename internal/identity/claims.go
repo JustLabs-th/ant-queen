@@ -1,12 +1,9 @@
 package identity
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
-	"strings"
 )
 
 // What an Owner sees of their own sign-in when setting up the role mapping: the claims the identity
@@ -88,35 +85,4 @@ func snapshot(idClaims, atClaims map[string]json.RawMessage, groups []string, gr
 func isStringList(raw json.RawMessage) bool {
 	var v []string
 	return json.Unmarshal(raw, &v) == nil && len(v) > 0
-}
-
-// RolePreview is what a person with these groups would get from the role mapping in force now.
-type RolePreview struct {
-	Role           string   `json:"role"`
-	CanReadPayload bool     `json:"can_read_payload"`
-	Managed        bool     `json:"managed"`
-	OwnerMatches   []string `json:"owner_matches"`
-	AdminMatches   []string `json:"admin_matches"`
-	PayloadMatches []string `json:"payload_matches"`
-	BySubject      bool     `json:"by_subject"`
-}
-
-// Preview applies the role mapping in force now (config plus what an Owner set on the Roles page).
-func (a *Auth) Preview(ctx context.Context, subject string, groups []string) RolePreview {
-	c := a.effective(ctx)
-	role, payload, managed := rolesFor(c, subject, groups)
-	match := func(want []string) []string {
-		out := []string{}
-		for _, w := range want {
-			if slices.Contains(groups, strings.TrimPrefix(w, "/")) {
-				out = append(out, w)
-			}
-		}
-		return out
-	}
-	return RolePreview{
-		Role: role, CanReadPayload: payload, Managed: managed,
-		OwnerMatches: match(c.OwnerGroups), AdminMatches: match(c.AdminGroups), PayloadMatches: match(c.PayloadGroups),
-		BySubject: subject != "" && (slices.Contains(c.OwnerSubjects, subject) || slices.Contains(c.AdminSubjects, subject) || slices.Contains(c.PayloadSubjects, subject)),
-	}
 }

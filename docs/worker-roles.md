@@ -130,101 +130,49 @@ the preview ("using `deployer`, attached to A's access to `build-server`").
 - The existing `ClientSettings` becomes the **baseline user role** every person has, so nothing changes for
   chat-only use, and its `deny_rules` keep applying to everyone on top of their roles.
 
-### Two gates, then a role
+### How a person gets a role, and what it gives
 
-Signing in to a tool and getting a role are separate questions, answered in this order
-(`login-broker.md` has the sign-in side):
+> **Built** (migration 00021, commit after `eb4d707`). This replaces the earlier split of a "use tools" list, an
+> Access table and two default roles; "Plan: one Role for tools, models and the console" below says why.
 
-1. **May this person use tools at all?** The **tool access** gate. A person passes if one of their IdP groups
-   (or roles) is in the *use tools* list under **Roles from SSO** on the Single sign-on page (`tool_groups`). If none is, queen issues no token and
-   says why. This is not the same as having a role: it is the question "is this person meant to use
-   ant-drones".
-2. **Which user role do they get?** Queen maps their groups to user roles with the table on the Access page
-   (`role_bindings`, kind `group`). Roles from several groups combine as described above.
-3. **If no mapping matches, they get the default user role.** Because gate 1 already passed, the default
-   goes only to people who are meant to use tools. Someone who fails gate 1 never reaches a role at all.
-4. **At work:** what they may do = their user role intersected with the agent's role.
+A **role** is a Tool set (what an agent may do), any number of policies (which models, and how much) and console
+access (none, viewer, admin or owner, and whether the person may read conversations). One question has one
+answer, in Settings → Roles:
 
-The names in the IdP (`ai-user`, `tianyan`) are only keys into the table. Queen's roles keep their own names
-(`reader`, `analyst`, `developer`, `deployer`), so a customer's naming never leaks into queen, and renaming a
-group at the IdP means editing one row. For customers who want no setup, an optional **direct mode** treats a
-role name arriving from the IdP as queen's role of the same name.
+1. **Which roles does this person have?** Roles an administrator gave them by hand (People page), plus the roles
+   their identity-provider groups map to (the "Who gets which role" table, `role_bindings`). If they have none, they
+   get the **default role** if an Owner chose one, and otherwise nothing.
+2. **What do those roles add up to?** Console access takes the highest; "may read conversations" is true if any
+   role says so; the Tool sets merge by the rules above; the policies of all the roles apply.
+3. **May they use tools?** Yes when at least one role has a Tool set. Signing a tool in (`login-broker.md`) asks
+   exactly this. A person with a Tool set and no policy can sign in and cannot call a model; the tool says so.
+4. **May they enter this console?** Yes when the higher of the config file's answer and their roles' console
+   access is above none. A person who signs in to the console with none is told so on a page of their own, can
+   still sign a tool in, and every console API but `/admin/api/me` refuses them (403).
+5. **At work:** what they may do = their merged Tool set intersected with the agent's role.
 
-The IdP stays the source of truth: queen stores the table and the default role, and per-person changes are
-the exception.
+The names in the IdP (`ai-user`, `tianyan`) are only keys into the table; queen's roles keep their own names. The
+IdP stays the source of truth for groups: queen stores the table and the default, and a role given by hand is the
+exception. If any group is mapped to a role with console access, the IdP is authoritative for the console role too:
+it is worked out again at every sign-in, so a person removed from the group loses it at their next one.
 
-### One page for a group: Access
+**What stays in the config file.** `auth.owner_subjects`, `owner_groups`, `admin_subjects`, `admin_groups` and the
+payload lists still work and are added to what roles give, so a wrong role can never lock every Owner out. The
+Admin UI no longer has lists for them: an upgrade turned the lists an Owner had saved there into roles
+(`queen-owner`, `queen-admin`, `queen-auditor`) and each policy into a role that gives it to its groups, so nobody
+lost what they had. Service clients (`auth.service_clients`, and the list on the Single sign-on page) are not
+people and stay as they were.
 
-> **Built (Access and Tool roles):** the *tool access* gate (the "use tools" list under Roles from SSO, setting
-> `tool_groups`), the Access page, policies that list their groups (migration 00020; the per-group flag it first
-> added was dropped by migration 00022), and Tool roles: the roles themselves, the group-to-role mapping, the two defaults
-> (members and admins of queen), roles given to one person on the People page, and a preview (migration 00021).
-> Not built: ant-drones using the role (it is stored and worked out at queen but nothing filters tools by it
-> yet), and the "member" class that may not open this console. Until some group is chosen for tools, signing a tool
-> in needs a matching policy, as before.
-
-Two questions are asked about the same IdP group, and they live on two pages because they have two audiences:
-
-| Page | Question | Audience |
-|---|---|---|
-| **Settings → Single sign-on** | *Who may use this admin console, and as what* (Owner, Admin, may read conversations, service clients), and *which groups may use tools at all*. All in one list under "Roles from SSO". Sits next to the connection to the identity provider and the "Your sign-in" panel that shows the claims. | People who run queen |
-| **Settings → Access** | *What a tool user gets:* the tool roles a group maps to (optional) and the policies that give it models. One row per group. | People who use ant-drones and workers |
-| **Settings → Tool roles** | *What a tool role allows.* The roles themselves. | Owners |
-
-**Settings → Access**, one row per group:
-
-| Column | Meaning |
+| Page | Holds |
 |---|---|
-| Group | The IdP group or role name, as the "Your sign-in" panel shows it |
-| Tool roles | Which roles it maps to; may stay empty, because an administrator may give some roles by hand |
-| Policies | Which models and limits its members get (a policy, see below) |
+| **Settings → Roles** | The roles, the group → role table and the default role |
+| **Settings → Tool sets** | What a Tool set allows |
+| **Policies** | Models and limits, by name; a role lists the policies it gives |
+| **Settings → Single sign-on** | The connection to the identity provider, service clients and the "Your sign-in" panel (claims, and "Try the roles") |
+| **People** | Each person's console role and their roles, with where each came from (hand, group, default) |
 
-Below the table, **default roles**: one for members and one for admins of queen, for a person who passed
-gate 1 and has no role from a group or by hand. A person's roles are worked out when they are asked for (hand,
-then groups, then default), so changing a default moves everyone still on it at once.
-
-The page warns about gaps: a group chosen for tools and no policy ("can sign in, cannot call a model"), or a
-policy no group uses. A person's roles, and where each came from, are on the People page.
-
-**What changes for Policies.** A policy is found today by its **name being equal to a group name**, which
-is also what makes a policy the sign-in gate. Under this design:
-
-- A policy becomes a named set of models and limits that **lists the groups it applies to** (many groups to
-  one policy, and one group may add a second policy; the existing merge rules apply). It no longer has to be
-  named like the group.
-- A policy is no longer the sign-in gate. Gate 1 is the *use tools* list. A person may pass it and still have no
-  policy, which means they can sign in and cannot call a model; the Access page warns about it, and the
-  tool says so.
-- Existing policies keep working with no migration: a policy with no group list matches the group of the same
-  name, as now. Editing one on the Access page gives it an explicit list.
-- `client:<azp>` policies for service clients are unchanged.
-
-### The default user role
-
-Someone who signs in for the first time must not end up with nothing, and must not end up with more than an
-Owner chose. So there is one **default user role**, set by an Owner in Settings (`default_user_role`), and
-it works like `users.granted_role` does for the Admin UI role: it follows the configuration until someone
-changes it by hand.
-
-1. When queen creates a person's row (the same place for a browser sign-in and for a token from ant-drones,
-   which already share one provisioning path), the person has passed the **use tools** gate, and they get
-   **no user role from any group mapping**, queen binds them to the default role as a `user` binding with
-   `source = 'default'`.
-2. A binding with `source = 'default'` **follows the default**: if the Owner later changes
-   `default_user_role`, every such binding changes with it.
-3. When an Admin or Owner edits that person's roles, the binding becomes `source = 'manual'`. It no longer
-   follows the default, and the People page says where each of a person's roles came from ("default",
-   "from group `build-team`", "set by an admin").
-4. A person who does get a role from a group is **not** also given the default. Otherwise "default" would
-   become a floor under everyone that nobody can lower. A floor for everyone is the baseline role above.
-5. **If no default has been chosen**, the built-in role **`reader`** applies: read files, search, no shell,
-   no writes, no network, no new skills. There is never a state of "no role" to interpret.
-6. **People who already exist** when this ships are not changed. An Owner can press one button on the People
-   page, "Apply the default to everyone without a user role", which binds them as `source = 'default'`.
-   Until then they are treated as `reader`.
-
-The default role grants no access to any agent: being allowed to *drive* a worker is separate, and an Owner
-may choose one worker label that everyone may drive by default (`default_drive_label`).
+**Policies.** A policy is a named set of models and limits with no groups of its own; a role names it. A policy
+named `client:<azp>` is for a service client, as before. Deleting a policy takes it out of the roles that named it.
 
 ### Who may change what
 
@@ -281,6 +229,9 @@ Skills are a distribution problem as well as a permission one.
   trust later. A created skill stays local and is never promoted to company skills without an admin.
 
 ## Storage (sketch)
+
+> The queen side as built is migration `00021_roles.sql` (`tool_sets`, `roles`, `role_bindings`). The sketch below is
+> the earlier design and still stands for agent roles and workers.
 
 ```sql
 CREATE TABLE roles (
@@ -351,10 +302,13 @@ and `workers.agent_role` an *agent* role, checked in Go when saved and by a trig
 
 ## Plan: one Role for tools, models and the console
 
-> **Planned, not built.** Agreed on 2026-11-30. It replaces the split that exists in `eb4d707`: a list of groups
+> **Built, not yet deployed.** Agreed on 2026-11-30. It replaces the split that `eb4d707` had: a list of groups
 > for the console, another list for tools (`tool_groups`), the Access table, tool roles that carry their rules
-> inline, and policies that list their own groups. Nothing of that has been deployed yet (production is at
-> migration 00020), so migrations 00021 and 00022 can be rewritten before the first deploy.
+> inline, and policies that list their own groups. That commit was never deployed (production is at migration
+> 00020), so migration 00021 was rewritten rather than followed by another. Two things differ from the first draft
+> of this plan: console access has a fourth level, **viewer** (what every signed-in person was before, and what
+> "may read conversations" without more needs), and there is **one default role, empty by default**, so that a
+> person with no role gets nothing rather than reader. Steps 1 to 3 below are done; step 4 is not.
 
 The question "this person is in IdP group X: what do they get?" has one answer in one place.
 
@@ -393,7 +347,7 @@ merge as today, Console access is the highest. Two consequences follow, so no se
 **Who gets a role.** Rows of `group → role` and `person → role` (as `role_bindings` today). A person with no
 role from either gets the **default role** (an Owner chooses it; built-in `reader`, with no console access).
 The earlier two defaults (members, admins of queen) collapse into one, because "admin" is now something a role
-says, not a class of person. Open question below.
+says, not a class of person. With no default chosen, a person with no role gets nothing: no console and no tools.
 
 **Locked-out Owner.** One list stays outside the database: `auth.owner_groups` in the config file always
 yields Owner, whatever the roles say, so a wrong role cannot lock everyone out.
@@ -438,9 +392,6 @@ checks that every person keeps what they had.
 - **Use-tools list by group or by role claim?** Keycloak sends realm roles (`realm_access.roles`) and groups
   (paths). The table should accept either, as the Roles page does through "Groups claim"; mixing two claims
   needs the multi-claim support listed in `sso-setup.md`.
-- **One default role or two?** With console access inside the role, "members" and "admins of queen" are no
-  longer separate classes. Proposed: one default role. If an Owner still wants a different default for people
-  who reach the console, they can give them a role by group.
 - **Direct mode** (an IdP role named like a queen role is that role): useful, but it lets whoever administers
   the IdP grant queen roles without an Owner's say. Should it be off by default?
 

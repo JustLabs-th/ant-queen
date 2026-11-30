@@ -161,7 +161,7 @@ func TestDeviceLoginThroughQueen(t *testing.T) {
 		t.Fatalf("second exchange: %d %v", code, out)
 	}
 
-	// The token is who it says: an ordinary person, so a Viewer in the Admin UI, and a model user under the policy.
+	// The token is who it says: a person with a read-only console role, and a model user under the policy.
 	if code, body, _ := f.call("GET", "/admin/api/me", access, "", false); code != 200 || !strings.Contains(string(body), `"role":"viewer"`) {
 		t.Fatalf("me: %d %s", code, body)
 	}
@@ -269,66 +269,4 @@ func approve(t *testing.T, f *fixture, m *oidcMock, user string) string {
 	}
 	_, body := postForm(t, browser, f.server.URL+"/auth/device/decision", url.Values{"user_code": {user}, "csrf": {csrf[1]}, "decision": {"approve"}})
 	return body
-}
-
-// Once a group has tool access, that is the rule for signing a tool in: a policy alone is not enough, and a
-// person with tool access but no policy can sign in yet cannot call a model. A policy lists the groups it
-// applies to, so its name need not match a group.
-func TestToolAccessGateAndPolicyGroups(t *testing.T) {
-	m := newOIDCMock(t)
-	f := deviceFixture(t, m)
-	svc := m.sign(t, map[string]any{"sub": "sa-ai-service", "azp": "ai-service"})
-	if status, b, _ := f.call("PUT", "/admin/api/policies", svc, `{"name":"engineering","allowed_models":["fast"],"rpm":100,"concurrency":4,"allowed_connectors":[],"groups":["finance","ops"]}`, false); status != 200 {
-		t.Fatalf("policy: %d %s", status, b)
-	}
-	m.setGroups("/org-owners")
-	owner, _ := oidcLogin(t, f, m)
-	if code, body := ownerCall(t, f, owner, "PUT", "/admin/api/settings", `{"tool_groups":["ai-user"]}`); code != 200 || !strings.Contains(body, `"tool_groups":["ai-user"]`) {
-		t.Fatalf("choose the groups for tools: %d %s", code, body)
-	}
-	code, body := ownerCall(t, f, owner, "GET", "/admin/api/access", "")
-	if code != 200 || !strings.Contains(body, `"name":"ops","policies":["engineering"]`) {
-		t.Fatalf("the page lists a group a policy names: %d %s", code, body)
-	}
-
-	// A policy but no tool access: refused.
-	m.setSubject("a")
-	m.setGroups("/finance")
-	device, user := startDevice(t, f)
-	if body := approve(t, f, m, user); !strings.Contains(body, "Not allowed") {
-		t.Fatalf("policy without tool access: %s", body)
-	}
-	if code, out := pollDevice(t, f, device); code != 400 || out["error"] != "access_denied" {
-		t.Fatalf("poll: %d %v", code, out)
-	}
-
-	// Tool access and a policy through its group list: signed in, and the model works.
-	m.setSubject("b")
-	m.setGroups("/ai-user", "/ops")
-	device, user = startDevice(t, f)
-	if body := approve(t, f, m, user); !strings.Contains(body, "Signed in") {
-		t.Fatalf("tool access: %s", body)
-	}
-	code, out := pollDevice(t, f, device)
-	if code != 200 {
-		t.Fatalf("exchange: %d %v", code, out)
-	}
-	if code, b, _ := f.call("POST", "/v1/chat/completions", out["access_token"].(string), chat("fast", false), false); code != 200 {
-		t.Fatalf("model through the policy's group list: %d %s", code, b)
-	}
-
-	// Tool access and no policy: signed in, no model.
-	m.setSubject("c")
-	m.setGroups("/ai-user")
-	device, user = startDevice(t, f)
-	if body := approve(t, f, m, user); !strings.Contains(body, "Signed in") {
-		t.Fatalf("tool access without policy: %s", body)
-	}
-	code, out = pollDevice(t, f, device)
-	if code != 200 {
-		t.Fatalf("exchange: %d %v", code, out)
-	}
-	if code, _, _ := f.call("POST", "/v1/chat/completions", out["access_token"].(string), chat("fast", false), false); code != 403 {
-		t.Fatalf("no policy must mean no model: %d", code)
-	}
 }

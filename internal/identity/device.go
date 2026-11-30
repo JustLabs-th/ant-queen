@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -146,8 +145,8 @@ func (a *Auth) DeviceVerify(w http.ResponseWriter, r *http.Request) {
 	_ = uid
 }
 
-// DeviceDecision is POST /auth/device/decision: approve or deny. Approval applies queen's rule: the
-// person must have an access policy, because without one the app could sign in but never call a model.
+// DeviceDecision is POST /auth/device/decision: approve or deny. Approval applies queen's rule: at least one
+// of the person's roles must have a tool set (see mayUseTools).
 func (a *Auth) DeviceDecision(w http.ResponseWriter, r *http.Request) {
 	if a.Config.Auth.Mode != "oidc" {
 		http.NotFound(w, r)
@@ -174,13 +173,13 @@ func (a *Auth) DeviceDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups := a.groupsOf(r, uid)
-	if reason, e := a.mayUseTools(r, groups); e != nil {
+	if reason, e := a.mayUseTools(r.Context(), uid, groups); e != nil {
 		a.page(w, http.StatusServiceUnavailable, devicePage{Title: "Try again", Message: "Sign-in is unavailable right now."})
 		return
 	} else if reason != "" {
 		_ = a.Store.DecideDevice(r.Context(), code, uid, false, groups, reason)
 		_ = a.Store.Audit(r.Context(), uid, "auth.device_refused", code, store.ID())
-		a.page(w, http.StatusOK, devicePage{Title: "Not allowed", Message: reason + " Ask an administrator to give your group access."})
+		a.page(w, http.StatusOK, devicePage{Title: "Not allowed", Message: reason + " Ask an administrator to give you a role with a tool set."})
 		return
 	}
 	if e := a.Store.DecideDevice(r.Context(), code, uid, true, groups, ""); e != nil {
@@ -289,29 +288,4 @@ func (a *Auth) claimsOf(r *http.Request, userID string) map[string]json.RawMessa
 		out[name] = c.Value
 	}
 	return out
-}
-
-// ToolGroups are the groups allowed to sign tools in: those in the config file plus those an Owner chose
-// under "Roles from SSO" on the Single sign-on page.
-func (a *Auth) ToolGroups(ctx context.Context) []string {
-	return a.effective(ctx).ToolGroups
-}
-
-// mayUseTools is the sign-in gate for tools: the reason a person is refused, or "" when they may sign in.
-// Once any group is chosen for tools, a person needs one of those groups. Before that, the rule is the one
-// in force before the choice existed: the groups must match an access policy.
-func (a *Auth) mayUseTools(r *http.Request, groups []string) (string, error) {
-	if allowed := a.ToolGroups(r.Context()); len(allowed) > 0 {
-		if anyIn(groups, allowed) {
-			return "", nil
-		}
-		return "None of your groups is allowed to use tools.", nil
-	}
-	if _, e := a.Store.ResolvePolicy(r.Context(), groups); e != nil {
-		if errors.Is(e, store.ErrNoPolicy) {
-			return "You are not allowed to use the gateway: no access policy matches your groups.", nil
-		}
-		return "", e
-	}
-	return "", nil
 }

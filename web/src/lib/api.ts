@@ -17,8 +17,13 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   return response.json() as Promise<T>;
 }
 /** Owner is Admin plus providers (upstream credentials) and people's roles. */
-export type Role = "owner" | "admin" | "viewer";
-export const roleLabel: Record<Role, string> = { owner: "Owner", admin: "Admin", viewer: "Viewer" };
+export type Role = "owner" | "admin" | "viewer" | "none";
+export const roleLabel: Record<Role, string> = {
+  owner: "Owner",
+  admin: "Admin",
+  viewer: "Viewer",
+  none: "No console",
+};
 export type Principal = {
   id: string;
   email: string;
@@ -44,8 +49,6 @@ export type Policy = {
   monthly_budget_microusd: number;
   /** Connectors the matching identities may call through /v1/mcp. */
   allowed_connectors: string[];
-  /** The identity-provider groups this policy applies to; empty means the group named like the policy. */
-  groups?: string[];
 };
 /** An external tool server reached through /v1/mcp. The credential itself is never returned. */
 /** A connector the gateway provides itself (email); it works once the configuration turns it on. */

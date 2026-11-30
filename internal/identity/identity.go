@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,7 +92,22 @@ const (
 	RoleOwner  = "owner"
 	RoleAdmin  = "admin"
 	RoleViewer = "viewer"
+	// RoleNone is a person who is known to queen and has no access to the console, for example someone who
+	// only uses tools.
+	RoleNone = "none"
 )
+
+// Console lets a person with any console access through. A person with none may only ask who they are
+// (/admin/api/me), so the console can say so instead of failing.
+func Console(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if From(r.Context()).Role == RoleNone && !strings.HasSuffix(r.URL.Path, "/admin/api/me") {
+			http.Error(w, "your roles give you no access to the console", 403)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // Admin lets Admins and Owners through.
 func Admin(next http.Handler) http.Handler {
@@ -220,7 +236,11 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	role, payload, managed := rolesFor(a.effective(r.Context()), id.Subject, groups)
+	role, payload, managed, e := a.consoleFor(r.Context(), a.effective(r.Context()), id.Issuer, id.Subject, groups)
+	if e != nil {
+		http.Error(w, "session unavailable", 503)
+		return
+	}
 	u, e := a.Store.UpsertSSOUser(r.Context(), id.Issuer, id.Subject, claims.Email, role, payload, managed, claimTrue(claims.EmailVerified))
 	if e != nil {
 		http.Error(w, "session unavailable", 503)
@@ -244,6 +264,11 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, a.cookie("gateway_session", session, 8*3600))
 	next := v.Next
+	if next == "" && role == RoleNone {
+		// Signed in, but nothing here is for this person: say so, rather than send them to a console that refuses.
+		a.page(w, http.StatusOK, devicePage{Title: "Signed in", Message: "You are signed in, but your roles give you no access to the admin console. If you came to sign in an app such as ant-drones, go back to that app and start the sign-in there."})
+		return
+	}
 	if next == "" {
 		next = "/admin"
 	}

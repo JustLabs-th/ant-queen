@@ -77,7 +77,10 @@ Roles:
 Without `owner_groups` or `owner_subjects`, `admin_groups` and `admin_subjects` grant Owner, as they did before the
 roles were split. Upgrading turns every stored Admin into an Owner, so nobody loses access.
 
-When `owner_groups`, `admin_groups` or `payload_groups` is set, Keycloak is authoritative: roles are rewritten on every login
+These config lists are a way in that no role can take away. The Admin UI no longer has lists for them: who may enter the
+console is decided by roles (Settings, Roles; see `worker-roles.md`), which add to what the config gives.
+
+When `owner_groups`, `admin_groups` or `payload_groups` is set, or a group is mapped to a role with console access, Keycloak is authoritative: roles are rewritten on every login
 (a user removed from the group becomes Viewer at next login, and immediately on back-channel logout).
 Without them, `owner_subjects`, `admin_subjects` and `payload_subjects` set the starting role, and the Users page can
 change it. The gateway remembers what the config granted each person at their last sign-in. A role that still equals it
@@ -101,7 +104,7 @@ cached briefly). Any group set in the UI also makes Keycloak authoritative, as d
 
 `groups_claim` may be a dotted path into the token. Set it to `realm_access.roles` to use realm roles (for example roles
 granted to a Keycloak group), or `resource_access.<client>.roles` for client roles. The values then play the part of
-"groups" everywhere: `admin_groups`, `payload_groups` and policy names are role names. No extra mapper is needed; the
+"groups" everywhere: `admin_groups`, `payload_groups` and the names mapped to roles are role names. No extra mapper is needed; the
 standard `roles` client scope puts `realm_access` in the token.
 
 ## Verified e-mail addresses

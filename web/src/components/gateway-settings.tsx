@@ -4,16 +4,18 @@ import { api, APIError, type Catalog } from "@/lib/api";
 import { hrefWith, useUrlState } from "@/lib/url-state";
 import { EmailPanel } from "./email-settings";
 import { CloseIcon, ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
-import { RolePicker, UserRolesPanel, useUserRoles, type UserRolesView } from "./user-roles";
+import { RolesPanel, ToolSetsPanel } from "./roles";
 
 type Lists = {
-  owner_groups: string[];
-  admin_groups: string[];
-  payload_groups: string[];
-  tool_groups: string[];
   service_clients: string[];
 };
 type ListKey = keyof Lists;
+/** The groups the config file maps to console roles. They cannot be changed here; roles add to them. */
+type ConfigLists = Lists & {
+  owner_groups: string[];
+  admin_groups: string[];
+  payload_groups: string[];
+};
 /** What Ant Code reads from /v1/client-config. Empty values leave the app's own defaults. */
 type Client = {
   default_model: string;
@@ -38,7 +40,7 @@ type Settings = Lists & {
   connector_capture: boolean;
   /** 0 means the value from the config file. */
   retention_days: number;
-  config: Lists & {
+  config: ConfigLists & {
     auth_mode: string;
     groups_claim: string;
     retention_days: number;
@@ -65,26 +67,6 @@ type Settings = Lists & {
 
 const listFields: { key: ListKey; label: string; hint: string }[] = [
   {
-    key: "owner_groups",
-    label: "Owner",
-    hint: "Full control, including providers, people’s roles and these settings.",
-  },
-  {
-    key: "admin_groups",
-    label: "Admin",
-    hint: "Manage keys, models and policies, and read conversations.",
-  },
-  {
-    key: "payload_groups",
-    label: "Read conversations",
-    hint: "Viewers who may also open prompts and replies.",
-  },
-  {
-    key: "tool_groups",
-    label: "Use ant-drones and other tools",
-    hint: "Who may sign in to tools through queen. Their roles for tools are set under Access. Leave empty to let anyone with a matching policy sign in.",
-  },
-  {
     key: "service_clients",
     label: "Service clients (Admin)",
     hint: "OAuth client IDs whose client-credentials tokens act as Admin on the admin API.",
@@ -101,9 +83,9 @@ const lines = (s: string) =>
 const sections = [
   { id: "overview", name: "In force", hint: "What applies right now" },
   { id: "conversations", name: "Conversations", hint: "Logging and retention" },
-  { id: "user-roles", name: "Tool roles", hint: "What a person may make an agent do" },
-  { id: "access", name: "Access", hint: "Groups, tool access and defaults" },
-  { id: "sso", name: "Single sign-on", hint: "Keycloak, and who may use this console" },
+  { id: "roles", name: "Roles", hint: "What a group or person gets" },
+  { id: "tool-sets", name: "Tool sets", hint: "What an agent may do" },
+  { id: "sso", name: "Single sign-on", hint: "The connection to your identity provider" },
   { id: "ant-code", name: "Ant Code", hint: "Defaults for the app" },
   { id: "email", name: "Email", hint: "Sender and mail server" },
 ] as const;
@@ -123,9 +105,12 @@ export function SettingsPanel({
   catalog: Catalog;
 }) {
   const [params, setParams] = useUrlState();
-  // The old Roles page now lives under Single sign-on; keep its links working.
-  const wanted = params.section === "roles" ? "sso" : params.section;
-  const section: SectionID = sections.some((s) => s.id === wanted) ? (wanted as SectionID) : "overview";
+  // Pages that were folded into Roles; keep their links working.
+  const wanted =
+    params.section === "access" || params.section === "user-roles" ? "roles" : params.section;
+  const section: SectionID = sections.some((s) => s.id === wanted)
+    ? (wanted as SectionID)
+    : "overview";
   return (
     <div className="settings-layout">
       <nav className="subnav" aria-label="Settings">
@@ -154,10 +139,10 @@ export function SettingsPanel({
       <div className="settings-content">
         {section === "email" ? (
           <EmailPanel canEdit={canEdit} generation={generation} />
-        ) : section === "user-roles" ? (
-          <UserRolesPanel canEdit={canEdit} generation={generation} />
-        ) : section === "access" ? (
-          <AccessSettings canEdit={canEdit} generation={generation} />
+        ) : section === "roles" ? (
+          <RolesPanel canEdit={canEdit} generation={generation} />
+        ) : section === "tool-sets" ? (
+          <ToolSetsPanel canEdit={canEdit} generation={generation} />
         ) : (
           <GatewaySettings
             section={section}
@@ -177,7 +162,7 @@ function GatewaySettings({
   generation,
   catalog,
 }: {
-  section: Exclude<SectionID, "email" | "access" | "user-roles">;
+  section: Exclude<SectionID, "email" | "roles" | "tool-sets">;
   canEdit: boolean;
   generation: number;
   catalog: Catalog;
@@ -293,13 +278,10 @@ function Names({ entries, empty }: { entries: Entry[]; empty: ReactNode }) {
 function CurrentSettings({ settings }: { settings: Settings }) {
   const c = settings.config;
   const sso = c.auth_mode === "oidc";
-  const owners = merged(c.owner_groups, settings.owner_groups);
-  const admins = merged(c.admin_groups, settings.admin_groups);
-  const readers = merged(c.payload_groups, settings.payload_groups);
+  const owners = merged(c.owner_groups, []);
+  const admins = merged(c.admin_groups, []);
+  const readers = merged(c.payload_groups, []);
   const clients = merged(c.service_clients, settings.service_clients);
-  // Mirrors the gateway: with no Owner mapping at all, Admin groups and subjects grant Owner.
-  const noOwnerMapping = owners.length === 0 && c.owner_subjects === 0;
-  const managed = owners.length + admins.length + readers.length > 0;
   const days = settings.retention_days || c.retention_days;
   const people = (n: number, what: string) =>
     n > 0 ? `${n} ${n === 1 ? "account" : "accounts"} by ${what} in the config file.` : null;
@@ -330,25 +312,28 @@ function CurrentSettings({ settings }: { settings: Settings }) {
         : "From the config file.",
     },
     {
-      name: "Owner",
-      value: noOwnerMapping ? (
-        <span>Everyone who is Admin</span>
-      ) : (
-        <Names entries={owners} empty="No groups" />
-      ),
-      note: noOwnerMapping
-        ? "No Owner groups or accounts are set, so Admin groups and accounts grant Owner too."
-        : people(c.owner_subjects, "subject"),
-    },
-    {
-      name: "Admin",
-      value: <Names entries={admins} empty="None" />,
-      note: people(c.admin_subjects, "subject"),
-    },
-    {
-      name: "Read conversations",
-      value: <Names entries={readers} empty="Owners and Admins only" />,
-      note: readers.length ? "Owners and Admins can always read too." : null,
+      name: "Console access from the config file",
+      value:
+        owners.length + admins.length + readers.length > 0 ||
+        c.owner_subjects + c.admin_subjects > 0 ? (
+          <span>
+            <Names entries={owners} empty="" />
+            <Names entries={admins} empty="" />
+            <Names entries={readers} empty="" />
+          </span>
+        ) : (
+          <span className="hint">None</span>
+        ),
+      note: [
+        owners.length ? `Owner: ${owners.map((e) => e.name).join(", ")}.` : "",
+        admins.length ? `Admin: ${admins.map((e) => e.name).join(", ")}.` : "",
+        readers.length ? `Read conversations: ${readers.map((e) => e.name).join(", ")}.` : "",
+        people(c.owner_subjects, "subject owner"),
+        people(c.admin_subjects, "subject admin"),
+        "Roles give console access too: see Roles.",
+      ]
+        .filter(Boolean)
+        .join(" "),
     },
     {
       name: "Service clients (Admin)",
@@ -361,10 +346,8 @@ function CurrentSettings({ settings }: { settings: Settings }) {
         title="Current settings"
         description={
           !sso
-            ? "SSO is off, so everyone has full access. The role rows apply once SSO is on."
-            : managed
-              ? `Roles are worked out from the ${c.groups_claim || "groups"} claim at every sign-in. Anyone who matches none of them is a Viewer.`
-              : "No role mapping is set, so roles are set by hand on the People page."
+            ? "SSO is off, so everyone has full access. Roles apply once SSO is on."
+            : `Who may enter this console, use tools and call models is decided by roles, worked out from the ${c.groups_claim || "groups"} claim at every sign-in. See Roles.`
         }
       />
       <div className="table-scroll">
@@ -514,7 +497,12 @@ function ConversationSettings({ settings, canEdit, busy, save }: Props) {
 type SsoStep = { name: string; ok: boolean; detail: string };
 type SsoCheck = { ok: boolean; steps: SsoStep[] };
 
-const ssoFields: { key: Exclude<SsoField, "client_secret">; label: string; hint: string; placeholder: string }[] = [
+const ssoFields: {
+  key: Exclude<SsoField, "client_secret">;
+  label: string;
+  hint: string;
+  placeholder: string;
+}[] = [
   {
     key: "issuer",
     label: "Issuer",
@@ -686,7 +674,9 @@ function SsoSettings({
         {canEdit && anyHere ? (
           <div className="inline-setting">
             <button onClick={() => setResetting(true)}>Use the config file’s values</button>
-            <p className="hint">Removes everything set on this page, including the saved client secret.</p>
+            <p className="hint">
+              Removes everything set on this page, including the saved client secret.
+            </p>
           </div>
         ) : null}
       </section>
@@ -699,7 +689,10 @@ function SsoSettings({
               const payload = body(e.currentTarget);
               void run(async () => {
                 onSettings(
-                  await api<Settings>("/settings/sso", { method: "PUT", body: JSON.stringify(payload) }),
+                  await api<Settings>("/settings/sso", {
+                    method: "PUT",
+                    body: JSON.stringify(payload),
+                  }),
                 );
                 setEditing(false);
               });
@@ -707,13 +700,18 @@ function SsoSettings({
           >
             <div className="side-head">
               <h2 id="sso-form-title">Edit connection</h2>
-              <button type="button" className="icon" aria-label="Close" onClick={() => setEditing(false)}>
+              <button
+                type="button"
+                className="icon"
+                aria-label="Close"
+                onClick={() => setEditing(false)}
+              >
                 <CloseIcon />
               </button>
             </div>
             <p className="hint">
-              Leave a field empty to use the config file’s value. Saving first checks that queen can reach the
-              provider and that the client ID and secret are accepted.
+              Leave a field empty to use the config file’s value. Saving first checks that queen can
+              reach the provider and that the client ID and secret are accepted.
             </p>
             <ErrorNote error={error} />
             {ssoFields.map((f) => (
@@ -735,7 +733,9 @@ function SsoSettings({
                 name="client_secret"
                 type="password"
                 autoComplete="new-password"
-                placeholder={s.client_secret_set ? "Leave empty to keep the current secret" : "Not set"}
+                placeholder={
+                  s.client_secret_set ? "Leave empty to keep the current secret" : "Not set"
+                }
               />
               <small>Kept sealed on the server. It is not shown again after saving.</small>
             </label>
@@ -743,7 +743,10 @@ function SsoSettings({
               <ul className="stack" aria-label="Connection check">
                 {check.steps.map((st) => (
                   <li key={st.name}>
-                    <strong>{st.ok ? "✓" : "✗"} {st.name}</strong> <small>{st.detail}</small>
+                    <strong>
+                      {st.ok ? "✓" : "✗"} {st.name}
+                    </strong>{" "}
+                    <small>{st.detail}</small>
                   </li>
                 ))}
               </ul>
@@ -790,225 +793,13 @@ function SsoSettings({
           }
         >
           <p>
-            The issuer, client, audience and groups claim go back to the config file’s, and the saved client
-            secret is removed. People signed in stay signed in; the next sign-in uses the config file’s
-            provider.
+            The issuer, client, audience and groups claim go back to the config file’s, and the
+            saved client secret is removed. People signed in stay signed in; the next sign-in uses
+            the config file’s provider.
           </p>
         </ConfirmDialog>
       ) : null}
     </>
-  );
-}
-
-type AccessRow = { name: string; policies: string[]; roles: string[]; tools: boolean; listed: boolean };
-type AccessView = { rows: AccessRow[]; tools_configured: boolean };
-
-/**
- * One row per identity-provider group: the tool roles it maps to (optional: roles can also be given to one
- * person on the People page) and the policies that give it models. Which groups may use tools at all is
- * chosen under "Roles from SSO" on the Single sign-on page.
- */
-function AccessSettings({ canEdit, generation }: { canEdit: boolean; generation: number }) {
-  const [view, setView] = useState<AccessView | null>(null);
-  const roles = useUserRoles(generation);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [adding, setAdding] = useState("");
-  const [addRole, setAddRole] = useState("");
-
-  useEffect(() => {
-    const c = new AbortController();
-    api<AccessView>("/access", { signal: c.signal })
-      .then((v) => {
-        setView(v);
-        setError("");
-      })
-      .catch((e) => {
-        if (!c.signal.aborted) setError(String(e));
-      });
-    return () => c.abort();
-  }, [generation]);
-
-  async function putRoles(name: string, next: string[]) {
-    setBusy(true);
-    try {
-      setView(await api<AccessView>("/access", { method: "PUT", body: JSON.stringify({ name, roles: next }) }));
-      roles.reload();
-      setError("");
-      return true;
-    } catch (e) {
-      setError(e instanceof APIError ? e.message : String(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function putDefault(key: "member" | "admin", role: string) {
-    setBusy(true);
-    try {
-      roles.setView(
-        await api<UserRolesView>("/user-roles/defaults", { method: "PUT", body: JSON.stringify({ [key]: role }) }),
-      );
-      setError("");
-    } catch (e) {
-      setError(e instanceof APIError ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (!view)
-    return (
-      <section className="panel">
-        <ErrorNote error={error} />
-        {!error ? (
-          <p role="status" className="loading">
-            Loading…
-          </p>
-        ) : null}
-      </section>
-    );
-  const choices = roles.view?.roles ?? [];
-  const firstRole = addRole || choices.find((r) => r.name === "reader")?.name || choices[0]?.name || "";
-  return (
-    <section className="panel">
-      <PanelHeading
-        title="Access by group"
-        description="What each identity-provider group gets as a tool user: the tool roles it maps to, and the policies that give it models and limits. Mapping a group to roles is optional; an administrator can give roles to one person on the People page."
-      />
-      <ErrorNote error={error} />
-      {!view.tools_configured ? (
-        <p className="hint settings-body">
-          No group is chosen for tools yet, so a person can sign a tool in when one of their groups matches a policy.
-          Choose the groups under “Roles from SSO” on the Single sign-on page.
-        </p>
-      ) : null}
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Group</th>
-              <th>Tool roles</th>
-              <th>Policies</th>
-            </tr>
-          </thead>
-          <tbody>
-            {view.rows.map((r) => (
-              <tr key={r.name}>
-                <td>
-                  <code>{r.name}</code>
-                  {view.tools_configured ? <small>{r.tools ? "May use tools" : "Not chosen for tools"}</small> : null}
-                </td>
-                <td>
-                  {roles.view ? (
-                    <RolePicker
-                      label={`Tool roles for ${r.name}`}
-                      roles={choices}
-                      value={r.roles}
-                      disabled={!canEdit || busy}
-                      onChange={(next) => void putRoles(r.name, next)}
-                    />
-                  ) : null}
-                </td>
-                <td>
-                  {r.policies.length ? (
-                    <span className="chips">
-                      {r.policies.map((p) => (
-                        <span className="chip" key={p}>
-                          {p}
-                        </span>
-                      ))}
-                    </span>
-                  ) : r.tools ? (
-                    <span className="hint">None: can sign in, cannot call a model</span>
-                  ) : (
-                    <span className="hint">None</span>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {!view.rows.length ? (
-              <tr>
-                <td colSpan={3}>
-                  <span className="hint">No groups yet. Map a group below, or add a policy for it.</span>
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
-      {canEdit ? (
-        <form
-          className="inline-setting"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const name = adding.trim();
-            if (name && firstRole)
-              void putRoles(name, [firstRole]).then((ok) => {
-                if (ok) setAdding("");
-              });
-          }}
-        >
-          <div className="split-fields">
-            <label className="field">
-              Map a group to a role
-              <input
-                value={adding}
-                onChange={(e) => setAdding(e.target.value)}
-                maxLength={200}
-                spellCheck={false}
-                autoComplete="off"
-                placeholder="ai-user"
-              />
-              <small>
-                The name as it appears under “Groups queen read” on the Single sign-on page. A leading “/” is ignored.
-              </small>
-            </label>
-            <label className="field">
-              Role
-              <select value={firstRole} onChange={(e) => setAddRole(e.target.value)}>
-                {choices.map((x) => (
-                  <option key={x.name} value={x.name}>
-                    {x.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="actions">
-            <button className="primary" disabled={busy || !adding.trim() || !firstRole}>
-              Add
-            </button>
-          </div>
-        </form>
-      ) : null}
-      {roles.view ? (
-        <div className="inline-setting">
-          <strong>Default role</strong>
-          <p className="hint">
-            For a person who may use tools but whose groups map to no role and who has none of their own.
-          </p>
-          <div className="split-fields">
-            {(["member", "admin"] as const).map((k) => (
-              <label className="field" key={k}>
-                {k === "member" ? "Members" : "Admins of queen"}
-                <select
-                  value={roles.view?.defaults[k] ?? "reader"}
-                  disabled={!canEdit || busy}
-                  onChange={(e) => void putDefault(k, e.target.value)}
-                >
-                  {roles.view?.roles.map((x) => (
-                    <option key={x.name} value={x.name}>
-                      {x.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </section>
   );
 }
 
@@ -1027,13 +818,16 @@ type MyClaims =
 type Preview = {
   groups: string[];
   result: {
-    role: string;
-    can_read_payload: boolean;
+    console: string;
+    read_conversations: boolean;
     managed: boolean;
-    owner_matches: string[];
-    admin_matches: string[];
-    payload_matches: string[];
-    by_subject: boolean;
+    by_config: boolean;
+    access: {
+      roles: string[];
+      sources: { role: string; from: string }[];
+      tools: boolean;
+      policies: string[];
+    };
   };
 };
 
@@ -1067,7 +861,7 @@ function SignInClaims({ generation }: { generation: number }) {
     setBusy(true);
     try {
       setPreview(
-        await api<Preview>("/roles/preview", { method: "POST", body: JSON.stringify({ groups }) }),
+        await api<Preview>("/role-preview", { method: "POST", body: JSON.stringify({ groups }) }),
       );
       setError("");
     } catch (e) {
@@ -1079,12 +873,17 @@ function SignInClaims({ generation }: { generation: number }) {
 
   const snap = mine && mine.available ? mine.snapshot : null;
   const names = snap ? Object.keys(snap.claims).sort() : [];
-  const roleName: Record<string, string> = { owner: "Owner", admin: "Admin", viewer: "Viewer" };
+  const consoleName: Record<string, string> = {
+    owner: "Owner",
+    admin: "Admin",
+    viewer: "Viewer",
+    none: "No console",
+  };
   return (
     <section className="panel">
       <PanelHeading
         title="Your sign-in"
-        description="What the identity provider sent when you last signed in. Use it to see which claim holds your groups and which names to enter above. Only you can see this."
+        description="What the identity provider sent when you last signed in. Use it to see which claim holds your groups and which names to map to roles. Only you can see this."
       />
       <div className="settings-body">
         <ErrorNote error={error} />
@@ -1100,7 +899,9 @@ function SignInClaims({ generation }: { generation: number }) {
               <strong>Groups queen read</strong>{" "}
               <small>
                 from the <code>{snap.groups_claim}</code> claim
-                {mine && mine.available && mine.at ? `, at your sign-in on ${new Date(mine.at).toLocaleString()}` : ""}
+                {mine && mine.available && mine.at
+                  ? `, at your sign-in on ${new Date(mine.at).toLocaleString()}`
+                  : ""}
               </small>
               <p>
                 {snap.groups.length ? (
@@ -1127,7 +928,9 @@ function SignInClaims({ generation }: { generation: number }) {
                     {snap.candidates.map((n) => (
                       <span className="chip" key={n}>
                         {n}
-                        {n === snap.groups_claim ? <span className="chip-source">in use</span> : null}
+                        {n === snap.groups_claim ? (
+                          <span className="chip-source">in use</span>
+                        ) : null}
                       </span>
                     ))}
                   </span>
@@ -1139,10 +942,8 @@ function SignInClaims({ generation }: { generation: number }) {
               ) : null}
             </div>
             <div>
-              <strong>Try the role mapping</strong>
-              <p className="hint">
-                Uses the role mapping that is saved, not edits above you have not saved yet.
-              </p>
+              <strong>Try the roles</strong>
+              <p className="hint">Uses the roles and the config file as they are saved now.</p>
               <div className="actions">
                 <button disabled={busy} onClick={() => void tryIt([])}>
                   With my groups
@@ -1159,26 +960,33 @@ function SignInClaims({ generation }: { generation: number }) {
                 />
               </label>
               <div className="actions">
-                <button disabled={busy || !lines(typed).length} onClick={() => void tryIt(lines(typed))}>
+                <button
+                  disabled={busy || !lines(typed).length}
+                  onClick={() => void tryIt(lines(typed))}
+                >
                   With these groups
                 </button>
               </div>
               {preview ? (
                 <p role="status">
-                  <strong>{roleName[preview.result.role] ?? preview.result.role}</strong>
-                  {preview.result.can_read_payload ? ", may read conversations" : ", may not read conversations"}.{" "}
+                  <strong>{consoleName[preview.result.console] ?? preview.result.console}</strong>
+                  {preview.result.read_conversations
+                    ? ", may read conversations"
+                    : ", may not read conversations"}
+                  ; {preview.result.access.tools ? "may use tools" : "may not use tools"}.{" "}
                   <small>
-                    {[
-                      ["Owner", preview.result.owner_matches],
-                      ["Admin", preview.result.admin_matches],
-                      ["Read conversations", preview.result.payload_matches],
-                    ]
-                      .filter(([, m]) => (m as string[]).length)
-                      .map(([n, m]) => `${n}: ${(m as string[]).join(", ")}`)
-                      .join(" · ") ||
-                      (preview.result.by_subject
-                        ? "Matched by account, not by group."
-                        : "No group matched, so this is the default.")}
+                    {preview.result.access.sources.length
+                      ? preview.result.access.sources
+                          .map(
+                            (x) =>
+                              `${x.role} (${x.from === "person" ? "by hand" : x.from.replace("group:", "group ")})`,
+                          )
+                          .join(", ")
+                      : "No role matched, and there is no default role."}
+                    {preview.result.by_config ? " The config file also names this person." : ""}
+                    {preview.result.access.policies.length
+                      ? ` Policies: ${preview.result.access.policies.join(", ")}.`
+                      : ""}
                   </small>
                 </p>
               ) : null}
@@ -1198,7 +1006,9 @@ function SignInClaims({ generation }: { generation: number }) {
                       <tr key={n}>
                         <td>
                           <code>{n}</code>
-                          <small>{snap.claims[n].from === "id" ? "ID token" : "access token"}</small>
+                          <small>
+                            {snap.claims[n].from === "id" ? "ID token" : "access token"}
+                          </small>
                         </td>
                         <td>
                           <code>{shown(snap.claims[n].value)}</code>
@@ -1233,19 +1043,19 @@ function RoleSettings({ settings, canEdit, busy, save }: Props) {
   return (
     <section className="panel">
       <PanelHeading
-        title="Roles from SSO"
+        title="Who may enter this console"
         description={
           <>
-            Which groups or roles in the <code>{c.groups_claim || "groups"}</code> claim of the SSO token
-            may use this console and what they may do there, and which may use ant-drones and other
-            tools. What people may do inside the tools is set under Tool roles and Access. Entries here
-            add to those in the config file, which can only be changed there.
+            Roles decide that, and what people may do in the tools: see Roles, where you map the
+            groups in the <code>{c.groups_claim || "groups"}</code> claim to roles. The config file
+            keeps its own lists as a way in that no role can take away. Below is the one list that
+            is not a person: machine clients.
           </>
         }
       />
       <div className="settings-body">
         {!sso ? (
-          <p className="hint">SSO is off, so these take effect only once auth.mode is oidc.</p>
+          <p className="hint">SSO is off, so this takes effect only once auth.mode is oidc.</p>
         ) : null}
         <form
           className="stack"
@@ -1273,22 +1083,29 @@ function RoleSettings({ settings, canEdit, busy, save }: Props) {
           {canEdit ? (
             <div className="actions">
               <button className="primary" disabled={busy || changed.length === 0}>
-                Save roles
+                Save
               </button>
             </div>
           ) : null}
         </form>
-        {c.owner_subjects > 0 ? (
+        {c.owner_groups.length +
+          c.admin_groups.length +
+          c.payload_groups.length +
+          c.owner_subjects +
+          c.admin_subjects >
+        0 ? (
           <p className="hint">
-            {c.owner_subjects} {c.owner_subjects === 1 ? "account is" : "accounts are"} Owner
-            through owner_subjects in the config file, whatever is set here.
+            The config file names{" "}
+            {c.owner_groups.length + c.admin_groups.length + c.payload_groups.length} groups and{" "}
+            {c.owner_subjects + c.admin_subjects} accounts for the console. Those keep working
+            whatever the roles say.
           </p>
         ) : null}
       </div>
       {confirm ? (
         <ConfirmDialog
-          title="Change who gets which role?"
-          confirmLabel="Save roles"
+          title="Change the service clients?"
+          confirmLabel="Save"
           busy={busy}
           onCancel={() => setConfirm(false)}
           onConfirm={async () => {
@@ -1298,12 +1115,8 @@ function RoleSettings({ settings, canEdit, busy, save }: Props) {
           }}
         >
           <p>
-            Roles are worked out again at each person’s next sign-in, and for SSO tokens on their
-            next request. Anyone who no longer matches a role becomes a Viewer, including you. Roles
-            set by hand on the People page are replaced while any role mapping exists.
-          </p>
-          <p>
-            Changing: {changed.map((f) => f.label).join(", ")}. This is recorded in the audit log.
+            Tokens of these clients act as Admin on the admin API, from their next request. This is
+            recorded in the audit log.
           </p>
         </ConfirmDialog>
       ) : null}

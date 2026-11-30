@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, roleLabel, type Role } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { Empty, ErrorNote, PanelHeading } from "./ui";
-import { RolePicker, type UserRolesView } from "./user-roles";
+import { RolePicker, type RolesView } from "./roles";
 type User = {
   id: string;
   email: string;
@@ -13,8 +13,16 @@ type User = {
 };
 type Resolved = { roles: string[]; sources: { role: string; from: string }[] };
 
-/** A person's roles for tools: what they have and where it came from, and assigning some by hand. */
-function PersonRolesCell({ user, roles, canEdit }: { user: User; roles: UserRolesView["roles"]; canEdit: boolean }) {
+/** A person's roles: what they have and where it came from, and assigning some by hand. */
+function PersonRolesCell({
+  user,
+  roles,
+  canEdit,
+}: {
+  user: User;
+  roles: RolesView["roles"];
+  canEdit: boolean;
+}) {
   const [resolved, setResolved] = useState<Resolved | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,7 +46,11 @@ function PersonRolesCell({ user, roles, canEdit }: { user: User; roles: UserRole
           <span className="chip" key={r}>
             {r}
             <span className="chip-source">
-              {from(r) === "person" ? "set by hand" : from(r) === "default" ? "default" : from(r).replace("group:", "group ")}
+              {from(r) === "person"
+                ? "set by hand"
+                : from(r) === "default"
+                  ? "default"
+                  : from(r).replace("group:", "group ")}
             </span>
           </span>
         ))}
@@ -51,7 +63,10 @@ function PersonRolesCell({ user, roles, canEdit }: { user: User; roles: UserRole
           disabled={busy}
           onChange={(next) => {
             setBusy(true);
-            api<Resolved>(`/users/${user.id}/roles`, { method: "PUT", body: JSON.stringify({ roles: next }) })
+            api<Resolved>(`/users/${user.id}/roles`, {
+              method: "PUT",
+              body: JSON.stringify({ roles: next }),
+            })
               .then(setResolved)
               .catch((e) => setError(String(e)))
               .finally(() => setBusy(false));
@@ -65,9 +80,9 @@ function PersonRolesCell({ user, roles, canEdit }: { user: User; roles: UserRole
 export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState("");
-  const [roles, setRoles] = useState<UserRolesView["roles"]>([]);
+  const [roles, setRoles] = useState<RolesView["roles"]>([]);
   useEffect(() => {
-    api<UserRolesView>("/user-roles")
+    api<RolesView>("/roles")
       .then((v) => setRoles(v.roles))
       .catch(() => {});
   }, []);
@@ -97,7 +112,7 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
     <section className="panel">
       <PanelHeading
         title="Accounts"
-        description="Viewers can see traffic and settings. Admins can change keys, models and policies. Owners can also change providers and people’s roles. Request bodies need payload access, whatever the role."
+        description="Roles decide who may enter this console and what they get; the console role here is what a person has now, worked out from their roles at each sign-in. Viewers can see traffic and settings. Admins can change keys, models and policies. Owners can also change providers and roles. Request bodies need payload access, whatever the role."
       />
       {!canEdit ? (
         <p className="notice" role="note">
@@ -112,7 +127,7 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
               <th>User</th>
               <th>Role</th>
               <th>Payload access</th>
-              <th>Roles for tools</th>
+              <th>Roles</th>
             </tr>
           </thead>
           <tbody>
@@ -129,7 +144,7 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
                     value={u.role}
                     onChange={(e) => update(u, { role: e.target.value as Role })}
                   >
-                    {(["viewer", "admin", "owner"] as const).map((r) => (
+                    {(["none", "viewer", "admin", "owner"] as const).map((r) => (
                       <option key={r} value={r}>
                         {roleLabel[r]}
                       </option>

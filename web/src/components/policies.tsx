@@ -63,10 +63,6 @@ export function PoliciesPanel({
           name,
           allowed_models: models,
           allowed_connectors: allowedConnectors,
-          groups: String(d.get("groups") ?? "")
-            .split("\n")
-            .map((g) => g.trim())
-            .filter(Boolean),
           rpm: Number(d.get("rpm")),
           concurrency: Number(d.get("concurrency")),
           monthly_budget_microusd: Math.round(Number(d.get("budget") || 0) * 1e6),
@@ -212,7 +208,7 @@ export function PoliciesPanel({
             </div>
             {current ? null : (
               <label className="field">
-                Group or client
+                Name
                 <input
                   name="name"
                   required
@@ -222,23 +218,11 @@ export function PoliciesPanel({
                   placeholder="llm-users or client:ai-service…"
                 />
                 <small>
-                  Match the group name in the token&apos;s groups claim. A leading “/” is ignored.
+                  Give the policy to people by naming it in a role (Settings, Roles). A policy named
+                  client:&lt;id&gt; is for a service client.
                 </small>
               </label>
             )}
-            <label className="field">
-              Groups it applies to
-              <textarea
-                name="groups"
-                rows={3}
-                spellCheck={false}
-                defaultValue={current?.groups?.join("\n") ?? ""}
-                placeholder="One per line. Leave empty to use the group named like the policy."
-              />
-              <small>
-                Several groups can share one policy. People in any of them get these models and limits.
-              </small>
-            </label>
             <fieldset>
               <legend>Models</legend>
               {Object.keys(catalog.models).map((n) => (

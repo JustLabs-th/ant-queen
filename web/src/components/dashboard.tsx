@@ -95,11 +95,10 @@ export function Dashboard() {
   useEffect(() => {
     const c = new AbortController();
     setError("");
-    Promise.all([
-      api<Principal>("/me", { signal: c.signal }),
-      api<Catalog>("/models", { signal: c.signal }),
-    ])
-      .then(([p, m]) => {
+    api<Principal>("/me", { signal: c.signal })
+      .then(async (p) => {
+        // A person whose roles give no console access may only be told so.
+        const m = p.role === "none" ? null : await api<Catalog>("/models", { signal: c.signal });
         if (c.signal.aborted) return;
         setMe(p);
         setCatalog(m);
@@ -136,6 +135,35 @@ export function Dashboard() {
       },
     };
   }
+
+  if (me?.role === "none")
+    return (
+      <main className="login">
+        <BrandMark />
+        <h1>No access to Ant Queen</h1>
+        <p>
+          {me.email ? `${me.email} is signed in, but` : "You are signed in, but"} your roles give no
+          access to this console. If you came to sign in an app such as ant-drones, go back to that
+          app. Otherwise ask an administrator for a role.
+        </p>
+        <button
+          onClick={async () => {
+            try {
+              const r = await fetch("/auth/logout", {
+                method: "POST",
+                headers: { "X-Gateway-Admin": "1" },
+              });
+              if (!r.ok) throw new Error("Sign out failed. Try again.");
+              window.location.assign("/auth/login");
+            } catch (e) {
+              setError(String(e));
+            }
+          }}
+        >
+          Sign out
+        </button>
+      </main>
+    );
 
   if (login)
     return (
@@ -323,5 +351,14 @@ export function Dashboard() {
 function BrandMark() {
   // The app icon route (app/icon.png), which Next serves under the /admin base path.
   // eslint-disable-next-line @next/next/no-img-element
-  return <img className="brand-mark" src="/admin/icon.png" width="28" height="28" alt="" aria-hidden="true" />;
+  return (
+    <img
+      className="brand-mark"
+      src="/admin/icon.png"
+      width="28"
+      height="28"
+      alt=""
+      aria-hidden="true"
+    />
+  );
 }
