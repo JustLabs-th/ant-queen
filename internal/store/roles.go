@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -314,4 +315,18 @@ func (s *Store) UserIDBySubject(ctx context.Context, issuer, subject string) (st
 		return "", nil
 	}
 	return id, e
+}
+
+// AccessOf is what a known person's roles add up to, using the groups from their last browser sign-in.
+func (s *Store) AccessOf(ctx context.Context, userID string) (RoleAccess, error) {
+	var groups []string
+	if raw, _, e := s.LastClaims(ctx, userID); e == nil && len(raw) > 0 {
+		var snap struct {
+			Groups []string `json:"groups"`
+		}
+		if json.Unmarshal(raw, &snap) == nil {
+			groups = snap.Groups
+		}
+	}
+	return s.ResolveAccess(ctx, userID, groups)
 }

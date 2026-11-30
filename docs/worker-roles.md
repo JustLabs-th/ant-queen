@@ -374,7 +374,13 @@ checks that every person keeps what they had.
    `mayUseTools` and the Admin role lookup become one function. Integration tests for the cases above,
    including the locked-out Owner.
 3. Admin UI: the Roles page and the trimmed Single sign-on page; People column.
-4. Drones and workers read the Tool set (see Rollout, step 2), outside this plan.
+4. ant-drones reads the person's Tool set from `GET /v1/client-config` and applies it as a ceiling. Queen merges it
+   into what that answer already carries (deny rules, modes, steps, instructions) and adds `tools: {allow, deny}`; a
+   person whose roles have no Tool set gets `deny: ["*"]`; a key with no person behind it gets the company settings
+   alone. ant-drones removes the tools the filter does not permit, from the main agent, from connector tools and
+   from subagents. **Applied:** tools, deny rules, starting and most permissive mode, max steps, instructions.
+   **Not yet applied:** allow rules, folders, web hosts, skills, always-ask, shell timeout and largest file; and
+   workers, which take the Tool set in the signed grant (Rollout, step 3).
 
 ## Rollout
 

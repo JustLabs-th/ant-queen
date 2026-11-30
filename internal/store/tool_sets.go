@@ -105,6 +105,19 @@ func (s *ToolSpec) Validate() error {
 	return nil
 }
 
+// MoreRestrictiveMode is the more restrictive of two permission modes; an empty one says nothing.
+func MoreRestrictiveMode(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	case slices.Index(roleModes, b) < slices.Index(roleModes, a):
+		return b
+	}
+	return a
+}
+
 // MergeSpecs combines the tool sets of a person's roles: allow lists add up, a deny in any role stays (the caller applies
 // deny over allow), numbers take the smaller, modes the more restrictive.
 func MergeSpecs(specs []ToolSpec) ToolSpec {

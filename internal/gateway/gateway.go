@@ -213,6 +213,31 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 	if days == 0 {
 		days = g.Config.Capture.RetentionDays
 	}
+	// The tool set of the person's roles (docs/worker-roles.md) narrows what the company already says. The
+	// app applies it as a ceiling; a key with no person behind it gets the company settings alone.
+	tools := map[string][]string{"allow": {}, "deny": {}}
+	if k.Owner != nil {
+		acc, e := g.Store.AccessOf(ctx, *k.Owner)
+		if e != nil {
+			writeError(w, 503, "roles_unavailable", "Roles are unavailable")
+			return
+		}
+		if !acc.Tools {
+			tools["deny"] = []string{"*"} // no role gives this person a tool set: no tools
+		} else {
+			t := acc.Spec
+			tools["allow"], tools["deny"] = t.Tools.Allow, t.Tools.Deny
+			c.DenyRules = append(slices.Clone(c.DenyRules), t.Rules.Deny...)
+			c.DefaultMode = store.MoreRestrictiveMode(c.DefaultMode, t.Mode.Default)
+			c.MaxMode = store.MoreRestrictiveMode(c.MaxMode, t.Mode.Max)
+			if t.Limits.MaxSteps > 0 && (c.MaxSteps == 0 || t.Limits.MaxSteps < c.MaxSteps) {
+				c.MaxSteps = t.Limits.MaxSteps
+			}
+			if t.Instructions != "" {
+				c.Instructions = strings.TrimSpace(c.Instructions + "\n" + t.Instructions)
+			}
+		}
+	}
 	b, _ := json.Marshal(map[string]any{
 		"default_model":      c.DefaultModel,
 		"default_mode":       c.DefaultMode,
@@ -223,6 +248,7 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 		"notice":             c.Notice,
 		"retention_days":     days,
 		"capture_encryption": s.CaptureEncryption,
+		"tools":              tools,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)

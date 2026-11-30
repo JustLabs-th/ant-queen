@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -226,5 +227,76 @@ func TestConsoleAndToolAccessAreSeparate(t *testing.T) {
 	}
 	if code, b, _ := f.call("POST", "/v1/chat/completions", out["access_token"].(string), chat("fast", false), false); code != 200 {
 		t.Fatalf("model through the role's policy: %d %s", code, b)
+	}
+}
+
+// The app asks /v1/client-config who it is working for: the answer carries the tool set of the person's roles,
+// narrowing what the company already says. A key with no person behind it gets the company settings alone.
+func TestClientConfigCarriesTheToolSet(t *testing.T) {
+	m := newOIDCMock(t)
+	f := deviceFixture(t, m)
+	f.explicitRoles = true
+	svc := m.sign(t, map[string]any{"sub": "sa-ai-service", "azp": "ai-service"})
+	if status, b, _ := f.call("PUT", "/admin/api/policies", svc, `{"name":"engineering","allowed_models":["fast"],"rpm":100,"concurrency":4,"allowed_connectors":[]}`, false); status != 200 {
+		t.Fatalf("policy: %d %s", status, b)
+	}
+	m.setGroups("/org-owners")
+	owner, _ := oidcLogin(t, f, m)
+	for _, c := range []struct{ method, path, body string }{
+		{"PUT", "/admin/api/tool-sets/desk", `{"spec":{"tools":{"allow":["read_file","grep"],"deny":["shell"]},"rules":{"deny":["write(**/.env)"]},"mode":{"default":"plan","max":"default"},"limits":{"max_steps":20},"instructions":"Be careful."}}`},
+		{"PUT", "/admin/api/roles/desk", `{"tool_set":"desk","policies":["engineering"]}`},
+		{"PUT", "/admin/api/role-groups", `{"name":"desk","roles":["desk"]}`},
+		{"PUT", "/admin/api/settings", `{"client":{"max_mode":"accept-edits","max_steps":50,"instructions":"Company rule."}}`},
+	} {
+		if code, body := ownerCall(t, f, owner, c.method, c.path, c.body); code != 200 {
+			t.Fatalf("%s %s: %d %s", c.method, c.path, code, body)
+		}
+	}
+	token := func(subject, group string) string {
+		m.setSubject(subject)
+		m.setGroups(group)
+		device, user := startDevice(t, f)
+		if body := approve(t, f, m, user); !strings.Contains(body, "Signed in") {
+			t.Fatalf("%s: %s", subject, body)
+		}
+		code, out := pollDevice(t, f, device)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", subject, code, out)
+		}
+		return out["access_token"].(string)
+	}
+
+	code, body, _ := f.call("GET", "/v1/client-config", token("desk-person", "/desk"), "", false)
+	if code != 200 {
+		t.Fatalf("client-config: %d %s", code, body)
+	}
+	var got struct {
+		MaxMode   string   `json:"max_mode"`
+		Default   string   `json:"default_mode"`
+		MaxSteps  int      `json:"max_steps"`
+		DenyRules []string `json:"deny_rules"`
+		Text      string   `json:"instructions"`
+		Tools     struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+		} `json:"tools"`
+	}
+	if e := json.Unmarshal(body, &got); e != nil {
+		t.Fatal(e)
+	}
+	if strings.Join(got.Tools.Allow, ",") != "read_file,grep" || strings.Join(got.Tools.Deny, ",") != "shell" {
+		t.Errorf("tools: %+v", got.Tools)
+	}
+	if got.MaxMode != "default" || got.Default != "plan" || got.MaxSteps != 20 {
+		t.Errorf("the tool set narrows the company's modes and steps: %+v", got)
+	}
+	if len(got.DenyRules) != 1 || got.DenyRules[0] != "write(**/.env)" || !strings.Contains(got.Text, "Company rule.") || !strings.Contains(got.Text, "Be careful.") {
+		t.Errorf("rules and instructions add up: %+v", got)
+	}
+
+	// An API key has no person: the company settings alone, and every tool.
+	code, body, _ = f.call("GET", "/v1/client-config", f.token, "", false)
+	if code != 200 || !strings.Contains(string(body), `"tools":{"allow":[],"deny":[]}`) || !strings.Contains(string(body), `"max_mode":"accept-edits"`) {
+		t.Fatalf("a key with no person: %d %s", code, body)
 	}
 }
