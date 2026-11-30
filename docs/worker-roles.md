@@ -349,6 +349,79 @@ and `workers.agent_role` an *agent* role, checked in Go when saved and by a trig
   default.
 - Without a document the CLI behaves as it does today; a worker without one runs the `locked` agent role.
 
+## Plan: one Role for tools, models and the console
+
+> **Planned, not built.** Agreed on 2026-11-30. It replaces the split that exists in `eb4d707`: a list of groups
+> for the console, another list for tools (`tool_groups`), the Access table, tool roles that carry their rules
+> inline, and policies that list their own groups. Nothing of that has been deployed yet (production is at
+> migration 00020), so migrations 00021 and 00022 can be rewritten before the first deploy.
+
+The question "this person is in IdP group X: what do they get?" has one answer in one place.
+
+```
+Tool set     what an agent may do        (tools, rules, paths, network, skills, mode, approval, limits, instructions)
+Policy       which models, and how much  (models, rpm, concurrency, budget, connectors)
+Role         = one Tool set (optional) + Policies (any number) + Console access
+Group / person  →  Role(s)
+```
+
+**Tool set.** Today's tool role spec, made a thing of its own so several roles can share it. Edit it once and
+every role that uses it changes.
+
+**Policy.** Stays what it is (a named set of models and limits, merged across all that apply), with one change:
+it no longer lists groups. A role names the policies it gives. `client:<azp>` policies for service clients
+are unchanged.
+
+**Role.** A name, an optional Tool set, any number of Policies, and **Console access**:
+
+| Console access | Meaning |
+|---|---|
+| None (default) | May not enter queen's admin console. This is the "member" of the earlier design. |
+| Admin | May enter and administer. |
+| Owner | May also change settings, roles and SSO. |
+
+plus a checkbox *may read conversations* (what `can_read_payload` is today). Console access takes the highest a
+person's roles give; *read conversations* is true if any role says so.
+
+**What a person gets** is the union over their roles: the Tool sets merge by the rules above, the Policies
+merge as today, Console access is the highest. Two consequences follow, so no separate lists are needed:
+
+- **May use tools** = at least one of their roles has a Tool set. The `tool_groups` list goes away.
+- **May enter the console** = Console access above None. A person who matches no console role no longer
+  becomes a Viewer; they are refused with a clear page.
+
+**Who gets a role.** Rows of `group → role` and `person → role` (as `role_bindings` today). A person with no
+role from either gets the **default role** (an Owner chooses it; built-in `reader`, with no console access).
+The earlier two defaults (members, admins of queen) collapse into one, because "admin" is now something a role
+says, not a class of person. Open question below.
+
+**Locked-out Owner.** One list stays outside the database: `auth.owner_groups` in the config file always
+yields Owner, whatever the roles say, so a wrong role cannot lock everyone out.
+
+**Where it lives in the UI.**
+
+| Page | Holds |
+|---|---|
+| Settings → Single sign-on | The connection to the IdP, the "Your sign-in" claims panel, the groups claim. No role lists. |
+| Settings → Roles | Tool sets, Policies, Roles, the group → role table and the default role, and a preview of "what would this person get". |
+| People | Roles per person and where each came from (hand, group, default). |
+
+**Migration of what exists.** Settings written by an Owner before this ships (`owner_groups`, `admin_groups`,
+`payload_groups`, `service_clients`, policies' `groups`) become roles and bindings in one migration:
+`queen-owner`, `queen-admin`, `queen-reader` with the matching Console access, and one role per group that
+a policy named. After it runs, the old keys are no longer read. A test deploys the previous version's data and
+checks that every person keeps what they had.
+
+**Steps.**
+
+1. Schema and store: `tool_sets`, roles with console access and policy list, bindings; data migration; unit
+   tests of the merge. Rewrite 00021 and 00022 rather than add to them.
+2. Resolution: sign-in (browser and device) reads the role result for console access and tool access;
+   `mayUseTools` and the Admin role lookup become one function. Integration tests for the cases above,
+   including the locked-out Owner.
+3. Admin UI: the Roles page and the trimmed Single sign-on page; People column.
+4. Drones and workers read the Tool set (see Rollout, step 2), outside this plan.
+
 ## Rollout
 
 1. Document + `EffectivePermission` in ant-core with a local-file source; CLI can load one (testable alone).
@@ -365,6 +438,9 @@ and `workers.agent_role` an *agent* role, checked in Go when saved and by a trig
 - **Use-tools list by group or by role claim?** Keycloak sends realm roles (`realm_access.roles`) and groups
   (paths). The table should accept either, as the Roles page does through "Groups claim"; mixing two claims
   needs the multi-claim support listed in `sso-setup.md`.
+- **One default role or two?** With console access inside the role, "members" and "admins of queen" are no
+  longer separate classes. Proposed: one default role. If an Owner still wants a different default for people
+  who reach the console, they can give them a role by group.
 - **Direct mode** (an IdP role named like a queen role is that role): useful, but it lets whoever administers
   the IdP grant queen roles without an Owner's say. Should it be off by default?
 
