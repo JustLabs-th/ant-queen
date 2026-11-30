@@ -40,7 +40,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		lk = link.New(s, people)
 		lk.TrustForwarded = c.Link.TrustForwarded
 	}
-	a := Admin{s, c, archive, g.Mail, lk}
+	a := Admin{s, c, archive, g.Mail, lk, auth}
 	r.Use(middleware.Recoverer)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -72,7 +72,11 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		respond(w, map[string]string{"issuer": c.Auth.Issuer, "client_id": c.Auth.DeviceClientID, "api_base": c.PublicURL + "/v1", "audience": c.Auth.ServiceAudience})
+		eff := c.Auth
+		if auth != nil {
+			eff = auth.Effective(r.Context())
+		}
+		respond(w, map[string]string{"issuer": eff.Issuer, "client_id": eff.DeviceClientID, "api_base": c.PublicURL + "/v1", "audience": eff.ServiceAudience})
 	}
 	r.Get("/.well-known/ant-queen", discovery)
 	// The same document under /v1, for deployments whose proxies forward only /v1/* to the gateway.
@@ -130,6 +134,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Put("/settings", a.PutSettings)
+				r.Put("/settings/sso", a.PutSSO)
+				r.Delete("/settings/sso", a.DeleteSSO)
+				r.Post("/settings/sso/test", a.TestSSO)
 				r.Put("/email", a.PutEmail)
 				r.Delete("/email", a.DeleteEmail)
 				r.Post("/email/test", a.TestEmail)

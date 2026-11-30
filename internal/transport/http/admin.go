@@ -33,6 +33,8 @@ type Admin struct {
 	Mail *gateway.MailSource
 	// Link is the worker relay, which knows which workers are connected.
 	Link *link.Handler
+	// Auth is the sign-in side; the SSO settings page reads and tests the live connection through it.
+	Auth *identity.Auth
 }
 
 func respond(w http.ResponseWriter, v any) {
@@ -637,11 +639,15 @@ func (a *Admin) Settings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "settings unavailable", 503)
 		return
 	}
-	respond(w, a.settingsView(v))
+	respond(w, a.settingsView(r.Context(), v))
 }
 
-func (a *Admin) settingsView(v store.Settings) map[string]any {
+func (a *Admin) settingsView(ctx context.Context, v store.Settings) map[string]any {
 	c := a.Config.Auth
+	eff := c
+	if a.Auth != nil {
+		eff = a.Auth.Effective(ctx)
+	}
 	list := func(l []string) []string {
 		if l == nil {
 			return []string{}
@@ -659,7 +665,7 @@ func (a *Admin) settingsView(v store.Settings) map[string]any {
 		"client":             clientView(v.Client),
 		"config": map[string]any{
 			"auth_mode":       c.Mode,
-			"groups_claim":    c.GroupsClaim,
+			"groups_claim":    eff.GroupsClaim,
 			"retention_days":  a.Config.Capture.RetentionDays,
 			"owner_groups":    list(c.OwnerGroups),
 			"admin_groups":    list(c.AdminGroups),
@@ -668,18 +674,35 @@ func (a *Admin) settingsView(v store.Settings) map[string]any {
 			// Only how many: subjects are personal identifiers.
 			"owner_subjects": len(c.OwnerSubjects),
 			"admin_subjects": len(c.AdminSubjects),
-			// How queen connects to the identity provider. From the config file, so read-only here.
-			// The client secret is never sent, only whether one is set.
+			// How queen connects to the identity provider: what is in force now, and which values an
+			// Owner set here instead of in the config file. The client secret is never sent, only
+			// whether one is set.
 			"sso": map[string]any{
-				"issuer":                 c.Issuer,
-				"client_id":              c.ClientID,
-				"client_secret_set":      c.ClientSecret != "",
-				"service_audience":       c.ServiceAudience,
-				"device_client_id":       c.DeviceClientID,
+				"issuer":                 eff.Issuer,
+				"client_id":              eff.ClientID,
+				"client_secret_set":      c.ClientSecret != "" || v.SSO.ClientSecretSeal != "",
+				"service_audience":       eff.ServiceAudience,
+				"device_client_id":       eff.DeviceClientID,
+				"groups_claim":           eff.GroupsClaim,
 				"allow_unverified_email": c.AllowUnverifiedEmail,
 				"redirect_uri":           strings.TrimRight(a.Config.PublicURL, "/") + "/auth/callback",
 				"login_url":              strings.TrimRight(a.Config.PublicURL, "/") + "/auth/login",
 				"discovery_url":          strings.TrimRight(a.Config.PublicURL, "/") + "/.well-known/ant-queen",
+				"set_here": map[string]bool{
+					"issuer":           v.SSO.Issuer != "",
+					"client_id":        v.SSO.ClientID != "",
+					"client_secret":    v.SSO.ClientSecretSeal != "",
+					"service_audience": v.SSO.ServiceAudience != "",
+					"device_client_id": v.SSO.DeviceClientID != "",
+					"groups_claim":     v.SSO.GroupsClaim != "",
+				},
+				"in_config": map[string]string{
+					"issuer":           c.Issuer,
+					"client_id":        c.ClientID,
+					"service_audience": c.ServiceAudience,
+					"device_client_id": c.DeviceClientID,
+					"groups_claim":     c.GroupsClaim,
+				},
 			},
 		},
 	}
@@ -875,7 +898,7 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "settings unavailable", 503)
 		return
 	}
-	respond(w, a.settingsView(v))
+	respond(w, a.settingsView(r.Context(), v))
 }
 
 func firstNonEmpty(v ...string) string {

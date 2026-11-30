@@ -55,6 +55,18 @@ func newOIDCMock(t *testing.T) *oidcMock {
 			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{m.public}})
 		case "/token":
 			_ = r.ParseForm()
+			if r.Form.Get("grant_type") == "client_credentials" {
+				// What the Admin UI's connection check sends: a wrong secret is invalid_client; a right
+				// one gets another error because this client has no service account.
+				if _, pw, _ := r.BasicAuth(); pw != "secret" && pw != "newsecret" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"unauthorized_client"}`))
+				return
+			}
 			m.mu.Lock()
 			nonce, challenge, bad := m.nonce, m.challenge, m.badNonce
 			m.mu.Unlock()

@@ -137,14 +137,15 @@ func rolesFor(c config.Auth, subject string, groups []string) (role string, payl
 // Tokens from an allow-listed service client (client credentials) act as Admin;
 // other tokens (e.g. a CLI user via device code) get roles from their groups.
 func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, error) {
-	if a.Provider == nil {
+	cfg, prov, _ := a.conn(ctx)
+	if prov == nil {
 		return Principal{}, errors.New("bearer tokens need auth.mode oidc")
 	}
-	tok, e := a.Provider.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(ctx, raw)
+	tok, e := prov.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(ctx, raw)
 	if e != nil {
 		return Principal{}, e
 	}
-	aud := a.Config.Auth.ServiceAudience
+	aud := cfg.ServiceAudience
 	if aud == "" || !slices.Contains(tok.Audience, aud) {
 		return Principal{}, errors.New("token audience not accepted")
 	}
@@ -155,8 +156,8 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 	var azp, email string
 	_ = json.Unmarshal(all["azp"], &azp)
 	_ = json.Unmarshal(all["email"], &email)
-	groups := groupsFrom(all, a.Config.Auth.GroupsClaim)
-	p := Principal{Email: email, AuthMode: a.Config.Auth.Mode, External: true, Groups: groups}
+	groups := groupsFrom(all, cfg.GroupsClaim)
+	p := Principal{Email: email, AuthMode: cfg.Mode, External: true, Groups: groups}
 	c := a.effective(ctx)
 	if azp != "" && slices.Contains(c.ServiceClients, azp) {
 		p.ID, p.Role, p.Client = "svc:"+azp, RoleAdmin, azp
@@ -210,7 +211,7 @@ func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
 	if p.Email != "" {
 		label = p.Email
 	}
-	return a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Config.Auth.Issuer + "|" + accountingID)[:24], "sso: "+label, owner, pol)
+	return a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Effective(ctx).Issuer + "|" + accountingID)[:24], "sso: "+label, owner, pol)
 }
 
 const backchannelEvent = "http://schemas.openid.net/event/backchannel-logout"
@@ -223,7 +224,8 @@ func (a *Auth) BackchannelLogout(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	tok, e := a.Provider.Verifier(&oidc.Config{ClientID: a.Config.Auth.ClientID, SkipExpiryCheck: true}).Verify(r.Context(), r.PostForm.Get("logout_token"))
+	cfg, prov, _ := a.conn(r.Context())
+	tok, e := prov.Verifier(&oidc.Config{ClientID: cfg.ClientID, SkipExpiryCheck: true}).Verify(r.Context(), r.PostForm.Get("logout_token"))
 	if e != nil {
 		http.Error(w, "invalid logout token", 400)
 		return

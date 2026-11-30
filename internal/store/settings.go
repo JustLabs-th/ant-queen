@@ -17,6 +17,7 @@ const (
 	ServiceClientsKey    = "service_clients"
 	ClientKey            = "client"
 	ConnectorCaptureKey  = "connector_capture"
+	SSOKey               = "sso"
 )
 
 // ClientSettings are what Ant Code reads from GET /v1/client-config. Empty values leave the
@@ -56,6 +57,9 @@ type Settings struct {
 	ConnectorCapture bool `json:"connector_capture"`
 	// DefaultDriveLabel is the worker label everyone may drive without a grant (docs/worker-link.md, section 7).
 	DefaultDriveLabel string `json:"default_drive_label"`
+	// SSO is the identity-provider connection an Owner set in the Admin UI. Each field that is set
+	// replaces the config value; the rest still come from the config file (see docs/sso-setup.md).
+	SSO SSOSettings `json:"sso"`
 }
 
 // captureEncryptedSQL is the current capture mode as an SQL expression: on unless an
@@ -118,6 +122,8 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.ConnectorCapture
 		case DefaultDriveLabelKey:
 			target = &out.DefaultDriveLabel
+		case SSOKey:
+			target = &out.SSO
 		default:
 			continue
 		}

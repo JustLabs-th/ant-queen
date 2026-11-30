@@ -1,9 +1,9 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type Catalog } from "@/lib/api";
+import { api, APIError, type Catalog } from "@/lib/api";
 import { hrefWith, useUrlState } from "@/lib/url-state";
 import { EmailPanel } from "./email-settings";
-import { ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
+import { CloseIcon, ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
 
 type Lists = {
   owner_groups: string[];
@@ -22,6 +22,13 @@ type Client = {
   instructions: string;
   notice: string;
 };
+type SsoField =
+  | "issuer"
+  | "client_id"
+  | "client_secret"
+  | "service_audience"
+  | "device_client_id"
+  | "groups_claim";
 type Settings = Lists & {
   client: Client;
   capture_encryption: boolean;
@@ -41,6 +48,11 @@ type Settings = Lists & {
       client_secret_set: boolean;
       service_audience: string;
       device_client_id: string;
+      groups_claim: string;
+      /** Which values an Owner set on this page instead of in the config file. */
+      set_here: Record<SsoField, boolean>;
+      /** The config file's own values, for what "reset" goes back to. */
+      in_config: Record<Exclude<SsoField, "client_secret">, string>;
       allow_unverified_email: boolean;
       redirect_uri: string;
       login_url: string;
@@ -208,7 +220,14 @@ function GatewaySettings({
       {section === "conversations" ? (
         <ConversationSettings settings={settings} canEdit={canEdit} busy={busy} save={save} />
       ) : null}
-      {section === "sso" ? <SsoSettings settings={settings} /> : null}
+      {section === "sso" ? (
+        <SsoSettings
+          key={JSON.stringify(settings.config.sso)}
+          settings={settings}
+          canEdit={canEdit}
+          onSettings={setSettings}
+        />
+      ) : null}
       {section === "roles" ? (
         <RoleSettings
           key={JSON.stringify(settings)}
@@ -479,62 +498,101 @@ function ConversationSettings({ settings, canEdit, busy, save }: Props) {
   );
 }
 
+type SsoStep = { name: string; ok: boolean; detail: string };
+type SsoCheck = { ok: boolean; steps: SsoStep[] };
+
+const ssoFields: { key: Exclude<SsoField, "client_secret">; label: string; hint: string; placeholder: string }[] = [
+  {
+    key: "issuer",
+    label: "Issuer",
+    hint: "The realm address, for example https://sso.example.com/realms/main. Queen reads the provider’s endpoints and keys from it.",
+    placeholder: "https://sso.example.com/realms/main",
+  },
+  {
+    key: "client_id",
+    label: "Client ID",
+    hint: "The confidential client the Admin UI signs in with.",
+    placeholder: "ant-queen",
+  },
+  {
+    key: "service_audience",
+    label: "Token audience",
+    hint: "The “aud” a bearer access token must carry. Leave empty to use the client ID.",
+    placeholder: "same as client ID",
+  },
+  {
+    key: "device_client_id",
+    label: "Desktop client ID",
+    hint: "The public client Ant Code and ant-drones sign in with (device code).",
+    placeholder: "ant-code",
+  },
+  {
+    key: "groups_claim",
+    label: "Groups claim",
+    hint: "The token claim that lists a person’s groups, for the Roles page. A dotted name such as realm_access.roles works.",
+    placeholder: "groups",
+  },
+];
+
 /**
- * The values queen uses to connect to the identity provider. They come from the config file and the
- * environment, so this page only shows them. The client secret is never sent to the browser.
+ * How queen connects to the identity provider. Values may come from the config file or be set here by
+ * an Owner; a value set here wins, and "Use the config file" removes them all. Saving checks the
+ * connection first, so a typo cannot lock everyone out. The client secret is never sent to the browser.
  */
-function SsoSettings({ settings }: { settings: Settings }) {
+function SsoSettings({
+  settings,
+  canEdit,
+  onSettings,
+}: {
+  settings: Settings;
+  canEdit: boolean;
+  onSettings: (s: Settings) => void;
+}) {
   const c = settings.config;
   const s = c.sso;
   const on = c.auth_mode === "oidc";
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [check, setCheck] = useState<SsoCheck | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const anyHere = Object.values(s.set_here).some(Boolean);
   const mono = (v: string) => (v ? <code>{v}</code> : <span className="hint">Not set</span>);
-  const rows: { name: string; value: ReactNode; note?: string }[] = [
+  const from = (f: SsoField) =>
+    s.set_here[f] ? (
+      <span className="chip-source">this page</span>
+    ) : (
+      <span className="chip-source">config file</span>
+    );
+
+  const rows: { name: string; value: ReactNode; field?: SsoField; note?: string }[] = [
     {
       name: "Sign-in",
       value: <strong>{on ? "On (OpenID Connect)" : "Off"}</strong>,
       note: on
         ? "People sign in to the Admin UI with the identity provider."
-        : "SSO is off, so everyone who can reach the Admin UI has full access.",
+        : "SSO is off, so everyone who can reach the Admin UI has full access. Turn it on with auth.mode in the config file; the values below are used from then on.",
     },
-    {
-      name: "Issuer",
-      value: mono(s.issuer),
-      note: "The realm URL. Queen reads the provider’s endpoints and keys from its discovery document.",
-    },
-    {
-      name: "Client ID",
-      value: mono(s.client_id),
-      note: "The confidential client the Admin UI signs in with.",
-    },
+    { name: "Issuer", value: mono(s.issuer), field: "issuer" },
+    { name: "Client ID", value: mono(s.client_id), field: "client_id" },
     {
       name: "Client secret",
       value: <strong>{s.client_secret_set ? "Set" : "Not set"}</strong>,
-      note: "Kept in the config file or environment. It is never shown here.",
+      field: "client_secret",
+      note: "Never shown. Saved sealed with the gateway’s encryption key.",
     },
+    { name: "Token audience", value: mono(s.service_audience), field: "service_audience" },
+    { name: "Desktop client ID", value: mono(s.device_client_id), field: "device_client_id" },
+    { name: "Groups claim", value: mono(s.groups_claim), field: "groups_claim" },
     {
       name: "Redirect URI",
       value: mono(s.redirect_uri),
       note: "Add this as a valid redirect URI on the client in Keycloak.",
     },
     {
-      name: "Token audience",
-      value: mono(s.service_audience),
-      note: "The “aud” a bearer access token must carry for the API and the worker link.",
-    },
-    {
-      name: "Desktop client ID",
-      value: mono(s.device_client_id),
-      note: "The public client Ant Code and ant-drones sign in with (device code).",
-    },
-    {
-      name: "Groups claim",
-      value: mono(c.groups_claim),
-      note: "Where the groups for the Roles page are read from.",
-    },
-    {
       name: "Unverified e-mail",
       value: <strong>{s.allow_unverified_email ? "Accepted" : "Not accepted"}</strong>,
-      note: "Whether an e-mail the provider has not marked verified is trusted when linking connector accounts.",
+      note: "Config file only. Whether an e-mail the provider has not marked verified is trusted when linking connector accounts.",
     },
     {
       name: "Discovery for apps",
@@ -542,34 +600,190 @@ function SsoSettings({ settings }: { settings: Settings }) {
       note: "Desktop and CLI tools read the issuer, client and API address from here.",
     },
   ];
+
+  const body = (form: HTMLFormElement) => {
+    const d = new FormData(form);
+    const out: Record<string, string> = { client_secret: String(d.get("client_secret") ?? "") };
+    for (const f of ssoFields) out[f.key] = String(d.get(f.key) ?? "").trim();
+    return out;
+  };
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      const text = e instanceof APIError ? e.message : String(e);
+      try {
+        const parsed = JSON.parse(text) as SsoCheck;
+        if (Array.isArray(parsed.steps)) {
+          setCheck(parsed);
+          setError("The connection check failed, so nothing was saved.");
+          return;
+        }
+      } catch {}
+      setError(text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <section className="panel">
-      <PanelHeading
-        title="Single sign-on"
-        description="How this gateway connects to Keycloak. These values are set in the config file or the environment and are shown here to read, not to change."
-      />
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Setting</th>
-              <th>Value</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.name}>
-                <td>{r.name}</td>
-                <td>
-                  {r.value}
-                  {r.note ? <small>{r.note}</small> : null}
-                </td>
+    <>
+      <section className="panel">
+        <PanelHeading
+          title="Single sign-on"
+          description="How this gateway connects to Keycloak or another OpenID Connect provider. A value set on this page replaces the config file’s; the config file stays the way back in."
+        >
+          {canEdit && !editing ? (
+            <button
+              className="primary"
+              onClick={() => {
+                setEditing(true);
+                setCheck(null);
+                setError("");
+              }}
+            >
+              Edit connection
+            </button>
+          ) : null}
+        </PanelHeading>
+        <ErrorNote error={editing ? "" : error} />
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Setting</th>
+                <th>Value</th>
               </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.name}>
+                  <td>{r.name}</td>
+                  <td>
+                    {r.value} {r.field ? from(r.field) : null}
+                    {r.note ? <small>{r.note}</small> : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {canEdit && anyHere ? (
+          <div className="inline-setting">
+            <button onClick={() => setResetting(true)}>Use the config file’s values</button>
+            <p className="hint">Removes everything set on this page, including the saved client secret.</p>
+          </div>
+        ) : null}
+      </section>
+      {editing ? (
+        <section className="panel side-panel" aria-labelledby="sso-form-title">
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const payload = body(e.currentTarget);
+              void run(async () => {
+                onSettings(
+                  await api<Settings>("/settings/sso", { method: "PUT", body: JSON.stringify(payload) }),
+                );
+                setEditing(false);
+              });
+            }}
+          >
+            <div className="side-head">
+              <h2 id="sso-form-title">Edit connection</h2>
+              <button type="button" className="icon" aria-label="Close" onClick={() => setEditing(false)}>
+                <CloseIcon />
+              </button>
+            </div>
+            <p className="hint">
+              Leave a field empty to use the config file’s value. Saving first checks that queen can reach the
+              provider and that the client ID and secret are accepted.
+            </p>
+            <ErrorNote error={error} />
+            {ssoFields.map((f) => (
+              <label className="field" key={f.key}>
+                {f.label}
+                <input
+                  name={f.key}
+                  defaultValue={s.set_here[f.key] ? s[f.key] : ""}
+                  placeholder={s.in_config[f.key] || f.placeholder}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <small>{f.hint}</small>
+              </label>
             ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+            <label className="field">
+              Client secret
+              <input
+                name="client_secret"
+                type="password"
+                autoComplete="new-password"
+                placeholder={s.client_secret_set ? "Leave empty to keep the current secret" : "Not set"}
+              />
+              <small>Kept sealed on the server. It is not shown again after saving.</small>
+            </label>
+            {check ? (
+              <ul className="stack" aria-label="Connection check">
+                {check.steps.map((st) => (
+                  <li key={st.name}>
+                    <strong>{st.ok ? "✓" : "✗"} {st.name}</strong> <small>{st.detail}</small>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="actions">
+              <button className="primary" disabled={busy}>
+                {busy ? "Working…" : "Check and save"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={(e) => {
+                  const payload = body(e.currentTarget.form as HTMLFormElement);
+                  void run(async () => {
+                    setCheck(
+                      await api<SsoCheck>("/settings/sso/test", {
+                        method: "POST",
+                        body: JSON.stringify(payload),
+                      }),
+                    );
+                  });
+                }}
+              >
+                Test only
+              </button>
+              <button type="button" onClick={() => setEditing(false)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
+      ) : null}
+      {resetting ? (
+        <ConfirmDialog
+          title="Use the config file’s values?"
+          confirmLabel="Use the config file"
+          busy={busy}
+          onCancel={() => setResetting(false)}
+          onConfirm={() =>
+            void run(async () => {
+              onSettings(await api<Settings>("/settings/sso", { method: "DELETE" }));
+              setResetting(false);
+            })
+          }
+        >
+          <p>
+            The issuer, client, audience and groups claim go back to the config file’s, and the saved client
+            secret is removed. People signed in stay signed in; the next sign-in uses the config file’s
+            provider.
+          </p>
+        </ConfirmDialog>
+      ) : null}
+    </>
   );
 }
 

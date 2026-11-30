@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -36,6 +38,10 @@ type Auth struct {
 	Store    *store.Store
 	Provider *oidc.Provider
 	OAuth    oauth2.Config
+
+	// live is the connection built from the settings saved in the Admin UI (see conn).
+	live atomic.Pointer[liveConn]
+	mu   sync.Mutex
 }
 
 func New(ctx context.Context, c config.Config, s *store.Store) (*Auth, error) {
@@ -133,6 +139,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin", http.StatusSeeOther)
 		return
 	}
+	_, _, oc := a.conn(r.Context())
 	v := loginState{store.ID(), store.ID(), oauth2.GenerateVerifier(), time.Now().Add(10 * time.Minute).Unix()}
 	b, _ := json.Marshal(v)
 	sealed, e := a.Store.Cipher.Seal(b, "oidc-login")
@@ -141,7 +148,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, a.cookie("gateway_oidc", base64.RawURLEncoding.EncodeToString(sealed), 600))
-	http.Redirect(w, r, a.OAuth.AuthCodeURL(v.State, oidc.Nonce(v.Nonce), oauth2.S256ChallengeOption(v.Verifier)), http.StatusFound)
+	http.Redirect(w, r, oc.AuthCodeURL(v.State, oidc.Nonce(v.Nonce), oauth2.S256ChallengeOption(v.Verifier)), http.StatusFound)
 }
 func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -151,6 +158,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	cfg, prov, oc := a.conn(r.Context())
 	cookie, e := r.Cookie("gateway_oidc")
 	if e != nil {
 		http.Error(w, "missing login state", 400)
@@ -172,7 +180,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid login state", 400)
 		return
 	}
-	tok, e := a.OAuth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(v.Verifier))
+	tok, e := oc.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(v.Verifier))
 	if e != nil {
 		http.Error(w, "SSO exchange failed", 401)
 		return
@@ -182,7 +190,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ID token missing", 401)
 		return
 	}
-	id, e := a.Provider.Verifier(&oidc.Config{ClientID: a.Config.Auth.ClientID}).Verify(r.Context(), raw)
+	id, e := prov.Verifier(&oidc.Config{ClientID: cfg.ClientID}).Verify(r.Context(), raw)
 	if e != nil || id.Nonce != v.Nonce {
 		http.Error(w, "invalid ID token", 401)
 		return
@@ -196,13 +204,13 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid claims", 401)
 		return
 	}
-	groups := groupsFrom(all, a.Config.Auth.GroupsClaim)
+	groups := groupsFrom(all, cfg.GroupsClaim)
 	// Keycloak puts realm_access / resource_access roles in the access token, not the ID token.
 	// The access token comes straight from the token endpoint; verify it anyway before trusting it.
-	if at, e := a.Provider.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(r.Context(), tok.AccessToken); e == nil {
+	if at, e := prov.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(r.Context(), tok.AccessToken); e == nil {
 		var atClaims map[string]json.RawMessage
 		if at.Subject == id.Subject && at.Claims(&atClaims) == nil {
-			for _, g := range groupsFrom(atClaims, a.Config.Auth.GroupsClaim) {
+			for _, g := range groupsFrom(atClaims, cfg.GroupsClaim) {
 				if !slices.Contains(groups, g) {
 					groups = append(groups, g)
 				}
