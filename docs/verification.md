@@ -1,5 +1,17 @@
 # Verification · 2026-11-01
 
+## Tool set editor and ready-made removal deploys · 2026-12-01
+
+Four web-facing deploys to `jmagent@192.168.100.13` after the roles release, each built from `git archive HEAD`, loaded with `docker save | ssh docker load`, and switched by `VERSION` in `.env` followed by `docker compose up -d`. None has a migration, so no database dump was taken; each kept the previous `.env` as `env.before` in `~/ant-queen/updates/<tag>/`. After each: gateway, worker and web on the new tag, `/readyz`, `/admin` and `/.well-known/ant-queen` 200, no `error` lines in the gateway or worker log for the first two minutes.
+
+- **`e30975b` · tools as a checklist** (Settings → Tool sets: Tools allowed and Tools denied list the 20 tools ant-drones ships, grouped, with an "Other" box for patterns such as `github__*`). Previous: `fe49159`. Also records the roles and client-config deploys in this file.
+- **`e19ae60` · tools as a table** (a checkbox per tool, a select-all header, and "Allow all tools", which stores `*` and dims the rows; Tools denied has no such switch). Previous: `e30975b`. Checked in a browser against a throwaway PostgreSQL: one tick gave `read_file`, the header gave all 20, clearing gave nothing, Allow all gave `*` with the rows disabled.
+- **`3a76d80` · ready-made roles and tool sets can be removed** (they still cannot be changed, only copied; a tool set stays while a role uses it; the default role stays until another is chosen; deleting a role deletes its group bindings). New integration test `TestReadyMadeRolesAndToolSetsCanBeRemoved`; the test that said a ready-made role could not be deleted now says the default role cannot. Previous: `e19ae60`.
+- **`3fd530f` · spacing on the Roles and Tool sets pages** (`split-fields` had no style, so fields inside it ran together; taller rows and spaced buttons in the two lists; a gap in the tool checklist and the inline forms). Previous: `3a76d80`. Rollback of any of these: `VERSION=<previous>`.
+- **Production state afterwards** (read-only query, not a change by Claude): the ready-made roles and tool sets were removed by an Owner through the console. Roles left: `Administrator` and `user`, both on tool set `member`; tool sets left: `member`; bindings `admin` → `Administrator` and `ai-user` → `user`.
+- **Local checks before each deploy:** `pnpm typecheck` and the pages in a browser against a throwaway PostgreSQL; for `3a76d80` also `go build`, `go vet` and the store and integration tests for roles, tool sets, console and settings.
+- **Not checked:** saving a tool set from the table form, and editing an existing one (such as `member`), in the console; the pages on a phone-width screen and the People page after the spacing change; any of this against the real Keycloak. The tool list in the checklist is kept by hand in `web/src/components/roles.tsx` and must follow the tools ant-drones ships.
+
 ## Roles, client-config tool sets and ant-drones 0.3.25 · 2026-12-01
 
 Two deploys to `jmagent@192.168.100.13`, each built from `git archive HEAD`, loaded with `docker save | ssh docker load`, and switched by `VERSION` in `.env` followed by `docker compose up -d`. Each kept the previous `.env` as `env.before` and a gzip-tested `pg_dump` in `~/ant-queen/updates/<tag>/`.
