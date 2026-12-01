@@ -428,9 +428,7 @@ export function RolesPanel({ canEdit, generation }: { canEdit: boolean; generati
                         >
                           {r.builtin ? "Copy" : "Edit"}
                         </button>
-                        {r.builtin ? null : (
-                          <button onClick={() => setRemoving(r.name)}>Remove</button>
-                        )}
+                        <button onClick={() => setRemoving(r.name)}>Remove</button>
                       </span>
                     ) : null}
                   </td>
@@ -792,9 +790,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                         >
                           {r.builtin ? "Copy" : "Edit"}
                         </button>
-                        {r.builtin ? null : (
-                          <button onClick={() => setRemoving(r.name)}>Remove</button>
-                        )}
+                        <button onClick={() => setRemoving(r.name)}>Remove</button>
                       </span>
                     ) : null}
                   </td>

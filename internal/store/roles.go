@@ -135,16 +135,12 @@ ON CONFLICT(name) DO UPDATE SET description=EXCLUDED.description, tool_set=EXCLU
 	return e
 }
 
-// DeleteRole removes a role of the administrator's own, with every binding to it.
+// DeleteRole removes a role, ready-made or not, with every binding to it.
 func (s *Store) DeleteRole(ctx context.Context, name string) error {
-	old, e := s.Role(ctx, name)
-	if e != nil {
+	if _, e := s.Role(ctx, name); e != nil {
 		return e
 	}
-	if old.Builtin {
-		return ErrBuiltin
-	}
-	_, e = s.DB.Exec(ctx, `DELETE FROM roles WHERE name=$1`, name)
+	_, e := s.DB.Exec(ctx, `DELETE FROM roles WHERE name=$1`, name)
 	return e
 }
 

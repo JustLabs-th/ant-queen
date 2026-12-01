@@ -221,22 +221,18 @@ ON CONFLICT(name) DO UPDATE SET description=EXCLUDED.description, spec=EXCLUDED.
 	return e
 }
 
-// DeleteToolSet removes a tool set of the administrator's own, unless a role still uses it.
+// DeleteToolSet removes a tool set, ready-made or not, unless a role still uses it.
 func (s *Store) DeleteToolSet(ctx context.Context, name string) error {
-	old, e := s.ToolSet(ctx, name)
-	if e != nil {
+	if _, e := s.ToolSet(ctx, name); e != nil {
 		return e
 	}
-	if old.Builtin {
-		return ErrBuiltin
-	}
 	var used int
-	if e = s.DB.QueryRow(ctx, `SELECT count(*) FROM roles WHERE tool_set=$1`, name).Scan(&used); e != nil {
+	if e := s.DB.QueryRow(ctx, `SELECT count(*) FROM roles WHERE tool_set=$1`, name).Scan(&used); e != nil {
 		return e
 	}
 	if used > 0 {
 		return ErrInUse
 	}
-	_, e = s.DB.Exec(ctx, `DELETE FROM tool_sets WHERE name=$1`, name)
+	_, e := s.DB.Exec(ctx, `DELETE FROM tool_sets WHERE name=$1`, name)
 	return e
 }

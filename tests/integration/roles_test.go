@@ -72,7 +72,7 @@ func TestRolesSetupFlow(t *testing.T) {
 		t.Fatalf("default: %d", code)
 	}
 	if code, _ := call("DELETE", "/admin/api/roles/reader", ""); code != 409 {
-		t.Fatalf("a ready-made role is not deleted: %d", code)
+		t.Fatalf("the default role is not deleted: %d", code)
 	}
 
 	// What people would get.
@@ -298,5 +298,32 @@ func TestClientConfigCarriesTheToolSet(t *testing.T) {
 	code, body, _ = f.call("GET", "/v1/client-config", f.token, "", false)
 	if code != 200 || !strings.Contains(string(body), `"tools":{"allow":[],"deny":[]}`) || !strings.Contains(string(body), `"max_mode":"accept-edits"`) {
 		t.Fatalf("a key with no person: %d %s", code, body)
+	}
+}
+
+func TestReadyMadeRolesAndToolSetsCanBeRemoved(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	f.explicitRoles = true
+	m.setGroups("/org-owners")
+	owner, _ := oidcLogin(t, f, m)
+	call := func(method, path, body string) (int, string) { return ownerCall(t, f, owner, method, path, body) }
+
+	// The tool set stays while a role uses it, so the role goes first.
+	if code, _ := call("DELETE", "/admin/api/tool-sets/analyst", ""); code != 409 {
+		t.Fatalf("a tool set a role uses must stay: %d", code)
+	}
+	if code, _ := call("DELETE", "/admin/api/roles/analyst", ""); code != 200 {
+		t.Fatalf("remove a ready-made role: %d", code)
+	}
+	if code, _ := call("DELETE", "/admin/api/tool-sets/analyst", ""); code != 200 {
+		t.Fatalf("remove a ready-made tool set: %d", code)
+	}
+	if _, body := call("GET", "/admin/api/roles", ""); strings.Contains(body, `"name":"analyst"`) {
+		t.Fatalf("still listed: %s", body)
+	}
+	// Changing one is still refused.
+	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x","spec":{}}`); code != 409 {
+		t.Fatalf("a ready-made tool set must not change: %d", code)
 	}
 }
