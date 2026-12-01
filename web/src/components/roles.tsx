@@ -62,6 +62,116 @@ const lines = (s: string) =>
     .filter(Boolean);
 const text = (l: string[]) => l.join("\n");
 
+// The tools ant-drones ships, by the name the agent sees. Keep in step with crates/ant-core/src/tools.
+const toolGroups: [string, [string, string][]][] = [
+  [
+    "Read and search",
+    [
+      ["read_file", "Read files"],
+      ["glob", "Find files by name"],
+      ["grep", "Search inside files"],
+    ],
+  ],
+  [
+    "Change files",
+    [
+      ["write_file", "Create or overwrite files"],
+      ["edit_file", "Edit a file"],
+      ["multi_edit", "Several edits in one file"],
+    ],
+  ],
+  [
+    "Run commands",
+    [
+      ["shell", "Run shell commands"],
+      ["shell_output", "Read output of a background command"],
+      ["shell_kill", "Stop a background command"],
+    ],
+  ],
+  [
+    "Web",
+    [
+      ["web_fetch", "Fetch a web page"],
+      ["web_search", "Search the web"],
+    ],
+  ],
+  [
+    "Documents",
+    [
+      ["docx_edit", "Word documents"],
+      ["xlsx_edit", "Excel workbooks"],
+      ["notebook_edit", "Jupyter notebooks"],
+    ],
+  ],
+  [
+    "Working with the person",
+    [
+      ["ask_user", "Ask the person a question"],
+      ["todo_write", "Keep a task list"],
+      ["task", "Start a subagent"],
+      ["skill", "Load a skill"],
+      ["create_skill", "Create a skill"],
+      ["remember_lesson", "Remember a lesson"],
+    ],
+  ],
+];
+const knownTools = new Set(toolGroups.flatMap(([, tools]) => tools.map(([n]) => n)));
+
+// A checklist of tools. Submits through a hidden field named `name`, one tool per line, so the form reads it like
+// the text areas around it. Names that are not in the list (a pattern such as github__*) stay in "Other".
+function ToolPicker({
+  name,
+  value,
+  emptyMeans,
+}: {
+  name: string;
+  value: string[];
+  emptyMeans: string;
+}) {
+  const [picked, setPicked] = useState(() => new Set(value.filter((v) => knownTools.has(v))));
+  const [other, setOther] = useState(() => text(value.filter((v) => !knownTools.has(v))));
+  const all = [...picked, ...lines(other)];
+  const toggle = (tool: string, on: boolean) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (on) n.add(tool);
+      else n.delete(tool);
+      return n;
+    });
+  return (
+    <fieldset className="field tool-picker">
+      <input type="hidden" name={name} value={all.join("\n")} />
+      {toolGroups.map(([group, tools]) => (
+        <div key={group}>
+          <strong>{group}</strong>
+          {tools.map(([tool, label]) => (
+            <label key={tool} className="checkbox">
+              <input
+                type="checkbox"
+                checked={picked.has(tool)}
+                onChange={(e) => toggle(tool, e.target.checked)}
+              />
+              {label} <code>{tool}</code>
+            </label>
+          ))}
+        </div>
+      ))}
+      <label className="field">
+        Other (one per line, “*” matches any ending, such as github__*)
+        <textarea
+          rows={2}
+          spellCheck={false}
+          value={other}
+          onChange={(e) => setOther(e.target.value)}
+        />
+      </label>
+      <small>
+        {all.length ? `${all.length} selected.` : emptyMeans}
+      </small>
+    </fieldset>
+  );
+}
+
 /** Loads the roles, and reloads when `generation` changes or `reload` is called. */
 export function useRoles(generation: number) {
   const [view, setView] = useState<RolesView | null>(null);
@@ -721,28 +831,24 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
               Description
               <input name="description" maxLength={500} defaultValue={editing.description} />
             </label>
-            <label className="field">
+            <div className="field">
               Tools allowed
-              <textarea
+              <ToolPicker
+                key={`allow-${editing.name}-${editing.isNew}`}
                 name="tools_allow"
-                rows={3}
-                spellCheck={false}
-                defaultValue={text(editing.spec.tools.allow)}
+                value={editing.spec.tools.allow}
+                emptyMeans="Nothing ticked: every tool is allowed."
               />
-              <small>One tool per line, such as read_file or grep. “*” allows every tool.</small>
-            </label>
-            <label className="field">
+            </div>
+            <div className="field">
               Tools denied
-              <textarea
+              <ToolPicker
+                key={`deny-${editing.name}-${editing.isNew}`}
                 name="tools_deny"
-                rows={2}
-                spellCheck={false}
-                defaultValue={text(editing.spec.tools.deny)}
+                value={editing.spec.tools.deny}
+                emptyMeans="Nothing ticked: no tool is denied. A denied tool stays denied even if another of the person’s roles allows it."
               />
-              <small>
-                A denied tool stays denied even if another of the person’s roles allows it.
-              </small>
-            </label>
+            </div>
             <label className="field">
               Rules allowed
               <textarea
