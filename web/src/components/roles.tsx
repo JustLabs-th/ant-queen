@@ -117,20 +117,28 @@ const toolGroups: [string, [string, string][]][] = [
 ];
 const knownTools = new Set(toolGroups.flatMap(([, tools]) => tools.map(([n]) => n)));
 
-// A checklist of tools. Submits through a hidden field named `name`, one tool per line, so the form reads it like
-// the text areas around it. Names that are not in the list (a pattern such as github__*) stay in "Other".
+// The tools as a table with a checkbox per row. Submits through a hidden field named `name`, one tool per line, so
+// the form reads it like the text areas around it. With `allowAll`, a switch above the table means "*" (every
+// tool) and dims the rows. Names that are not in the list (a pattern such as github__*) stay in "Other".
 function ToolPicker({
   name,
   value,
+  allowAll,
   emptyMeans,
 }: {
   name: string;
   value: string[];
+  allowAll?: boolean;
   emptyMeans: string;
 }) {
+  const [every, setEvery] = useState(() => !!allowAll && value.includes("*"));
   const [picked, setPicked] = useState(() => new Set(value.filter((v) => knownTools.has(v))));
-  const [other, setOther] = useState(() => text(value.filter((v) => !knownTools.has(v))));
-  const all = [...picked, ...lines(other)];
+  const [other, setOther] = useState(() =>
+    text(value.filter((v) => !knownTools.has(v) && !(allowAll && v === "*"))),
+  );
+  const all = every ? ["*"] : [...picked, ...lines(other)];
+  const names = [...knownTools];
+  const ticked = names.filter((n) => picked.has(n)).length;
   const toggle = (tool: string, on: boolean) =>
     setPicked((p) => {
       const n = new Set(p);
@@ -141,33 +149,70 @@ function ToolPicker({
   return (
     <fieldset className="field tool-picker">
       <input type="hidden" name={name} value={all.join("\n")} />
-      {toolGroups.map(([group, tools]) => (
-        <div key={group}>
-          <strong>{group}</strong>
-          {tools.map(([tool, label]) => (
-            <label key={tool} className="checkbox">
-              <input
-                type="checkbox"
-                checked={picked.has(tool)}
-                onChange={(e) => toggle(tool, e.target.checked)}
-              />
-              {label} <code>{tool}</code>
-            </label>
-          ))}
-        </div>
-      ))}
-      <label className="field">
-        Other (one per line, “*” matches any ending, such as github__*)
-        <textarea
-          rows={2}
-          spellCheck={false}
-          value={other}
-          onChange={(e) => setOther(e.target.value)}
-        />
-      </label>
-      <small>
-        {all.length ? `${all.length} selected.` : emptyMeans}
-      </small>
+      {allowAll ? (
+        <label className="checkbox">
+          <input type="checkbox" checked={every} onChange={(e) => setEvery(e.target.checked)} />
+          <strong>Allow all tools</strong>
+        </label>
+      ) : null}
+      <div className="table-scroll tool-table" aria-disabled={every}>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: 36 }}>
+                <input
+                  type="checkbox"
+                  aria-label="Select every tool in the list"
+                  disabled={every}
+                  checked={ticked === names.length}
+                  ref={(el) => {
+                    if (el) el.indeterminate = ticked > 0 && ticked < names.length;
+                  }}
+                  onChange={(e) => setPicked(new Set(e.target.checked ? names : []))}
+                />
+              </th>
+              <th>Tool</th>
+              <th>Name</th>
+            </tr>
+          </thead>
+          <tbody>
+            {toolGroups.map(([group, tools]) => [
+              <tr key={group} className="group-row">
+                <td colSpan={3}>{group}</td>
+              </tr>,
+              ...tools.map(([tool, label]) => (
+                <tr key={tool}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={label}
+                      disabled={every}
+                      checked={every || picked.has(tool)}
+                      onChange={(e) => toggle(tool, e.target.checked)}
+                    />
+                  </td>
+                  <td>{label}</td>
+                  <td>
+                    <code>{tool}</code>
+                  </td>
+                </tr>
+              )),
+            ])}
+          </tbody>
+        </table>
+      </div>
+      {every ? null : (
+        <label className="field">
+          Other (one per line, “*” matches any ending, such as github__*)
+          <textarea
+            rows={2}
+            spellCheck={false}
+            value={other}
+            onChange={(e) => setOther(e.target.value)}
+          />
+        </label>
+      )}
+      <small>{every ? "Every tool is allowed." : all.length ? `${all.length} selected.` : emptyMeans}</small>
     </fieldset>
   );
 }
@@ -837,6 +882,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 key={`allow-${editing.name}-${editing.isNew}`}
                 name="tools_allow"
                 value={editing.spec.tools.allow}
+                allowAll
                 emptyMeans="Nothing ticked: every tool is allowed."
               />
             </div>

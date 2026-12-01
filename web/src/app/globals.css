@@ -795,6 +795,25 @@ td strong {
 .timing-row strong {
   font-variant-numeric: tabular-nums;
 }
+.tool-table {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+.tool-table[aria-disabled="true"] tbody {
+  opacity: 0.5;
+}
+.tool-table th {
+  position: sticky;
+  top: 0;
+}
+.tool-table tr.group-row td {
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 14px;
+}
 tr.revoked td {
   opacity: 0.55;
 }
