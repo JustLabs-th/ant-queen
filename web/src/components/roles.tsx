@@ -366,7 +366,7 @@ export function RolesPanel({ canEdit, generation }: { canEdit: boolean; generati
         </PanelHeading>
         <ErrorNote error={editing ? "" : error} />
         <div className="table-scroll">
-          <table>
+          <table className="roomy">
             <thead>
               <tr>
                 <th>Role</th>
@@ -446,7 +446,7 @@ export function RolesPanel({ canEdit, generation }: { canEdit: boolean; generati
         />
         <ErrorNote error={editing ? "" : error} />
         <div className="table-scroll">
-          <table>
+          <table className="roomy">
             <thead>
               <tr>
                 <th>Group</th>
@@ -749,7 +749,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
         </PanelHeading>
         <ErrorNote error={editing ? "" : error} />
         <div className="table-scroll">
-          <table>
+          <table className="roomy">
             <thead>
               <tr>
                 <th>Tool set</th>

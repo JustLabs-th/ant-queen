@@ -734,7 +734,7 @@ legend {
 .panel-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px 20px;
+  gap: 14px 20px;
   align-items: flex-start;
   justify-content: space-between;
   padding: 14px 18px;
@@ -794,6 +794,12 @@ td strong {
 .ticks,
 .timing-row strong {
   font-variant-numeric: tabular-nums;
+}
+.tool-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 6px;
 }
 .tool-table {
   border: 1px solid var(--line);
@@ -969,8 +975,38 @@ pre {
   gap: 20px;
 }
 .inline-setting {
-  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 22px;
   border-top: 1px solid var(--line);
+}
+.inline-setting > p {
+  margin: 0;
+}
+/* Fields side by side, wrapping to their own rows when the space is narrow. */
+.split-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 14px 16px;
+  align-items: start;
+}
+/* Lists of roles and tool sets: more room around each row and between its buttons. */
+table.roomy td {
+  padding: 14px 14px;
+  vertical-align: top;
+}
+table.roomy td .actions {
+  gap: 10px;
+}
+table.roomy td strong + small,
+table.roomy td .hint + small {
+  margin-top: 6px;
+}
+table.roomy td .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .side-panel {
   flex: 1 1 360px;
@@ -1002,8 +1038,10 @@ pre {
 }
 /* Where a value in the Current settings card comes from, inside its chip. */
 .chip-source {
-  margin-left: 6px;
-  padding-left: 6px;
+  display: inline-block;
+  margin-left: 8px;
+  padding-left: 8px;
+  white-space: nowrap;
   border-left: 1px solid var(--line-strong);
   color: var(--muted);
 }
