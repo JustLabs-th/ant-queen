@@ -243,7 +243,7 @@ func TestClientConfigCarriesTheToolSet(t *testing.T) {
 	m.setGroups("/org-owners")
 	owner, _ := oidcLogin(t, f, m)
 	for _, c := range []struct{ method, path, body string }{
-		{"PUT", "/admin/api/tool-sets/desk", `{"spec":{"tools":{"allow":["read_file","grep"],"deny":["shell"]},"rules":{"deny":["write(**/.env)"]},"mode":{"default":"plan","max":"default"},"limits":{"max_steps":20},"instructions":"Be careful."}}`},
+		{"PUT", "/admin/api/tool-sets/desk", `{"spec":{"tools":{"allow":["read_file","grep"],"deny":["shell"]},"rules":{"deny":["write(**/.env)"]},"mode":{"default":"plan","max":"default"},"limits":{"max_steps":20},"paths":["E:\\Projects\\services"],"network":{"hosts":["docs.internal.example"]},"instructions":"Be careful."}}`},
 		{"PUT", "/admin/api/roles/desk", `{"tool_set":"desk","policies":["engineering"]}`},
 		{"PUT", "/admin/api/role-groups", `{"name":"desk","roles":["desk"]}`},
 		{"PUT", "/admin/api/settings", `{"client":{"max_mode":"accept-edits","max_steps":50,"instructions":"Company rule."}}`},
@@ -276,6 +276,8 @@ func TestClientConfigCarriesTheToolSet(t *testing.T) {
 		MaxSteps  int      `json:"max_steps"`
 		DenyRules []string `json:"deny_rules"`
 		Text      string   `json:"instructions"`
+		Paths     []string `json:"paths"`
+		Hosts     []string `json:"network_hosts"`
 		Tools     struct {
 			Allow []string `json:"allow"`
 			Deny  []string `json:"deny"`
@@ -286,6 +288,12 @@ func TestClientConfigCarriesTheToolSet(t *testing.T) {
 	}
 	if strings.Join(got.Tools.Allow, ",") != "read_file,grep" || strings.Join(got.Tools.Deny, ",") != "shell" {
 		t.Errorf("tools: %+v", got.Tools)
+	}
+	if len(got.Paths) != 1 || got.Paths[0] != `E:\Projects\services` {
+		t.Errorf("the tool set's folders reach the app: %v", got.Paths)
+	}
+	if len(got.Hosts) != 1 || got.Hosts[0] != "docs.internal.example" {
+		t.Errorf("the tool set's hosts reach the app: %v", got.Hosts)
 	}
 	if got.MaxMode != "default" || got.Default != "plan" || got.MaxSteps != 20 {
 		t.Errorf("the tool set narrows the company's modes and steps: %+v", got)

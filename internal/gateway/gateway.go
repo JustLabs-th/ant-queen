@@ -216,6 +216,8 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 	// The tool set of the person's roles (docs/worker-roles.md) narrows what the company already says. The
 	// app applies it as a ceiling; a key with no person behind it gets the company settings alone.
 	tools := map[string][]string{"allow": {}, "deny": {}}
+	paths := []string{}        // folders besides the project the person's tool set lets the agent work in
+	networkHosts := []string{} // the only hosts web requests may reach; empty leaves any host
 	if k.Owner != nil {
 		acc, e := g.Store.AccessOf(ctx, *k.Owner)
 		if e != nil {
@@ -227,6 +229,7 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 		} else {
 			t := acc.Spec
 			tools["allow"], tools["deny"] = t.Tools.Allow, t.Tools.Deny
+			paths, networkHosts = t.Paths, t.Network.Hosts
 			c.DenyRules = append(slices.Clone(c.DenyRules), t.Rules.Deny...)
 			c.DefaultMode = store.MoreRestrictiveMode(c.DefaultMode, t.Mode.Default)
 			c.MaxMode = store.MoreRestrictiveMode(c.MaxMode, t.Mode.Max)
@@ -249,6 +252,8 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 		"retention_days":     days,
 		"capture_encryption": s.CaptureEncryption,
 		"tools":              tools,
+		"paths":              paths,
+		"network_hosts":      networkHosts,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
