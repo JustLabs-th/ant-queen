@@ -45,6 +45,13 @@ type ToolSpec struct {
 		ShellTimeoutSeconds int `json:"shell_timeout_seconds"`
 		MaxFileKB           int `json:"max_file_kb"`
 	} `json:"limits"`
+	// Sandbox is the boundary shell commands run inside on the person's computer: Mode is "" or "off" (none),
+	// "low" (writes only in the project's folders) or "appcontainer" (only those folders, no network, no other
+	// files). Readable lists folders outside the project the container may read, such as a toolchain.
+	Sandbox struct {
+		Mode     string   `json:"mode"`
+		Readable []string `json:"readable"`
+	} `json:"sandbox"`
 	Instructions string `json:"instructions"`
 }
 
@@ -59,11 +66,14 @@ type ToolSet struct {
 // Permission modes from the most to the least restrictive, as Ant Code names them.
 var roleModes = []string{"plan", "default", "accept-edits", "auto"}
 
+// Sandbox modes from the weakest to the strictest, as Ant Code names them. "" says nothing, like "off".
+var sandboxModes = []string{"", "off", "low", "appcontainer"}
+
 var roleRule = regexp.MustCompile(`^(shell|read|write|fetch|mcp)\(.+\)$`)
 
 // Normalize turns missing lists into empty ones, so clients never see null.
 func (s *ToolSpec) Normalize() {
-	for _, l := range []*[]string{&s.Tools.Allow, &s.Tools.Deny, &s.Rules.Allow, &s.Rules.Deny, &s.Paths, &s.Network.Hosts, &s.Skills.Allow, &s.Approval.AlwaysAsk} {
+	for _, l := range []*[]string{&s.Tools.Allow, &s.Tools.Deny, &s.Rules.Allow, &s.Rules.Deny, &s.Paths, &s.Network.Hosts, &s.Skills.Allow, &s.Approval.AlwaysAsk, &s.Sandbox.Readable} {
 		if *l == nil {
 			*l = []string{}
 		}
@@ -72,7 +82,7 @@ func (s *ToolSpec) Normalize() {
 
 // Validate checks a spec an administrator wrote.
 func (s *ToolSpec) Validate() error {
-	lists := map[string][]string{"tools.allow": s.Tools.Allow, "tools.deny": s.Tools.Deny, "rules.allow": s.Rules.Allow, "rules.deny": s.Rules.Deny, "paths": s.Paths, "network.hosts": s.Network.Hosts, "skills.allow": s.Skills.Allow, "approval.always_ask": s.Approval.AlwaysAsk}
+	lists := map[string][]string{"tools.allow": s.Tools.Allow, "tools.deny": s.Tools.Deny, "rules.allow": s.Rules.Allow, "rules.deny": s.Rules.Deny, "paths": s.Paths, "network.hosts": s.Network.Hosts, "skills.allow": s.Skills.Allow, "approval.always_ask": s.Approval.AlwaysAsk, "sandbox.readable": s.Sandbox.Readable}
 	for name, l := range lists {
 		if len(l) > 200 {
 			return fmt.Errorf("%s: at most 200 entries", name)
@@ -95,6 +105,9 @@ func (s *ToolSpec) Validate() error {
 	}
 	if s.Mode.Default != "" && s.Mode.Max != "" && slices.Index(roleModes, s.Mode.Default) > slices.Index(roleModes, s.Mode.Max) {
 		return errors.New("mode: the starting mode cannot be less restrictive than the most permissive one")
+	}
+	if !slices.Contains(sandboxModes, s.Sandbox.Mode) {
+		return fmt.Errorf("sandbox: %q is not one of %s", s.Sandbox.Mode, strings.Join(sandboxModes[1:], ", "))
 	}
 	if s.Limits.MaxSteps < 0 || s.Limits.MaxSteps > 10000 || s.Limits.ShellTimeoutSeconds < 0 || s.Limits.ShellTimeoutSeconds > 86400 || s.Limits.MaxFileKB < 0 {
 		return errors.New("limits: out of range")
@@ -154,6 +167,10 @@ func MergeSpecs(specs []ToolSpec) ToolSpec {
 		add(&out.Skills.Allow, s.Skills.Allow)
 		add(&out.Approval.AlwaysAsk, s.Approval.AlwaysAsk)
 		out.Skills.Create = out.Skills.Create || s.Skills.Create
+		add(&out.Sandbox.Readable, s.Sandbox.Readable)
+		if slices.Index(sandboxModes, s.Sandbox.Mode) > slices.Index(sandboxModes, out.Sandbox.Mode) {
+			out.Sandbox.Mode = s.Sandbox.Mode // the strictest of the person's roles
+		}
 		out.Mode.Default = strict(out.Mode.Default, s.Mode.Default)
 		out.Mode.Max = strict(out.Mode.Max, s.Mode.Max)
 		out.Limits.MaxSteps = small(out.Limits.MaxSteps, s.Limits.MaxSteps)

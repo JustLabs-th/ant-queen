@@ -37,6 +37,10 @@ type ClientSettings struct {
 	Instructions string `json:"instructions"`
 	// Notice is shown to people when they sign in, e.g. what is recorded and who can read it.
 	Notice string `json:"notice"`
+	// Sandbox is the boundary shell commands run inside on everyone's computer: "" or "off" (none), "low" or
+	// "appcontainer" (see ToolSpec.Sandbox). A tool set can ask for a stricter one, never a weaker one. The app
+	// has no setting of its own for this: only the company decides.
+	Sandbox string `json:"sandbox"`
 }
 
 // Settings are the values set in the Admin UI. Lists add to the operator config rather than

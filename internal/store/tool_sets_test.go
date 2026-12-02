@@ -71,3 +71,37 @@ func TestMaxConsoleTakesTheHigherLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxModeIsValidatedAndTheStrictestOfTheRolesWins(t *testing.T) {
+	for _, mode := range []string{"", "off", "low", "appcontainer"} {
+		var s ToolSpec
+		s.Sandbox.Mode = mode
+		if e := s.Validate(); e != nil {
+			t.Errorf("mode %q: %v", mode, e)
+		}
+	}
+	var bad ToolSpec
+	bad.Sandbox.Mode = "strict"
+	if bad.Validate() == nil {
+		t.Error("an unknown sandbox mode is refused")
+	}
+
+	var none, low, container ToolSpec
+	low.Sandbox.Mode = "low"
+	low.Sandbox.Readable = []string{`C:\Tools`}
+	container.Sandbox.Mode = "appcontainer"
+	container.Sandbox.Readable = []string{`C:\Tools`, `D:\SDK`}
+	merged := MergeSpecs([]ToolSpec{none, low, container})
+	if merged.Sandbox.Mode != "appcontainer" {
+		t.Errorf("the strictest mode wins: %q", merged.Sandbox.Mode)
+	}
+	if len(merged.Sandbox.Readable) != 2 {
+		t.Errorf("folders add up without repeats: %v", merged.Sandbox.Readable)
+	}
+	if got := MergeSpecs([]ToolSpec{none, none}).Sandbox.Mode; got != "" {
+		t.Errorf("no role asks for one: %q", got)
+	}
+	if got := MergeSpecs([]ToolSpec{low, none}).Sandbox.Mode; got != "low" {
+		t.Errorf("a role that says nothing does not lower it: %q", got)
+	}
+}

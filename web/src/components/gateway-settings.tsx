@@ -25,6 +25,8 @@ type Client = {
   deny_rules: string[];
   instructions: string;
   notice: string;
+  /** The boundary shell commands run inside on everyone's computer. */
+  sandbox: string;
 };
 type SsoField =
   | "issuer"
@@ -1224,6 +1226,24 @@ function ClientSettingsCard({
               The starting mode must not be more permissive than the most permissive mode allowed.
             </p>
           ) : null}
+          <label className="field">
+            Shell sandbox for everyone
+            <select
+              value={draft.sandbox ?? ""}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ sandbox: e.target.value })}
+            >
+              <option value="">Off</option>
+              <option value="low">Low integrity</option>
+              <option value="appcontainer">AppContainer</option>
+            </select>
+            <small>
+              Windows only. Low integrity lets shell commands read files but not write outside the
+              project; AppContainer reaches only the project, with no network. A tool set can ask for a
+              stricter one, never a weaker one. People cannot change this in Ant Code. Where a sandbox
+              cannot run, the shell is turned off.
+            </small>
+          </label>
           <label className="field">
             Most steps per turn
             <input

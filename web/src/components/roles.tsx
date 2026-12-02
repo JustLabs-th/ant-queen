@@ -13,6 +13,8 @@ export type ToolSpec = {
   mode: { default: string; max: string };
   approval: { always_ask: string[] };
   limits: { max_steps: number; shell_timeout_seconds: number; max_file_kb: number };
+  /** The boundary shell commands run inside on the person's computer. */
+  sandbox: { mode: string; readable: string[] };
   instructions: string;
 };
 export type ToolSet = { name: string; description: string; builtin: boolean; spec: ToolSpec };
@@ -706,6 +708,13 @@ export function RolesPanel({ canEdit, generation }: { canEdit: boolean; generati
   );
 }
 
+const sandboxModes: [string, string][] = [
+  ["", "Not set"],
+  ["off", "Off"],
+  ["low", "Low integrity"],
+  ["appcontainer", "AppContainer"],
+];
+
 const empty: ToolSpec = {
   tools: { allow: [], deny: [] },
   rules: { allow: [], deny: [] },
@@ -715,6 +724,7 @@ const empty: ToolSpec = {
   mode: { default: "", max: "" },
   approval: { always_ask: [] },
   limits: { max_steps: 0, shell_timeout_seconds: 0, max_file_kb: 0 },
+  sandbox: { mode: "", readable: [] },
   instructions: "",
 };
 
@@ -829,6 +839,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                   shell_timeout_seconds: Number(d.get("shell_timeout") || 0),
                   max_file_kb: Number(d.get("max_file_kb") || 0),
                 },
+                sandbox: { mode: String(d.get("sandbox_mode")), readable: lines(String(d.get("sandbox_readable"))) },
                 instructions: String(d.get("instructions")),
               };
               const name = String(d.get("name")).trim();
@@ -928,7 +939,33 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 spellCheck={false}
                 defaultValue={text(editing.spec.network.hosts)}
               />
-              <small>Hosts web_fetch may reach. Empty means none.</small>
+              <small>The only hosts web_fetch may reach. Empty means no limit.</small>
+            </label>
+            <label className="field">
+              Shell sandbox
+              <select name="sandbox_mode" defaultValue={editing.spec.sandbox.mode}>
+                {sandboxModes.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+              <small>
+                Windows only. Low integrity stops shell commands writing outside the project; it does not hide
+                files or cut the network. AppContainer reaches only the project, with no network. Where a
+                sandbox cannot run, the shell is turned off, not left open.
+              </small>
+            </label>
+            <label className="field">
+              Folders an AppContainer may read
+              <textarea
+                name="sandbox_readable"
+                rows={2}
+                spellCheck={false}
+                defaultValue={text(editing.spec.sandbox.readable)}
+                placeholder="C:\Users\you\.cargo"
+              />
+              <small>Outside the project, such as a toolchain. Needed only for AppContainer.</small>
             </label>
             <label className="field">
               Skills allowed

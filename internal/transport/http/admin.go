@@ -736,6 +736,10 @@ func (a *Admin) cleanClient(ctx context.Context, c store.ClientSettings) (store.
 	if c.DefaultMode != "" && c.MaxMode != "" && slices.Index(permissionModes, c.DefaultMode) > slices.Index(permissionModes, c.MaxMode) {
 		return c, errors.New("client: the default mode is less restrictive than the most permissive mode allowed")
 	}
+	c.Sandbox = strings.TrimSpace(c.Sandbox)
+	if !slices.Contains([]string{"", "off", "low", "appcontainer"}, c.Sandbox) {
+		return c, fmt.Errorf("client.sandbox: %q is not one of off, low, appcontainer", c.Sandbox)
+	}
 	if c.MaxSteps < 0 || c.MaxSteps > 1000 {
 		return c, errors.New("client.max_steps: 1 to 1000, or 0 for the app default")
 	}

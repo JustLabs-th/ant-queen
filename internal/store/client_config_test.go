@@ -112,3 +112,47 @@ func TestClientConfigDoesNotChangeTheSettingsItWasGiven(t *testing.T) {
 		t.Errorf("the cached settings were changed: %v", s.Client.DenyRules)
 	}
 }
+
+func TestClientConfigCarriesTheSandboxTheToolSetRequires(t *testing.T) {
+	if got := BuildClientConfig(companySettings(), 30, nil, nil); got.Sandbox != "off" || len(got.SandboxReadable) != 0 {
+		t.Errorf("a key with no person asks for none: %+v", got)
+	}
+	var spec ToolSpec
+	got := BuildClientConfig(companySettings(), 30, nil, &RoleAccess{Tools: true, Spec: spec})
+	if got.Sandbox != "off" {
+		t.Errorf("a tool set that says nothing asks for none: %q", got.Sandbox)
+	}
+	spec.Sandbox.Mode = "appcontainer"
+	spec.Sandbox.Readable = []string{`C:\Tools`}
+	got = BuildClientConfig(companySettings(), 30, nil, &RoleAccess{Tools: true, Spec: spec})
+	b, _ := json.Marshal(got)
+	if !strings.Contains(string(b), `"sandbox":"appcontainer"`) {
+		t.Errorf("the mode is in the answer: %s", b)
+	}
+	if !slices.Equal(got.SandboxReadable, []string{`C:\Tools`}) {
+		t.Errorf("the readable folders are in the answer: %v", got.SandboxReadable)
+	}
+}
+
+func TestClientConfigSandboxStartsFromTheCompanyAndOnlyGetsStricter(t *testing.T) {
+	s := companySettings()
+	if got := BuildClientConfig(s, 30, nil, nil).Sandbox; got != "off" {
+		t.Errorf("nothing asks for one: %q", got)
+	}
+	s.Client.Sandbox = "low"
+	if got := BuildClientConfig(s, 30, nil, nil).Sandbox; got != "low" {
+		t.Errorf("the company's default reaches a key with no person: %q", got)
+	}
+	var weaker, stricter ToolSpec
+	weaker.Sandbox.Mode = "off"
+	stricter.Sandbox.Mode = "appcontainer"
+	if got := BuildClientConfig(s, 30, nil, &RoleAccess{Tools: true, Spec: weaker}).Sandbox; got != "low" {
+		t.Errorf("a tool set cannot loosen the company's: %q", got)
+	}
+	if got := BuildClientConfig(s, 30, nil, &RoleAccess{Tools: true, Spec: stricter}).Sandbox; got != "appcontainer" {
+		t.Errorf("a tool set can tighten it: %q", got)
+	}
+	if got := BuildClientConfig(s, 30, nil, &RoleAccess{Tools: false}).Sandbox; got != "low" {
+		t.Errorf("a person with no tool set still gets the company's: %q", got)
+	}
+}
