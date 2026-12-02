@@ -201,60 +201,18 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "settings_unavailable", "Settings are unavailable")
 		return
 	}
-	c := s.Client
-	// Only a model this caller may use; otherwise the app picks from its own list.
-	if !slices.Contains(k.Models, c.DefaultModel) {
-		c.DefaultModel = ""
-	}
-	if c.DenyRules == nil {
-		c.DenyRules = []string{}
-	}
-	days := s.RetentionDays
-	if days == 0 {
-		days = g.Config.Capture.RetentionDays
-	}
-	// The tool set of the person's roles (docs/worker-roles.md) narrows what the company already says. The
-	// app applies it as a ceiling; a key with no person behind it gets the company settings alone.
-	tools := map[string][]string{"allow": {}, "deny": {}}
-	paths := []string{}        // folders besides the project the person's tool set lets the agent work in
-	networkHosts := []string{} // the only hosts web requests may reach; empty leaves any host
+	// The tool set of the person's roles (docs/worker-roles.md) narrows what the company already says. A key with
+	// no person behind it gets the company settings alone.
+	var access *store.RoleAccess
 	if k.Owner != nil {
 		acc, e := g.Store.AccessOf(ctx, *k.Owner)
 		if e != nil {
 			writeError(w, 503, "roles_unavailable", "Roles are unavailable")
 			return
 		}
-		if !acc.Tools {
-			tools["deny"] = []string{"*"} // no role gives this person a tool set: no tools
-		} else {
-			t := acc.Spec
-			tools["allow"], tools["deny"] = t.Tools.Allow, t.Tools.Deny
-			paths, networkHosts = t.Paths, t.Network.Hosts
-			c.DenyRules = append(slices.Clone(c.DenyRules), t.Rules.Deny...)
-			c.DefaultMode = store.MoreRestrictiveMode(c.DefaultMode, t.Mode.Default)
-			c.MaxMode = store.MoreRestrictiveMode(c.MaxMode, t.Mode.Max)
-			if t.Limits.MaxSteps > 0 && (c.MaxSteps == 0 || t.Limits.MaxSteps < c.MaxSteps) {
-				c.MaxSteps = t.Limits.MaxSteps
-			}
-			if t.Instructions != "" {
-				c.Instructions = strings.TrimSpace(c.Instructions + "\n" + t.Instructions)
-			}
-		}
+		access = &acc
 	}
-	b, _ := json.Marshal(map[string]any{
-		"default_model":      c.DefaultModel,
-		"default_mode":       c.DefaultMode,
-		"max_mode":           c.MaxMode,
-		"max_steps":          c.MaxSteps,
-		"deny_rules":         c.DenyRules,
-		"instructions":       c.Instructions,
-		"notice":             c.Notice,
-		"retention_days":     days,
-		"capture_encryption": s.CaptureEncryption,
-		"tools":              tools,
-		"paths":              paths,
-		"network_hosts":      networkHosts,
-	})
+	b, _ := json.Marshal(store.BuildClientConfig(s, g.Config.Capture.RetentionDays, k.Models, access))
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
 }
