@@ -84,11 +84,11 @@ const lines = (s: string) =>
 /** The pages of Settings, in the order of the side menu. */
 const sections = [
   { id: "overview", name: "In force", hint: "What applies right now" },
-  { id: "conversations", name: "Conversations", hint: "Logging and retention" },
+  { id: "conversations", name: "Conversation logs", hint: "What is recorded, and for how long" },
   { id: "roles", name: "Roles", hint: "What a group or person gets" },
   { id: "tool-sets", name: "Tool sets", hint: "What an agent may do" },
   { id: "sso", name: "Single sign-on", hint: "The connection to your identity provider" },
-  { id: "ant-code", name: "Ant Code", hint: "Defaults for the app" },
+  { id: "ant-code", name: "Company defaults", hint: "What Ant Code starts with, and the limits for everyone" },
   { id: "email", name: "Email", hint: "Sender and mail server" },
 ] as const;
 type SectionID = (typeof sections)[number]["id"];
@@ -1164,8 +1164,8 @@ function ClientSettingsCard({
   return (
     <section className="panel">
       <PanelHeading
-        title="Ant Code"
-        description="Company settings the Ant Code app reads when someone signs in and whenever its window regains focus. Leave a value empty to keep the app's own default."
+        title="Company defaults"
+        description="What Ant Code starts with for everyone, and the limits nobody can go past. A tool set can make the limits stricter for a role, never looser. Ant Code reads them when someone signs in and whenever its window regains focus. Leave a value empty to keep the app's own default."
       />
       <div className="settings-body">
         <form
@@ -1175,6 +1175,8 @@ function ClientSettingsCard({
             if (changed && modesValid) await save({ client: next });
           }}
         >
+          <h3 className="group-title">Starting point</h3>
+          <p className="hint">What a new chat begins with.</p>
           <label className="field">
             Model new chats start with
             <select
@@ -1189,45 +1191,49 @@ function ClientSettingsCard({
             </select>
             <small>Ignored for anyone whose policy does not allow this model.</small>
           </label>
-          <div className="form-pair">
-            <label className="field">
-              Permission mode new chats start in
-              <select
-                value={draft.default_mode}
-                disabled={!canEdit || busy}
-                onChange={(e) => set({ default_mode: e.target.value })}
-              >
-                <option value="">App default (ask before changes)</option>
-                {modes.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              Most permissive mode allowed
-              <select
-                value={draft.max_mode}
-                disabled={!canEdit || busy}
-                onChange={(e) => set({ max_mode: e.target.value })}
-              >
-                <option value="">Any mode</option>
-                {modes.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+          <label className="field">
+            Permission mode new chats start in
+            <select
+              value={draft.default_mode}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ default_mode: e.target.value })}
+            >
+              <option value="">App default (ask before changes)</option>
+              {modes.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
           {!modesValid ? (
             <p className="warn-text">
               The starting mode must not be more permissive than the most permissive mode allowed.
             </p>
           ) : null}
+
+          <h3 className="group-title">Limits for everyone</h3>
+          <p className="hint">
+            These apply to every person. A tool set can add to them for a role (stricter modes,
+            more deny rules, a stricter sandbox); it cannot take them away.
+          </p>
           <label className="field">
-            Shell sandbox for everyone
+            Most permissive mode allowed
+            <select
+              value={draft.max_mode}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ max_mode: e.target.value })}
+            >
+              <option value="">Any mode</option>
+              {modes.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            Shell sandbox
             <select
               value={draft.sandbox ?? ""}
               disabled={!canEdit || busy}
@@ -1239,9 +1245,8 @@ function ClientSettingsCard({
             </select>
             <small>
               Windows only. Low integrity lets shell commands read files but not write outside the
-              project; AppContainer reaches only the project, with no network. A tool set can ask for a
-              stricter one, never a weaker one. People cannot change this in Ant Code. Where a sandbox
-              cannot run, the shell is turned off.
+              project; AppContainer reaches only the project, with no network. People cannot change
+              this in Ant Code. Where a sandbox cannot run, the shell is turned off.
             </small>
           </label>
           <label className="field">
@@ -1258,7 +1263,7 @@ function ClientSettingsCard({
             />
           </label>
           <label className="field">
-            Deny rules for everyone
+            Deny rules
             <textarea
               rows={4}
               spellCheck={false}
@@ -1272,6 +1277,9 @@ function ClientSettingsCard({
               They add to each person's own rules.
             </small>
           </label>
+
+          <h3 className="group-title">What people are told</h3>
+          <p className="hint">Added to every chat, and shown when someone signs in.</p>
           <label className="field">
             Company instructions
             <textarea
@@ -1295,7 +1303,7 @@ function ClientSettingsCard({
           {canEdit ? (
             <div className="actions">
               <button className="primary" disabled={busy || !changed || !modesValid}>
-                Save Ant Code settings
+                Save company defaults
               </button>
             </div>
           ) : null}

@@ -375,6 +375,17 @@ legend {
   padding: 0;
   margin-bottom: 4px;
 }
+.group-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 10px 0 0;
+}
+.group-title:first-child {
+  margin-top: 0;
+}
+.group-title + .hint {
+  margin: -8px 0 0;
+}
 .form-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
