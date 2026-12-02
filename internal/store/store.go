@@ -11,22 +11,28 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"ant-queen/internal/capture"
 )
 
 var ErrBudget = errors.New("budget exceeded")
 var ErrNotFound = errors.New("not found")
 var ErrInUse = errors.New("in use")
 
+// Sealer encrypts and decrypts what the store keeps secret: provider keys, connector tokens, captured payloads.
+// A value is sealed for a scope and opens only for the same scope, so one sealed for a purpose cannot be
+// replayed for another. The store owns this interface; capture.Cipher is what the gateway gives it.
+type Sealer interface {
+	Seal(plaintext []byte, scope string) ([]byte, error)
+	Open(sealed []byte, scope string) ([]byte, error)
+}
+
 type Store struct {
 	DB     *pgxpool.Pool
-	Cipher *capture.Cipher
+	Cipher Sealer
 	// settings caches the Admin UI settings (see Settings).
 	settings settingsCache
 }
 
-func New(ctx context.Context, dsn string, c *capture.Cipher) (*Store, error) {
+func New(ctx context.Context, dsn string, c Sealer) (*Store, error) {
 	db, e := pgxpool.New(ctx, dsn)
 	if e != nil {
 		return nil, e

@@ -9,6 +9,9 @@ import (
 	"ant-queen/internal/store"
 )
 
+// The store asks for a Sealer; the gateway's cipher is what it is given.
+var _ store.Sealer = (*capture.Cipher)(nil)
+
 type Runtime struct {
 	Store   *store.Store
 	Quota   *quota.Limiter
