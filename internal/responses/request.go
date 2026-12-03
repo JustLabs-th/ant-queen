@@ -46,6 +46,7 @@ type Item struct {
 	Content   json.RawMessage `json:"content"`
 	CallID    string          `json:"call_id"`
 	Name      string          `json:"name"`
+	Namespace string          `json:"namespace"`
 	Arguments string          `json:"arguments"`
 	Input     string          `json:"input"`
 	Output    json.RawMessage `json:"output"`
@@ -63,6 +64,26 @@ type Translation struct {
 	Stream bool
 	// Custom names the tools offered as functions that the client knows as free-text (custom) tools.
 	Custom map[string]bool
+	// Namespaced maps a function name offered to the model back to the namespaced tool the client declared.
+	Namespaced map[string]ToolRef
+}
+
+// ToolRef is a tool inside a namespace, as the client names it: Codex groups each MCP server's tools in one
+// namespace and expects a call to name both.
+type ToolRef struct {
+	Namespace, Name string
+}
+
+// defaultNamespace holds Codex's own tools, whose calls use their bare names.
+const defaultNamespace = "functions"
+
+// qualifiedName is the one function name a chat model sees for a namespaced tool, joined the way Codex joins an MCP
+// tool's name (`mcp__server` + `__` + `tool`). Chat function names allow letters, digits, `_` and `-`, as do these.
+func qualifiedName(namespace, name string) string {
+	if namespace == "" || namespace == defaultNamespace {
+		return name
+	}
+	return strings.TrimRight(namespace, "_") + "__" + strings.TrimLeft(name, "_")
 }
 
 // ToChat turns a Responses API request into a chat completions request.
@@ -78,7 +99,7 @@ func ToChat(raw []byte) (Translation, error) {
 	if e != nil {
 		return Translation{}, e
 	}
-	t := Translation{Stream: r.Stream, Custom: map[string]bool{}}
+	t := Translation{Stream: r.Stream, Custom: map[string]bool{}, Namespaced: map[string]ToolRef{}}
 	t.Chat = provider.Request{
 		Model:       r.Model,
 		Stream:      r.Stream,
@@ -91,17 +112,21 @@ func ToChat(raw []byte) (Translation, error) {
 			IncludeUsage bool `json:"include_usage"`
 		}{IncludeUsage: true}
 	}
-	for _, tool := range declaredTools(r.Tools, items) {
+	for _, d := range declaredTools(r.Tools, items) {
+		tool, name := d.tool, qualifiedName(d.namespace, d.tool.Name)
+		if name != tool.Name {
+			t.Namespaced[name] = ToolRef{Namespace: d.namespace, Name: tool.Name}
+		}
 		switch tool.Type {
 		case "function":
 			params := tool.Parameters
 			if len(params) == 0 || string(params) == "null" {
 				params = json.RawMessage(`{"type":"object","properties":{}}`)
 			}
-			t.Chat.Tools = append(t.Chat.Tools, provider.Tool{Type: "function", Function: provider.Function{Name: tool.Name, Description: tool.Description, Parameters: params}})
+			t.Chat.Tools = append(t.Chat.Tools, provider.Tool{Type: "function", Function: provider.Function{Name: name, Description: tool.Description, Parameters: params}})
 		case "custom":
-			t.Custom[tool.Name] = true
-			t.Chat.Tools = append(t.Chat.Tools, provider.Tool{Type: "function", Function: provider.Function{Name: tool.Name, Description: tool.Description, Parameters: customParameters}})
+			t.Custom[name] = true
+			t.Chat.Tools = append(t.Chat.Tools, provider.Tool{Type: "function", Function: provider.Function{Name: name, Description: tool.Description, Parameters: customParameters}})
 		}
 	}
 	if len(t.Chat.Tools) > 0 && isAutoOrRequired(r.ToolChoice) {
@@ -114,31 +139,39 @@ func ToChat(raw []byte) (Translation, error) {
 	return t, nil
 }
 
-// Responses Lite carries tool declarations in the input history. Codex wraps its
-// default tools in the "functions" namespace, which uses unqualified names in calls.
-func declaredTools(topLevel []Tool, items []Item) []Tool {
-	var tools []Tool
+// declared is a tool the client offers and the namespace it sits in ("" for a top-level tool).
+type declared struct {
+	namespace string
+	tool      Tool
+}
+
+// declaredTools reads the tools the client offers: top-level ones and those in namespaces, and, for Responses
+// Lite, those declared in the input history. Codex puts its own tools in the "functions" namespace and each MCP
+// server's tools in a namespace of their own. A later declaration of the same tool replaces an earlier one.
+func declaredTools(topLevel []Tool, items []Item) []declared {
+	var tools []declared
 	positions := map[string]int{}
-	add := func(tool Tool) {
+	add := func(namespace string, tool Tool) {
 		if tool.Name == "" || (tool.Type != "function" && tool.Type != "custom") {
 			return
 		}
-		if position, ok := positions[tool.Name]; ok {
-			tools[position] = tool
+		key := qualifiedName(namespace, tool.Name)
+		if position, ok := positions[key]; ok {
+			tools[position] = declared{namespace, tool}
 			return
 		}
-		positions[tool.Name] = len(tools)
-		tools = append(tools, tool)
+		positions[key] = len(tools)
+		tools = append(tools, declared{namespace, tool})
 	}
 	addList := func(list []Tool) {
 		for _, tool := range list {
-			if tool.Type == "namespace" && tool.Name == "functions" {
+			if tool.Type == "namespace" {
 				for _, member := range tool.Tools {
-					add(member)
+					add(tool.Name, member)
 				}
 				continue
 			}
-			add(tool)
+			add("", tool)
 		}
 	}
 	for _, item := range items {
@@ -239,7 +272,7 @@ func messages(instructions string, items []Item) []provider.Message {
 				args = "{}"
 			}
 			msg := assistant()
-			msg.ToolCalls = append(msg.ToolCalls, provider.ToolCall{ID: it.CallID, Type: "function", Function: provider.Function{Name: it.Name, Arguments: args}})
+			msg.ToolCalls = append(msg.ToolCalls, provider.ToolCall{ID: it.CallID, Type: "function", Function: provider.Function{Name: qualifiedName(it.Namespace, it.Name), Arguments: args}})
 		case "function_call_output", "custom_tool_call_output":
 			leading = false
 			flush()

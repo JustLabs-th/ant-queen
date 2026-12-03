@@ -37,7 +37,7 @@ func (g *Gateway) Responses(w http.ResponseWriter, r *http.Request) {
 	inner.Header.Set("Content-Length", strconv.Itoa(len(chat)))
 	id := "resp_" + store.ID()
 	if t.Stream {
-		out := &streamWriter{w: w, s: responses.NewStream(t.Custom, id)}
+		out := &streamWriter{w: w, s: responses.NewStream(t, id)}
 		g.Chat(out, inner)
 		out.end()
 		return
@@ -52,7 +52,7 @@ func (g *Gateway) Responses(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(out.body.Bytes())
 		return
 	}
-	b, e := responses.FromCompletion(out.body.Bytes(), t.Custom, id)
+	b, e := responses.FromCompletion(out.body.Bytes(), t, id)
 	if e != nil {
 		writeError(w, 502, "bad_upstream", "The provider's answer could not be translated")
 		return

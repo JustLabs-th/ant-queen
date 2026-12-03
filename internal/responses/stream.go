@@ -44,8 +44,9 @@ type toolCall struct {
 
 // Stream turns a chat completions stream into Responses API events, one chunk at a time.
 type Stream struct {
-	custom   map[string]bool
-	id       string
+	custom     map[string]bool
+	namespaced map[string]ToolRef
+	id         string
 	started  bool
 	thinking strings.Builder
 	text     strings.Builder
@@ -57,9 +58,9 @@ type Stream struct {
 	reasoningIndex, messageIndex, nextIndex int
 }
 
-// NewStream starts a translation. custom names the tools the client knows as free-text tools.
-func NewStream(custom map[string]bool, responseID string) *Stream {
-	return &Stream{custom: custom, id: responseID, calls: map[int]*toolCall{}, reasoningIndex: -1, messageIndex: -1}
+// NewStream starts translating the answer to t's request.
+func NewStream(t Translation, responseID string) *Stream {
+	return &Stream{custom: t.Custom, namespaced: t.Namespaced, id: responseID, calls: map[int]*toolCall{}, reasoningIndex: -1, messageIndex: -1}
 }
 
 // place gives an item its output_index the first time it is needed.
@@ -211,7 +212,8 @@ func (s *Stream) messageItem() map[string]any {
 		"content": []any{map[string]any{"type": "output_text", "text": s.text.String(), "annotations": []any{}}}}
 }
 
-// callItem is the model's tool call as the client knows the tool: a free-text tool gets its `input` back as text.
+// callItem is the model's tool call as the client knows the tool: a free-text tool gets its `input` back as text,
+// and a tool in a namespace gets its own name and the namespace back.
 func (s *Stream) callItem(k int) map[string]any {
 	c := s.calls[k]
 	id := c.id
@@ -219,6 +221,7 @@ func (s *Stream) callItem(k int) map[string]any {
 		id = fmt.Sprintf("call_%s_%d", s.id, k)
 	}
 	args := c.args.String()
+	var item map[string]any
 	if s.custom[c.name] {
 		var in map[string]any
 		input := args
@@ -227,21 +230,27 @@ func (s *Stream) callItem(k int) map[string]any {
 				input = v
 			}
 		}
-		return map[string]any{"id": "ctc_" + id, "type": "custom_tool_call", "status": "completed", "call_id": id, "name": c.name, "input": input}
+		item = map[string]any{"id": "ctc_" + id, "type": "custom_tool_call", "status": "completed", "call_id": id, "name": c.name, "input": input}
+	} else {
+		if !jsonObject(args) {
+			args = "{}"
+		}
+		item = map[string]any{"id": "fc_" + id, "type": "function_call", "status": "completed", "call_id": id, "name": c.name, "arguments": args}
 	}
-	if !jsonObject(args) {
-		args = "{}"
+	if ref, ok := s.namespaced[c.name]; ok {
+		item["name"], item["namespace"] = ref.Name, ref.Namespace
 	}
-	return map[string]any{"id": "fc_" + id, "type": "function_call", "status": "completed", "call_id": id, "name": c.name, "arguments": args}
+	return item
 }
 
-// FromCompletion turns a whole (not streamed) chat completion into a Responses API response object.
-func FromCompletion(raw []byte, custom map[string]bool, responseID string) ([]byte, error) {
+// FromCompletion turns a whole (not streamed) chat completion, the answer to t's request, into a Responses API
+// response object.
+func FromCompletion(raw []byte, t Translation, responseID string) ([]byte, error) {
 	var c chatChunk
 	if e := json.Unmarshal(raw, &c); e != nil {
 		return nil, e
 	}
-	s := NewStream(custom, responseID)
+	s := NewStream(t, responseID)
 	for _, choice := range c.Choices {
 		m := choice.Message
 		s.thinking.WriteString(m.thought())

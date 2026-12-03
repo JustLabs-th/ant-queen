@@ -101,7 +101,7 @@ func types(events []Event) string {
 }
 
 func TestAStreamedAnswerWithTextAndToolCallsBecomesResponsesEvents(t *testing.T) {
-	s := NewStream(map[string]bool{"apply_patch": true}, "resp_1")
+	s := NewStream(Translation{Custom: map[string]bool{"apply_patch": true}}, "resp_1")
 	var events []Event
 	for _, chunk := range []string{
 		`{"choices":[{"delta":{"role":"assistant","content":"Let me "}}]}`,
@@ -143,7 +143,7 @@ func TestAStreamedAnswerWithTextAndToolCallsBecomesResponsesEvents(t *testing.T)
 }
 
 func TestAStreamThatStopsWithoutDoneIsStillCompleted(t *testing.T) {
-	s := NewStream(nil, "resp_1")
+	s := NewStream(Translation{}, "resp_1")
 	s.Chunk([]byte(`{"choices":[{"delta":{"content":"hi"}}]}`))
 	if got := types(s.Finish()); got != "response.output_item.done,response.completed" {
 		t.Fatalf("%s", got)
@@ -155,7 +155,7 @@ func TestAStreamThatStopsWithoutDoneIsStillCompleted(t *testing.T) {
 
 func TestTheModelsThinkingComesFirstAsReasoningText(t *testing.T) {
 	for _, field := range []string{"reasoning_content", "reasoning"} {
-		s := NewStream(nil, "resp_1")
+		s := NewStream(Translation{}, "resp_1")
 		var events []Event
 		for _, chunk := range []string{
 			`{"choices":[{"delta":{"` + field + `":"Think "}}]}`,
@@ -195,7 +195,7 @@ func TestTheModelsThinkingComesFirstAsReasoningText(t *testing.T) {
 }
 
 func TestAnErrorInTheStreamFailsTheResponse(t *testing.T) {
-	s := NewStream(nil, "resp_1")
+	s := NewStream(Translation{}, "resp_1")
 	events := s.Chunk([]byte(`{"error":{"message":"provider down"}}`))
 	if got := types(events); got != "response.created,response.failed" {
 		t.Fatalf("%s", got)
@@ -203,7 +203,7 @@ func TestAnErrorInTheStreamFailsTheResponse(t *testing.T) {
 }
 
 func TestAWholeCompletionBecomesAResponseObject(t *testing.T) {
-	b, e := FromCompletion([]byte(`{"id":"x","choices":[{"message":{"role":"assistant","content":"Hello","tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`), nil, "resp_9")
+	b, e := FromCompletion([]byte(`{"id":"x","choices":[{"message":{"role":"assistant","content":"Hello","tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`), Translation{}, "resp_9")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -244,7 +244,7 @@ func TestResponsesLiteOffersNativeToolsToChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := tr.Chat.Tools
-	if len(tools) != 2 || tools[0].Function.Name != "shell" || tools[0].Function.Description != "Run a command" || tools[1].Function.Name != "apply_patch" {
+	if len(tools) != 3 || tools[0].Function.Name != "shell" || tools[0].Function.Description != "Run a command" || tools[1].Function.Name != "apply_patch" || tools[2].Function.Name != "other__shell" {
 		t.Fatalf("translated tools: %+v", tools)
 	}
 	if !tr.Custom["apply_patch"] || string(tools[1].Function.Parameters) != string(customParameters) {
@@ -259,5 +259,60 @@ func TestResponsesLiteOffersNativeToolsToChat(t *testing.T) {
 	}
 	if _, err := provider.Decode(body); err != nil {
 		t.Fatalf("gateway rejected translated request: %v", err)
+	}
+}
+
+// Codex offers each MCP server's tools (the company's connectors) in a namespace of their own and expects a call to
+// name the tool and its namespace. A chat model sees one function per tool, named the way Codex joins them.
+func TestMCPToolsInANamespaceReachTheModelAndComeBackNamed(t *testing.T) {
+	tr, err := ToChat([]byte(`{
+		"model":"SRT-Think",
+		"tools":[
+			{"type":"function","name":"exec_command","parameters":{"type":"object","properties":{}}},
+			{"type":"namespace","name":"mcp__ant_queen__","description":"Company connectors","tools":[
+				{"type":"function","name":"gitea__list_my_repos","description":"List repositories","parameters":{"type":"object","properties":{"page":{"type":"integer"}}}}
+			]}
+		],
+		"input":[
+			{"type":"message","role":"user","content":"list my repos"},
+			{"type":"function_call","name":"gitea__list_my_repos","namespace":"mcp__ant_queen__","arguments":"{}","call_id":"c1"},
+			{"type":"function_call_output","call_id":"c1","output":"[]"}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const qualified = "mcp__ant_queen__gitea__list_my_repos"
+	tools := tr.Chat.Tools
+	if len(tools) != 2 || tools[0].Function.Name != "exec_command" || tools[1].Function.Name != qualified || tools[1].Function.Description != "List repositories" {
+		t.Fatalf("translated tools: %+v", tools)
+	}
+	if got := tr.Chat.Messages[1].ToolCalls[0].Function.Name; got != qualified {
+		t.Errorf("an earlier call goes back to the model under the same name: %s", got)
+	}
+	body, _ := json.Marshal(tr.Chat)
+	if _, err := provider.Decode(body); err != nil {
+		t.Fatalf("gateway rejected translated request: %v", err)
+	}
+
+	s := NewStream(tr, "resp_1")
+	var events []Event
+	for _, chunk := range []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c2","function":{"name":"` + qualified + `","arguments":"{\"page\":1}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c3","function":{"name":"exec_command","arguments":"{}"}}]}}]}`,
+		`[DONE]`,
+	} {
+		events = append(events, s.Chunk([]byte(chunk))...)
+	}
+	var mcp, exec struct {
+		Item map[string]any `json:"item"`
+	}
+	_ = json.Unmarshal(events[1].Data, &mcp)
+	_ = json.Unmarshal(events[2].Data, &exec)
+	if mcp.Item["name"] != "gitea__list_my_repos" || mcp.Item["namespace"] != "mcp__ant_queen__" || mcp.Item["arguments"] != `{"page":1}` {
+		t.Errorf("the connector call comes back as Codex named it: %v", mcp.Item)
+	}
+	if _, has := exec.Item["namespace"]; has || exec.Item["name"] != "exec_command" {
+		t.Errorf("a top-level tool has no namespace: %v", exec.Item)
 	}
 }
