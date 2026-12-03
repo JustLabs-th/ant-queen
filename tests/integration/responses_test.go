@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -35,5 +36,43 @@ func TestTheResponsesAPIGoesThroughTheGatewayAsChat(t *testing.T) {
 	}
 	if status, _, _ = f.call("POST", "/v1/responses", f.token, `{"input":"hi"}`, false); status != 400 {
 		t.Fatalf("a request without a model: %d", status)
+	}
+}
+
+func TestResponsesLiteToolsReachTheProvider(t *testing.T) {
+	f := newFixture(t, nil)
+	body := `{
+		"model":"fast",
+		"input":[
+			{"type":"additional_tools","role":"developer","tools":[
+				{"type":"namespace","name":"functions","tools":[
+					{"type":"custom","name":"apply_patch","description":"Apply a patch"}
+				]}
+			]},
+			{"type":"message","role":"user","content":"fix arithmetic.py"}
+		],
+		"stream":true
+	}`
+	status, response, _ := f.call("POST", "/v1/responses", f.token, body, false)
+	if status != 200 || !strings.Contains(string(response), "response.completed") {
+		t.Fatalf("status %d: %s", status, response)
+	}
+	raw, _ := f.lastBody.Load().(string)
+	var upstream struct {
+		Tools []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name       string `json:"name"`
+				Parameters struct {
+					Required []string `json:"required"`
+				} `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(raw), &upstream); err != nil {
+		t.Fatal(err)
+	}
+	if len(upstream.Tools) != 1 || upstream.Tools[0].Type != "function" || upstream.Tools[0].Function.Name != "apply_patch" || strings.Join(upstream.Tools[0].Function.Parameters.Required, ",") != "input" {
+		t.Fatalf("upstream tools: %+v", upstream.Tools)
 	}
 }

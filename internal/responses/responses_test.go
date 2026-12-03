@@ -205,3 +205,46 @@ func TestAWholeCompletionBecomesAResponseObject(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+func TestResponsesLiteOffersNativeToolsToChat(t *testing.T) {
+	tr, err := ToChat([]byte(`{
+		"model":"SRT-Think",
+		"input":[
+			{"type":"additional_tools","role":"developer","tools":[
+				{"type":"namespace","name":"functions","tools":[
+					{"type":"function","name":"shell","description":"Old description"},
+					{"type":"custom","name":"apply_patch","description":"Apply a patch"}
+				]},
+				{"type":"namespace","name":"other","tools":[{"type":"function","name":"shell"}]}
+			]},
+			{"type":"additional_tools","role":"developer","tools":[
+				{"type":"namespace","name":"functions","tools":[
+					{"type":"function","name":"shell","description":"Run a command"}
+				]}
+			]},
+			{"type":"message","role":"user","content":"fix arithmetic.py"}
+		],
+		"tool_choice":"auto",
+		"stream":true
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := tr.Chat.Tools
+	if len(tools) != 2 || tools[0].Function.Name != "shell" || tools[0].Function.Description != "Run a command" || tools[1].Function.Name != "apply_patch" {
+		t.Fatalf("translated tools: %+v", tools)
+	}
+	if !tr.Custom["apply_patch"] || string(tools[1].Function.Parameters) != string(customParameters) {
+		t.Fatalf("patch tool schema: %s, custom tools: %v", tools[1].Function.Parameters, tr.Custom)
+	}
+	if len(tr.Chat.Messages) != 1 || tr.Chat.Messages[0].Content.String() != "fix arithmetic.py" {
+		t.Fatalf("translated messages: %+v", tr.Chat.Messages)
+	}
+	body, err := json.Marshal(tr.Chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Decode(body); err != nil {
+		t.Fatalf("gateway rejected translated request: %v", err)
+	}
+}

@@ -36,6 +36,7 @@ type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Parameters  json.RawMessage `json:"parameters"`
+	Tools       []Tool          `json:"tools"`
 }
 
 // Item is one entry of `input`.
@@ -48,6 +49,7 @@ type Item struct {
 	Arguments string          `json:"arguments"`
 	Input     string          `json:"input"`
 	Output    json.RawMessage `json:"output"`
+	Tools     []Tool          `json:"tools"`
 }
 
 // customInput is the one parameter a free-text tool gets when it is offered as a function.
@@ -89,7 +91,7 @@ func ToChat(raw []byte) (Translation, error) {
 			IncludeUsage bool `json:"include_usage"`
 		}{IncludeUsage: true}
 	}
-	for _, tool := range r.Tools {
+	for _, tool := range declaredTools(r.Tools, items) {
 		switch tool.Type {
 		case "function":
 			params := tool.Parameters
@@ -110,6 +112,42 @@ func ToChat(raw []byte) (Translation, error) {
 		return Translation{}, errors.New("input is empty")
 	}
 	return t, nil
+}
+
+// Responses Lite carries tool declarations in the input history. Codex wraps its
+// default tools in the "functions" namespace, which uses unqualified names in calls.
+func declaredTools(topLevel []Tool, items []Item) []Tool {
+	var tools []Tool
+	positions := map[string]int{}
+	add := func(tool Tool) {
+		if tool.Name == "" || (tool.Type != "function" && tool.Type != "custom") {
+			return
+		}
+		if position, ok := positions[tool.Name]; ok {
+			tools[position] = tool
+			return
+		}
+		positions[tool.Name] = len(tools)
+		tools = append(tools, tool)
+	}
+	addList := func(list []Tool) {
+		for _, tool := range list {
+			if tool.Type == "namespace" && tool.Name == "functions" {
+				for _, member := range tool.Tools {
+					add(member)
+				}
+				continue
+			}
+			add(tool)
+		}
+	}
+	for _, item := range items {
+		if item.Type == "additional_tools" {
+			addList(item.Tools)
+		}
+	}
+	addList(topLevel)
+	return tools
 }
 
 func isAutoOrRequired(choice json.RawMessage) bool {
