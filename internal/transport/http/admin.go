@@ -483,6 +483,28 @@ func (a *Admin) PutModel(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, m)
 }
+// DeleteModel removes an alias added in the admin UI. One the operator config defines would come back at the next
+// start, so it is refused.
+func (a *Admin) DeleteModel(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if _, ok := a.Config.Models[name]; ok {
+		http.Error(w, "model alias is defined in operator config; remove it there", 409)
+		return
+	}
+	if !a.audit(w, r, "model.delete_attempt", name) {
+		return
+	}
+	switch e := a.Store.DeleteModel(r.Context(), name); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(e, store.ErrInUse):
+		http.Error(w, "a policy still lists this alias; remove it from the policy first", 409)
+	case e != nil:
+		http.Error(w, "model delete failed", 503)
+	default:
+		w.WriteHeader(204)
+	}
+}
 func (a *Admin) Requests(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))

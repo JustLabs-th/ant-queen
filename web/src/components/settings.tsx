@@ -549,6 +549,8 @@ export function ModelsPanel({
   onChange: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return (
     <div className="split">
@@ -609,6 +611,9 @@ export function ModelsPanel({
                         <button onClick={() => setEditing(name)} aria-label={`Edit ${name}`}>
                           Edit
                         </button>
+                        <button onClick={() => setDeleting(name)} aria-label={`Delete ${name}`}>
+                          Delete
+                        </button>
                       </div>
                     ) : null}
                   </td>
@@ -641,6 +646,32 @@ export function ModelsPanel({
             }}
           />
         </aside>
+      ) : null}
+      {deleting ? (
+        <ConfirmDialog
+          title={`Delete model alias ${deleting}?`}
+          confirmLabel="Delete alias"
+          busy={busy}
+          onCancel={() => setDeleting(null)}
+          onConfirm={async () => {
+            setBusy(true);
+            try {
+              await api(`/models/${encodeURIComponent(deleting)}`, { method: "DELETE" });
+              setError("");
+              onChange();
+            } catch (e) {
+              setError(String(e));
+            } finally {
+              setBusy(false);
+              setDeleting(null);
+            }
+          }}
+        >
+          <p>
+            Apps that call {deleting} get an error afterwards. An alias a policy still lists, or one
+            the config file defines, cannot be deleted.
+          </p>
+        </ConfirmDialog>
       ) : null}
     </div>
   );

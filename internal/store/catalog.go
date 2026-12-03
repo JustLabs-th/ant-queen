@@ -52,3 +52,20 @@ func (s *Store) SetModel(ctx context.Context, name string, m config.Model) error
 	}
 	return dbgen.New(s.DB).SetModel(ctx, dbgen.SetModelParams{Name: name, Config: b})
 }
+
+// DeleteModel removes a model alias unless a policy still lists it, so no one is left holding a name that no longer
+// answers.
+func (s *Store) DeleteModel(ctx context.Context, name string) error {
+	var used bool
+	if e := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM policies WHERE $1 = ANY(allowed_models))`, name).Scan(&used); e != nil {
+		return e
+	}
+	if used {
+		return ErrInUse
+	}
+	t, e := s.DB.Exec(ctx, `DELETE FROM model_aliases WHERE name=$1`, name)
+	if e == nil && t.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return e
+}
