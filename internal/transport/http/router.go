@@ -112,6 +112,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Get("/connectors/connect", g.ConnectorConnect)
 	r.Get("/connectors/oauth/callback", g.ConnectorCallback)
 	r.Post("/v1/chat/completions", g.Chat)
+	r.Post("/v1/responses", g.Responses)
 	r.With(auth.Middleware, identity.Admin).Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	r.Route("/admin/api", func(r chi.Router) {
 		r.Use(auth.Middleware, identity.Console, auth.CSRF)

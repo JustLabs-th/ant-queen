@@ -1,0 +1,253 @@
+package responses
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// chatChunk is the part of a chat completions stream chunk (or a whole completion) the translation reads.
+type chatChunk struct {
+	ID      string `json:"id"`
+	Choices []struct {
+		Delta   chatMessage `json:"delta"`
+		Message chatMessage `json:"message"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     int64 `json:"prompt_tokens"`
+		CompletionTokens int64 `json:"completion_tokens"`
+	} `json:"usage"`
+	Error json.RawMessage `json:"error"`
+}
+
+type chatMessage struct {
+	Content string `json:"content"`
+	// The model's thinking, apart from its answer: vLLM's reasoning parser sends it as `reasoning_content`
+	// (older releases) or `reasoning`.
+	ReasoningContent string `json:"reasoning_content"`
+	Reasoning        string `json:"reasoning"`
+	ToolCalls        []struct {
+		Index    int    `json:"index"`
+		ID       string `json:"id"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+}
+
+type toolCall struct {
+	id, name string
+	args     strings.Builder
+}
+
+// Stream turns a chat completions stream into Responses API events, one chunk at a time.
+type Stream struct {
+	custom   map[string]bool
+	id       string
+	started  bool
+	thinking strings.Builder
+	text     strings.Builder
+	textOpen bool
+	calls    map[int]*toolCall
+	usage    map[string]int64
+	done     bool
+}
+
+// NewStream starts a translation. custom names the tools the client knows as free-text tools.
+func NewStream(custom map[string]bool, responseID string) *Stream {
+	return &Stream{custom: custom, id: responseID, calls: map[int]*toolCall{}}
+}
+
+// Event is one Responses API server-sent event, ready to write as `event: <Type>\ndata: <Data>\n\n`.
+type Event struct {
+	Type string
+	Data []byte
+}
+
+func event(kind string, fields map[string]any) Event {
+	fields["type"] = kind
+	b, _ := json.Marshal(fields)
+	return Event{Type: kind, Data: b}
+}
+
+func (s *Stream) messageID() string   { return "msg_" + s.id }
+func (s *Stream) reasoningID() string { return "rs_" + s.id }
+
+func (m chatMessage) thought() string {
+	if m.ReasoningContent != "" {
+		return m.ReasoningContent
+	}
+	return m.Reasoning
+}
+
+// Chunk translates one `data:` payload of the chat stream. `[DONE]` ends the response.
+func (s *Stream) Chunk(data []byte) []Event {
+	if s.done {
+		return nil
+	}
+	var out []Event
+	if !s.started {
+		s.started = true
+		out = append(out, event("response.created", map[string]any{"response": map[string]any{"id": s.id, "status": "in_progress"}}))
+	}
+	if strings.TrimSpace(string(data)) == "[DONE]" {
+		return append(out, s.Finish()...)
+	}
+	var c chatChunk
+	if json.Unmarshal(data, &c) != nil {
+		return out
+	}
+	if len(c.Error) > 0 && string(c.Error) != "null" {
+		s.done = true
+		return append(out, event("response.failed", map[string]any{"response": map[string]any{"id": s.id, "status": "failed", "error": json.RawMessage(c.Error)}}))
+	}
+	if c.Usage != nil {
+		s.usage = map[string]int64{"input_tokens": c.Usage.PromptTokens, "output_tokens": c.Usage.CompletionTokens, "total_tokens": c.Usage.PromptTokens + c.Usage.CompletionTokens}
+	}
+	for _, choice := range c.Choices {
+		d := choice.Delta
+		if t := d.thought(); t != "" {
+			s.thinking.WriteString(t)
+			out = append(out, event("response.reasoning_text.delta", map[string]any{"item_id": s.reasoningID(), "output_index": 0, "content_index": 0, "delta": t}))
+		}
+		if d.Content != "" {
+			if !s.textOpen {
+				s.textOpen = true
+				out = append(out, event("response.output_item.added", map[string]any{"output_index": 0, "item": map[string]any{"id": s.messageID(), "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}}))
+			}
+			s.text.WriteString(d.Content)
+			out = append(out, event("response.output_text.delta", map[string]any{"item_id": s.messageID(), "output_index": 0, "content_index": 0, "delta": d.Content}))
+		}
+		for _, tc := range d.ToolCalls {
+			call := s.calls[tc.Index]
+			if call == nil {
+				call = &toolCall{}
+				s.calls[tc.Index] = call
+			}
+			if tc.ID != "" {
+				call.id = tc.ID
+			}
+			if tc.Function.Name != "" {
+				call.name = tc.Function.Name
+			}
+			call.args.WriteString(tc.Function.Arguments)
+		}
+	}
+	return out
+}
+
+// Finish closes what is open and completes the response. It is called at `[DONE]`, or when the chat stream ends
+// without one.
+func (s *Stream) Finish() []Event {
+	if s.done {
+		return nil
+	}
+	s.done = true
+	out := s.Items()
+	response := map[string]any{"id": s.id, "status": "completed"}
+	if s.usage != nil {
+		response["usage"] = s.usage
+	}
+	return append(out, event("response.completed", map[string]any{"response": response}))
+}
+
+// Items are the `response.output_item.done` events for the answer so far: the message, then each tool call in
+// the order the model made them.
+func (s *Stream) Items() []Event {
+	var out []Event
+	index := 0
+	if s.thinking.Len() > 0 {
+		out = append(out, event("response.output_item.done", map[string]any{"output_index": index, "item": s.reasoningItem()}))
+		index++
+	}
+	if s.textOpen || s.text.Len() > 0 {
+		out = append(out, event("response.output_item.done", map[string]any{"output_index": index, "item": s.messageItem()}))
+		index++
+	}
+	keys := make([]int, 0, len(s.calls))
+	for k := range s.calls {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	for _, k := range keys {
+		out = append(out, event("response.output_item.done", map[string]any{"output_index": index, "item": s.callItem(k)}))
+		index++
+	}
+	return out
+}
+
+// reasoningItem carries the model's thinking as plain text. Codex shows it; when Codex sends it back on the next
+// turn, ToChat drops it, as chat models do not take their earlier thinking as input.
+func (s *Stream) reasoningItem() map[string]any {
+	return map[string]any{"id": s.reasoningID(), "type": "reasoning", "summary": []any{}, "encrypted_content": nil,
+		"content": []any{map[string]any{"type": "reasoning_text", "text": s.thinking.String()}}}
+}
+
+func (s *Stream) messageItem() map[string]any {
+	return map[string]any{"id": s.messageID(), "type": "message", "role": "assistant", "status": "completed",
+		"content": []any{map[string]any{"type": "output_text", "text": s.text.String(), "annotations": []any{}}}}
+}
+
+// callItem is the model's tool call as the client knows the tool: a free-text tool gets its `input` back as text.
+func (s *Stream) callItem(k int) map[string]any {
+	c := s.calls[k]
+	id := c.id
+	if id == "" {
+		id = fmt.Sprintf("call_%s_%d", s.id, k)
+	}
+	args := c.args.String()
+	if s.custom[c.name] {
+		var in map[string]any
+		input := args
+		if json.Unmarshal([]byte(args), &in) == nil {
+			if v, ok := in[customInput].(string); ok {
+				input = v
+			}
+		}
+		return map[string]any{"id": "ctc_" + id, "type": "custom_tool_call", "status": "completed", "call_id": id, "name": c.name, "input": input}
+	}
+	if !jsonObject(args) {
+		args = "{}"
+	}
+	return map[string]any{"id": "fc_" + id, "type": "function_call", "status": "completed", "call_id": id, "name": c.name, "arguments": args}
+}
+
+// FromCompletion turns a whole (not streamed) chat completion into a Responses API response object.
+func FromCompletion(raw []byte, custom map[string]bool, responseID string) ([]byte, error) {
+	var c chatChunk
+	if e := json.Unmarshal(raw, &c); e != nil {
+		return nil, e
+	}
+	s := NewStream(custom, responseID)
+	for _, choice := range c.Choices {
+		m := choice.Message
+		s.thinking.WriteString(m.thought())
+		if m.Content != "" {
+			s.textOpen = true
+			s.text.WriteString(m.Content)
+		}
+		for i, tc := range m.ToolCalls {
+			call := &toolCall{id: tc.ID, name: tc.Function.Name}
+			call.args.WriteString(tc.Function.Arguments)
+			s.calls[i] = call
+		}
+	}
+	var output []any
+	for _, e := range s.Items() {
+		var ev struct {
+			Item any `json:"item"`
+		}
+		_ = json.Unmarshal(e.Data, &ev)
+		output = append(output, ev.Item)
+	}
+	if output == nil {
+		output = []any{}
+	}
+	response := map[string]any{"id": responseID, "object": "response", "status": "completed", "output": output}
+	if c.Usage != nil {
+		response["usage"] = map[string]int64{"input_tokens": c.Usage.PromptTokens, "output_tokens": c.Usage.CompletionTokens, "total_tokens": c.Usage.PromptTokens + c.Usage.CompletionTokens}
+	}
+	return json.Marshal(response)
+}

@@ -1,0 +1,207 @@
+package responses
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"ant-queen/internal/provider"
+)
+
+// What Codex sends on a second turn: instructions, its developer messages, the person's message, a function call
+// it made with its output, a free-text apply_patch call, and a reasoning item.
+const codexTurn = `{
+  "model": "SRT-Think",
+  "instructions": "You are Codex.",
+  "input": [
+    {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "sandbox: workspace-write"}]},
+    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "list the files"}]},
+    {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": null},
+    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Listing."}]},
+    {"type": "function_call", "name": "shell", "arguments": "{\"command\":[\"ls\"]}", "call_id": "call_1"},
+    {"type": "custom_tool_call", "name": "apply_patch", "input": "*** Begin Patch", "call_id": "call_2"},
+    {"type": "function_call_output", "call_id": "call_1", "output": "a.txt"},
+    {"type": "custom_tool_call_output", "call_id": "call_2", "output": "Done!"},
+    {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "approval changed"}]}
+  ],
+  "tools": [
+    {"type": "function", "name": "shell", "description": "Runs a command", "parameters": {"type": "object", "properties": {"command": {"type": "array"}}}},
+    {"type": "custom", "name": "apply_patch", "description": "Edits files", "format": {"type": "grammar"}},
+    {"type": "web_search"}
+  ],
+  "tool_choice": "auto",
+  "parallel_tool_calls": false,
+  "reasoning": {"effort": "medium"},
+  "store": false,
+  "stream": true,
+  "include": ["reasoning.encrypted_content"],
+  "prompt_cache_key": "abc"
+}`
+
+func TestACodexTurnBecomesAChatRequestTheGatewayAccepts(t *testing.T) {
+	tr, e := ToChat([]byte(codexTurn))
+	if e != nil {
+		t.Fatal(e)
+	}
+	c := tr.Chat
+	if c.Model != "SRT-Think" || !c.Stream || c.StreamOptions == nil || !c.StreamOptions.IncludeUsage {
+		t.Fatalf("request: %+v", c)
+	}
+	roles := []string{}
+	for _, m := range c.Messages {
+		roles = append(roles, m.Role)
+	}
+	if got := strings.Join(roles, ","); got != "system,user,assistant,tool,tool,user" {
+		t.Fatalf("roles: %s", got)
+	}
+	if s := c.Messages[0].Content.String(); s != "You are Codex.\n\nsandbox: workspace-write" {
+		t.Errorf("one system message at the start: %q", s)
+	}
+	a := c.Messages[2]
+	if a.Content.String() != "Listing." || len(a.ToolCalls) != 2 {
+		t.Fatalf("the assistant's text and both calls in one message: %+v", a)
+	}
+	if a.ToolCalls[1].Function.Arguments != `{"input":"*** Begin Patch"}` {
+		t.Errorf("a free-text call becomes a function call with one input: %s", a.ToolCalls[1].Function.Arguments)
+	}
+	if c.Messages[3].ToolCallID != "call_1" || c.Messages[3].Content.String() != "a.txt" {
+		t.Errorf("tool output: %+v", c.Messages[3])
+	}
+	if len(c.Tools) != 2 || c.Tools[1].Function.Name != "apply_patch" || !tr.Custom["apply_patch"] {
+		t.Errorf("tools: %+v custom: %v", c.Tools, tr.Custom)
+	}
+	// The gateway's own validation must accept what comes out.
+	b, _ := json.Marshal(c)
+	if _, e := provider.Decode(b); e != nil {
+		t.Fatalf("the gateway refuses the translation: %v\n%s", e, b)
+	}
+}
+
+func TestAStringInputIsOneUserMessage(t *testing.T) {
+	tr, e := ToChat([]byte(`{"model":"m","input":"hi"}`))
+	if e != nil || len(tr.Chat.Messages) != 1 || tr.Chat.Messages[0].Role != "user" || tr.Chat.Messages[0].Content.String() != "hi" {
+		t.Fatalf("%+v %v", tr.Chat.Messages, e)
+	}
+}
+
+func TestARequestWithoutAModelOrInputIsRefused(t *testing.T) {
+	for _, body := range []string{`{"input":"hi"}`, `{"model":"m","input":[]}`, `not json`} {
+		if _, e := ToChat([]byte(body)); e == nil {
+			t.Errorf("accepted %s", body)
+		}
+	}
+}
+
+func types(events []Event) string {
+	var out []string
+	for _, e := range events {
+		out = append(out, e.Type)
+	}
+	return strings.Join(out, ",")
+}
+
+func TestAStreamedAnswerWithTextAndToolCallsBecomesResponsesEvents(t *testing.T) {
+	s := NewStream(map[string]bool{"apply_patch": true}, "resp_1")
+	var events []Event
+	for _, chunk := range []string{
+		`{"choices":[{"delta":{"role":"assistant","content":"Let me "}}]}`,
+		`{"choices":[{"delta":{"content":"look."}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"shell","arguments":"{\"command\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"[\"ls\"]}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"apply_patch","arguments":"{\"input\":\"*** Begin Patch\"}"}}]}}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20}}`,
+		`[DONE]`,
+	} {
+		events = append(events, s.Chunk([]byte(chunk))...)
+	}
+	want := "response.created,response.output_item.added,response.output_text.delta,response.output_text.delta," +
+		"response.output_item.done,response.output_item.done,response.output_item.done,response.completed"
+	if got := types(events); got != want {
+		t.Fatalf("events:\n got %s\nwant %s", got, want)
+	}
+	var message, call, patch, done struct {
+		Item     map[string]any `json:"item"`
+		Response map[string]any `json:"response"`
+	}
+	_ = json.Unmarshal(events[4].Data, &message)
+	_ = json.Unmarshal(events[5].Data, &call)
+	_ = json.Unmarshal(events[6].Data, &patch)
+	_ = json.Unmarshal(events[7].Data, &done)
+	if text := message.Item["content"].([]any)[0].(map[string]any)["text"]; text != "Let me look." {
+		t.Errorf("message: %v", message.Item)
+	}
+	if call.Item["type"] != "function_call" || call.Item["call_id"] != "call_a" || call.Item["arguments"] != `{"command":["ls"]}` {
+		t.Errorf("function call: %v", call.Item)
+	}
+	if patch.Item["type"] != "custom_tool_call" || patch.Item["input"] != "*** Begin Patch" || patch.Item["call_id"] != "call_b" {
+		t.Errorf("a free-text tool gets its text back: %v", patch.Item)
+	}
+	usage := done.Response["usage"].(map[string]any)
+	if done.Response["id"] != "resp_1" || usage["input_tokens"] != float64(100) || usage["total_tokens"] != float64(120) {
+		t.Errorf("completed: %v", done.Response)
+	}
+}
+
+func TestAStreamThatStopsWithoutDoneIsStillCompleted(t *testing.T) {
+	s := NewStream(nil, "resp_1")
+	s.Chunk([]byte(`{"choices":[{"delta":{"content":"hi"}}]}`))
+	if got := types(s.Finish()); got != "response.output_item.done,response.completed" {
+		t.Fatalf("%s", got)
+	}
+	if s.Finish() != nil || s.Chunk([]byte(`[DONE]`)) != nil {
+		t.Error("a finished stream says nothing more")
+	}
+}
+
+func TestTheModelsThinkingComesFirstAsReasoningText(t *testing.T) {
+	for _, field := range []string{"reasoning_content", "reasoning"} {
+		s := NewStream(nil, "resp_1")
+		var events []Event
+		for _, chunk := range []string{
+			`{"choices":[{"delta":{"` + field + `":"Think "}}]}`,
+			`{"choices":[{"delta":{"` + field + `":"twice."}}]}`,
+			`{"choices":[{"delta":{"content":"Answer."}}]}`,
+			`[DONE]`,
+		} {
+			events = append(events, s.Chunk([]byte(chunk))...)
+		}
+		want := "response.created,response.reasoning_text.delta,response.reasoning_text.delta,response.output_item.added," +
+			"response.output_text.delta,response.output_item.done,response.output_item.done,response.completed"
+		if got := types(events); got != want {
+			t.Fatalf("%s:\n got %s\nwant %s", field, got, want)
+		}
+		var reasoning struct {
+			Item map[string]any `json:"item"`
+		}
+		_ = json.Unmarshal(events[5].Data, &reasoning)
+		text := reasoning.Item["content"].([]any)[0].(map[string]any)["text"]
+		if reasoning.Item["type"] != "reasoning" || text != "Think twice." {
+			t.Errorf("%s: %v", field, reasoning.Item)
+		}
+	}
+}
+
+func TestAnErrorInTheStreamFailsTheResponse(t *testing.T) {
+	s := NewStream(nil, "resp_1")
+	events := s.Chunk([]byte(`{"error":{"message":"provider down"}}`))
+	if got := types(events); got != "response.created,response.failed" {
+		t.Fatalf("%s", got)
+	}
+}
+
+func TestAWholeCompletionBecomesAResponseObject(t *testing.T) {
+	b, e := FromCompletion([]byte(`{"id":"x","choices":[{"message":{"role":"assistant","content":"Hello","tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`), nil, "resp_9")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var r struct {
+		ID     string           `json:"id"`
+		Status string           `json:"status"`
+		Output []map[string]any `json:"output"`
+		Usage  map[string]int64 `json:"usage"`
+	}
+	_ = json.Unmarshal(b, &r)
+	if r.ID != "resp_9" || r.Status != "completed" || len(r.Output) != 2 || r.Output[1]["type"] != "function_call" || r.Usage["total_tokens"] != 5 {
+		t.Fatalf("%s", b)
+	}
+}
