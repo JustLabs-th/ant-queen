@@ -59,7 +59,7 @@ func (a *Admin) audit(w http.ResponseWriter, r *http.Request, action, target str
 	return true
 }
 func (a *Admin) Keys(w http.ResponseWriter, r *http.Request) {
-	v, e := a.Store.Keys(r.Context())
+	v, e := a.Store.Keys(r.Context(), r.URL.Query().Get("include_removed") == "1")
 	if e != nil {
 		http.Error(w, "keys unavailable", 503)
 		return
@@ -184,6 +184,23 @@ func (a *Admin) RevokeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+// RemoveKey takes a revoked key off the list; its requests stay in the logs.
+func (a *Admin) RemoveKey(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !a.audit(w, r, "key.remove_attempt", id) {
+		return
+	}
+	switch e := a.Store.RemoveKey(r.Context(), id); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(e, store.ErrInUse):
+		http.Error(w, "revoke the key before removing it", 409)
+	case e != nil:
+		http.Error(w, "remove failed", 503)
+	default:
+		w.WriteHeader(204)
+	}
 }
 func (a *Admin) RotateKey(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")

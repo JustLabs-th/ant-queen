@@ -31,7 +31,7 @@ export function KeyFilter({ value, onChange }: { value: string; onChange: (v: st
   const [keys, setKeys] = useState<Key[] | null>(null);
   useEffect(() => {
     const c = new AbortController();
-    api<Key[]>("/keys", { signal: c.signal })
+    api<Key[]>("/keys?include_removed=1", { signal: c.signal })
       .then((k) => !c.signal.aborted && setKeys(k))
       .catch(() => !c.signal.aborted && setKeys(null));
     return () => c.abort();

@@ -47,7 +47,7 @@ func TestDesktopSSOSignInAppearsInPeople(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("desktop model discovery: %d %s", status, body)
 	}
-	keys, err := f.rt.Store.Keys(context.Background())
+	keys, err := f.rt.Store.Keys(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

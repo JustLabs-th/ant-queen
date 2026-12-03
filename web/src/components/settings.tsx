@@ -5,7 +5,7 @@ import { formatNumber, money } from "@/lib/format";
 import { providerPresets } from "@/lib/providers";
 import { CloseIcon, ConfirmDialog, Empty, ErrorNote, PanelHeading } from "./ui";
 
-type Pending = { kind: "rotate" | "revoke"; key: Key } | null;
+type Pending = { kind: "rotate" | "revoke" | "remove"; key: Key } | null;
 
 export function KeysPanel({ catalog, generation }: { catalog: Catalog; generation: number }) {
   const [keys, setKeys] = useState<Key[]>([]);
@@ -62,6 +62,8 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
         });
         setSecret({ name: pending.key.name, token: v.token });
         setCopied("");
+      } else if (pending.kind === "remove") {
+        await api(`/keys/${pending.key.id}/remove`, { method: "POST" });
       } else {
         await api(`/keys/${pending.key.id}`, { method: "DELETE" });
       }
@@ -154,7 +156,12 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
                   </td>
                   <td>
                     {k.revoked_at ? (
-                      <span className="hint">Revoked</span>
+                      <div className="actions end">
+                        <span className="hint">Revoked</span>
+                        <button onClick={() => setPending({ kind: "remove", key: k })}>
+                          Remove
+                        </button>
+                      </div>
                     ) : (
                       <div className="actions end">
                         <button onClick={() => setPending({ kind: "rotate", key: k })}>
@@ -267,8 +274,8 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
       ) : null}
       {pending ? (
         <ConfirmDialog
-          title={`${pending.kind === "rotate" ? "Rotate" : "Revoke"} ${pending.key.name}?`}
-          confirmLabel={pending.kind === "rotate" ? "Rotate key" : "Revoke key"}
+          title={`${{ rotate: "Rotate", revoke: "Revoke", remove: "Remove" }[pending.kind]} ${pending.key.name}?`}
+          confirmLabel={{ rotate: "Rotate key", revoke: "Revoke key", remove: "Remove key" }[pending.kind]}
           cancelLabel="Keep key"
           busy={busy}
           onConfirm={confirm}
@@ -278,6 +285,11 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
             <p>
               The current key stops working right away. You’ll see the new key once, and every app
               using this key needs it.
+            </p>
+          ) : pending.kind === "remove" ? (
+            <p>
+              The key leaves this list. Its request history and costs stay in the logs, and you can
+              still filter requests by it.
             </p>
           ) : (
             <p>

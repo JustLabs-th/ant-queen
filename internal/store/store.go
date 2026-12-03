@@ -78,8 +78,10 @@ func (s *Store) CreateKey(ctx context.Context, k Key) (Key, string, error) {
 	e := s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING created_at`, k.ID, k.Name, k.Prefix, Hash(token), k.Owner, k.Models, k.RPM, k.Concurrency, k.Budget).Scan(&k.CreatedAt)
 	return k, token, e
 }
-func (s *Store) Keys(ctx context.Context) ([]Key, error) {
-	rows, e := s.DB.Query(ctx, `SELECT `+keyColumns+` FROM api_keys ORDER BY created_at DESC`)
+// Keys lists the keys a person can see. Keys removed from the list are left out unless includeRemoved is set, which
+// the request filters use so old requests can still be found by their key.
+func (s *Store) Keys(ctx context.Context, includeRemoved bool) ([]Key, error) {
+	rows, e := s.DB.Query(ctx, `SELECT `+keyColumns+` FROM api_keys WHERE $1 OR removed_at IS NULL ORDER BY created_at DESC`, includeRemoved)
 	if e != nil {
 		return nil, e
 	}
@@ -100,6 +102,24 @@ func (s *Store) Revoke(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return e
+}
+// RemoveKey takes a revoked key off the list. A key still in use is refused: revoke it first.
+func (s *Store) RemoveKey(ctx context.Context, id string) error {
+	tag, e := s.DB.Exec(ctx, `UPDATE api_keys SET removed_at=now() WHERE id=$1 AND revoked_at IS NOT NULL AND removed_at IS NULL`, id)
+	if e != nil {
+		return e
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	var active bool
+	if e = s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=$1 AND revoked_at IS NULL)`, id).Scan(&active); e != nil {
+		return e
+	}
+	if active {
+		return ErrInUse
+	}
+	return ErrNotFound
 }
 func (s *Store) Rotate(ctx context.Context, id string) (string, error) {
 	token := "gw_" + ID() + ID()
