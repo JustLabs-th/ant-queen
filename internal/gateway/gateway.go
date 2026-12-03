@@ -216,6 +216,15 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
 }
+// unstatedMaxTokens is the output budget for a request that names none: the model's default_max_tokens when the
+// operator set one, else 1024. Codex never names one, and a thinking model can spend 1024 tokens before it answers.
+func unstatedMaxTokens(model config.Model) int64 {
+	if model.DefaultMaxTokens > 0 {
+		return min(model.DefaultMaxTokens, model.MaxOutputTokens)
+	}
+	return min(int64(1024), model.MaxOutputTokens)
+}
+
 func errorBody(code, message string) []byte {
 	b, _ := json.Marshal(map[string]any{"error": map[string]string{"type": "gateway_error", "code": code, "message": message}})
 	return b
@@ -307,7 +316,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.MaxTokens == 0 {
-		request.MaxTokens = min(int64(1024), model.MaxOutputTokens)
+		request.MaxTokens = unstatedMaxTokens(model)
 	}
 	if request.MaxTokens > model.MaxOutputTokens {
 		// Clients such as coding agents ask for a fixed large budget; clamp it to the model's
