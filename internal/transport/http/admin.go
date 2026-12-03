@@ -779,6 +779,10 @@ func (a *Admin) cleanClient(ctx context.Context, c store.ClientSettings) (store.
 	if !slices.Contains([]string{"", "off", "low", "appcontainer"}, c.Sandbox) {
 		return c, fmt.Errorf("client.sandbox: %q is not one of off, low, appcontainer", c.Sandbox)
 	}
+	c.SandboxOutside = strings.TrimSpace(c.SandboxOutside)
+	if !store.IsSandboxOutsideChoice(c.SandboxOutside) {
+		return c, fmt.Errorf("client.sandbox_outside: %q is not one of ask, never", c.SandboxOutside)
+	}
 	if c.MaxSteps < 0 || c.MaxSteps > 1000 {
 		return c, errors.New("client.max_steps: 1 to 1000, or 0 for the app default")
 	}

@@ -47,10 +47,13 @@ type ToolSpec struct {
 	} `json:"limits"`
 	// Sandbox is the boundary shell commands run inside on the person's computer: Mode is "" or "off" (none),
 	// "low" (writes only in the project's folders) or "appcontainer" (only those folders, no network, no other
-	// files). Readable lists folders outside the project the container may read, such as a toolchain.
+	// files). Readable lists folders outside the project the container may read, such as a toolchain. Outside is
+	// whether a command may leave the sandbox: "" says nothing, "ask" lets the person approve each one, "never"
+	// refuses it (see sandboxOutsideChoices).
 	Sandbox struct {
 		Mode     string   `json:"mode"`
 		Readable []string `json:"readable"`
+		Outside  string   `json:"outside"`
 	} `json:"sandbox"`
 	Instructions string `json:"instructions"`
 }
@@ -68,6 +71,22 @@ var roleModes = []string{"plan", "default", "accept-edits", "auto"}
 
 // Sandbox modes from the weakest to the strictest, as Ant Code names them. "" says nothing, like "off".
 var sandboxModes = []string{"", "off", "low", "appcontainer"}
+
+// Whether a command may leave the sandbox, from the most to the least permissive. "" says nothing.
+var sandboxOutsideChoices = []string{"", "ask", "never"}
+
+// IsSandboxOutsideChoice reports whether v is a value the company settings and tool sets accept for it.
+func IsSandboxOutsideChoice(v string) bool {
+	return slices.Contains(sandboxOutsideChoices, v)
+}
+
+// stricterIn is whichever of a and b comes later in order, which lists choices from the weakest to the strictest.
+func stricterIn(order []string, a, b string) string {
+	if slices.Index(order, b) > slices.Index(order, a) {
+		return b
+	}
+	return a
+}
 
 var roleRule = regexp.MustCompile(`^(shell|read|write|fetch|mcp)\(.+\)$`)
 
@@ -108,6 +127,9 @@ func (s *ToolSpec) Validate() error {
 	}
 	if !slices.Contains(sandboxModes, s.Sandbox.Mode) {
 		return fmt.Errorf("sandbox: %q is not one of %s", s.Sandbox.Mode, strings.Join(sandboxModes[1:], ", "))
+	}
+	if !IsSandboxOutsideChoice(s.Sandbox.Outside) {
+		return fmt.Errorf("sandbox.outside: %q is not one of %s", s.Sandbox.Outside, strings.Join(sandboxOutsideChoices[1:], ", "))
 	}
 	if s.Limits.MaxSteps < 0 || s.Limits.MaxSteps > 10000 || s.Limits.ShellTimeoutSeconds < 0 || s.Limits.ShellTimeoutSeconds > 86400 || s.Limits.MaxFileKB < 0 {
 		return errors.New("limits: out of range")
@@ -168,9 +190,9 @@ func MergeSpecs(specs []ToolSpec) ToolSpec {
 		add(&out.Approval.AlwaysAsk, s.Approval.AlwaysAsk)
 		out.Skills.Create = out.Skills.Create || s.Skills.Create
 		add(&out.Sandbox.Readable, s.Sandbox.Readable)
-		if slices.Index(sandboxModes, s.Sandbox.Mode) > slices.Index(sandboxModes, out.Sandbox.Mode) {
-			out.Sandbox.Mode = s.Sandbox.Mode // the strictest of the person's roles
-		}
+		// The strictest of the person's roles.
+		out.Sandbox.Mode = stricterIn(sandboxModes, out.Sandbox.Mode, s.Sandbox.Mode)
+		out.Sandbox.Outside = stricterIn(sandboxOutsideChoices, out.Sandbox.Outside, s.Sandbox.Outside)
 		out.Mode.Default = strict(out.Mode.Default, s.Mode.Default)
 		out.Mode.Max = strict(out.Mode.Max, s.Mode.Max)
 		out.Limits.MaxSteps = small(out.Limits.MaxSteps, s.Limits.MaxSteps)

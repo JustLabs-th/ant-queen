@@ -27,6 +27,8 @@ type Client = {
   notice: string;
   /** The boundary shell commands run inside on everyone's computer. */
   sandbox: string;
+  /** "ask": a person may approve a command that leaves the sandbox; "" or "never": refused. */
+  sandbox_outside: string;
 };
 type SsoField =
   | "issuer"
@@ -1247,6 +1249,24 @@ function ClientSettingsCard({
               Windows only. Low integrity lets shell commands read files but not write outside the
               project; AppContainer reaches only the project, with no network. People cannot change
               this in Ant Code. Where a sandbox cannot run, the shell is turned off.
+            </small>
+          </label>
+          <label className="field">
+            Commands outside the sandbox
+            <select
+              value={draft.sandbox_outside ?? ""}
+              disabled={!canEdit || busy}
+              onChange={(e) => set({ sandbox_outside: e.target.value })}
+            >
+              <option value="">Never</option>
+              <option value="ask">Ask the person each time</option>
+            </select>
+            <small>
+              Some work cannot be done inside a sandbox: installing a program (winget, msiexec),
+              Store apps, administrator rights. With &quot;Ask&quot;, the agent can run such a
+              command with the person&apos;s full rights once they approve it; it is asked every
+              time, in every mode. A tool set can still refuse it. Has no effect while the sandbox
+              is off.
             </small>
           </label>
           <label className="field">

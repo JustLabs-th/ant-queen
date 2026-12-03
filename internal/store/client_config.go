@@ -33,6 +33,8 @@ type ClientConfig struct {
 	// SandboxReadable the folders outside the project an AppContainer may read.
 	Sandbox         string   `json:"sandbox"`
 	SandboxReadable []string `json:"sandbox_readable"`
+	// SandboxOutside is "ask" when the person may approve a command that leaves the sandbox, else "never".
+	SandboxOutside string `json:"sandbox_outside"`
 }
 
 // BuildClientConfig works out the answer for one caller. models are the aliases the caller may use (the company's
@@ -64,7 +66,11 @@ func BuildClientConfig(s Settings, defaultRetentionDays int, models []string, ac
 	if out.DenyRules == nil {
 		out.DenyRules = []string{}
 	}
-	out.Sandbox = strictestSandbox("off", c.Sandbox)
+	out.Sandbox = stricterIn(sandboxModes, "off", c.Sandbox)
+	out.SandboxOutside = "never" // unless the company says otherwise
+	if c.SandboxOutside == "ask" {
+		out.SandboxOutside = "ask"
+	}
 	if !slices.Contains(models, out.DefaultModel) {
 		out.DefaultModel = "" // the app picks from its own list
 	}
@@ -82,8 +88,9 @@ func BuildClientConfig(s Settings, defaultRetentionDays int, models []string, ac
 	out.Tools = ClientTools{Allow: orEmpty(t.Tools.Allow), Deny: orEmpty(t.Tools.Deny)}
 	out.Paths = orEmpty(t.Paths)
 	out.NetworkHosts = orEmpty(t.Network.Hosts)
-	out.Sandbox = strictestSandbox(out.Sandbox, t.Sandbox.Mode)
+	out.Sandbox = stricterIn(sandboxModes, out.Sandbox, t.Sandbox.Mode)
 	out.SandboxReadable = orEmpty(t.Sandbox.Readable)
+	out.SandboxOutside = stricterIn(sandboxOutsideChoices, out.SandboxOutside, t.Sandbox.Outside)
 	out.DenyRules = append(out.DenyRules, t.Rules.Deny...)
 	out.DefaultMode = MoreRestrictiveMode(out.DefaultMode, t.Mode.Default)
 	out.MaxMode = MoreRestrictiveMode(out.MaxMode, t.Mode.Max)
@@ -94,14 +101,6 @@ func BuildClientConfig(s Settings, defaultRetentionDays int, models []string, ac
 		out.Instructions = strings.TrimSpace(out.Instructions + "\n" + t.Instructions)
 	}
 	return out
-}
-
-// strictestSandbox is the stricter of two sandbox modes; "" says nothing.
-func strictestSandbox(a, b string) string {
-	if slices.Index(sandboxModes, b) > slices.Index(sandboxModes, a) {
-		return b
-	}
-	return a
 }
 
 // orEmpty keeps a list from being null in the JSON the app reads.

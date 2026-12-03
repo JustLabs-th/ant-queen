@@ -134,6 +134,34 @@ func TestClientConfigCarriesTheSandboxTheToolSetRequires(t *testing.T) {
 	}
 }
 
+func TestLeavingTheSandboxIsRefusedUnlessTheCompanyAllowsItAndAToolSetCanOnlyRefuseIt(t *testing.T) {
+	s := companySettings()
+	if got := BuildClientConfig(s, 30, nil, nil).SandboxOutside; got != "never" {
+		t.Errorf("refused unless the company says otherwise: %q", got)
+	}
+	b, _ := json.Marshal(BuildClientConfig(s, 30, nil, nil))
+	if !strings.Contains(string(b), `"sandbox_outside":"never"`) {
+		t.Errorf("the answer says so, for apps that read it: %s", b)
+	}
+	s.Client.SandboxOutside = "ask"
+	if got := BuildClientConfig(s, 30, nil, nil).SandboxOutside; got != "ask" {
+		t.Errorf("the company's choice reaches a key with no person: %q", got)
+	}
+	var silent, refuses, asks ToolSpec
+	refuses.Sandbox.Outside = "never"
+	asks.Sandbox.Outside = "ask"
+	if got := BuildClientConfig(s, 30, nil, &RoleAccess{Tools: true, Spec: silent}).SandboxOutside; got != "ask" {
+		t.Errorf("a tool set that says nothing keeps the company's: %q", got)
+	}
+	if got := BuildClientConfig(s, 30, nil, &RoleAccess{Tools: true, Spec: refuses}).SandboxOutside; got != "never" {
+		t.Errorf("a tool set can refuse it: %q", got)
+	}
+	s.Client.SandboxOutside = "never"
+	if got := BuildClientConfig(s, 30, nil, &RoleAccess{Tools: true, Spec: asks}).SandboxOutside; got != "never" {
+		t.Errorf("a tool set cannot allow what the company refuses: %q", got)
+	}
+}
+
 func TestClientConfigSandboxStartsFromTheCompanyAndOnlyGetsStricter(t *testing.T) {
 	s := companySettings()
 	if got := BuildClientConfig(s, 30, nil, nil).Sandbox; got != "off" {

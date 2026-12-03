@@ -13,8 +13,9 @@ export type ToolSpec = {
   mode: { default: string; max: string };
   approval: { always_ask: string[] };
   limits: { max_steps: number; shell_timeout_seconds: number; max_file_kb: number };
-  /** The boundary shell commands run inside on the person's computer. */
-  sandbox: { mode: string; readable: string[] };
+  /** The boundary shell commands run inside on the person's computer; `outside` is whether a command may
+   * leave it ("" says nothing, "ask", "never"). */
+  sandbox: { mode: string; readable: string[]; outside: string };
   instructions: string;
 };
 export type ToolSet = { name: string; description: string; builtin: boolean; spec: ToolSpec };
@@ -724,7 +725,7 @@ const empty: ToolSpec = {
   mode: { default: "", max: "" },
   approval: { always_ask: [] },
   limits: { max_steps: 0, shell_timeout_seconds: 0, max_file_kb: 0 },
-  sandbox: { mode: "", readable: [] },
+  sandbox: { mode: "", readable: [], outside: "" },
   instructions: "",
 };
 
@@ -839,7 +840,11 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                   shell_timeout_seconds: Number(d.get("shell_timeout") || 0),
                   max_file_kb: Number(d.get("max_file_kb") || 0),
                 },
-                sandbox: { mode: String(d.get("sandbox_mode")), readable: lines(String(d.get("sandbox_readable"))) },
+                sandbox: {
+                  mode: String(d.get("sandbox_mode")),
+                  readable: lines(String(d.get("sandbox_readable"))),
+                  outside: String(d.get("sandbox_outside")),
+                },
                 instructions: String(d.get("instructions")),
               };
               const name = String(d.get("name")).trim();
@@ -966,6 +971,17 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 placeholder="C:\Users\you\.cargo"
               />
               <small>Outside the project, such as a toolchain. Needed only for AppContainer.</small>
+            </label>
+            <label className="field">
+              Commands outside the sandbox
+              <select name="sandbox_outside" defaultValue={editing.spec.sandbox.outside ?? ""}>
+                <option value="">Not set (the company&apos;s choice)</option>
+                <option value="ask">Ask the person each time</option>
+                <option value="never">Never</option>
+              </select>
+              <small>
+                A tool set can refuse what Company defaults allow, never allow what they refuse.
+              </small>
             </label>
             <label className="field">
               Skills allowed

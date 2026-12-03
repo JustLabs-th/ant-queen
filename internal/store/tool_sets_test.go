@@ -105,3 +105,27 @@ func TestSandboxModeIsValidatedAndTheStrictestOfTheRolesWins(t *testing.T) {
 		t.Errorf("a role that says nothing does not lower it: %q", got)
 	}
 }
+
+func TestLeavingTheSandboxIsValidatedAndARefusalInAnyRoleWins(t *testing.T) {
+	for _, choice := range []string{"", "ask", "never"} {
+		var s ToolSpec
+		s.Sandbox.Outside = choice
+		if e := s.Validate(); e != nil {
+			t.Errorf("%q: %v", choice, e)
+		}
+	}
+	var bad ToolSpec
+	bad.Sandbox.Outside = "always"
+	if bad.Validate() == nil {
+		t.Error("an unknown choice is refused")
+	}
+	var none, asks, refuses ToolSpec
+	asks.Sandbox.Outside = "ask"
+	refuses.Sandbox.Outside = "never"
+	if got := MergeSpecs([]ToolSpec{asks, refuses, none}).Sandbox.Outside; got != "never" {
+		t.Errorf("a refusal in any role wins: %q", got)
+	}
+	if got := MergeSpecs([]ToolSpec{none, asks}).Sandbox.Outside; got != "ask" {
+		t.Errorf("a role that says nothing does not change it: %q", got)
+	}
+}

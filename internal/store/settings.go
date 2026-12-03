@@ -41,6 +41,9 @@ type ClientSettings struct {
 	// "appcontainer" (see ToolSpec.Sandbox). A tool set can ask for a stricter one, never a weaker one. The app
 	// has no setting of its own for this: only the company decides.
 	Sandbox string `json:"sandbox"`
+	// SandboxOutside is whether a command may leave the sandbox: "ask" lets the person approve each one (to
+	// install a program, say); "" or "never" refuses it. A tool set can refuse it where the company allows it.
+	SandboxOutside string `json:"sandbox_outside"`
 }
 
 // Settings are the values set in the Admin UI. Lists add to the operator config rather than
