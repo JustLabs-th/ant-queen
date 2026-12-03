@@ -46,6 +46,7 @@ type toolCall struct {
 type Stream struct {
 	custom     map[string]bool
 	namespaced map[string]ToolRef
+	search     bool
 	id         string
 	started  bool
 	thinking strings.Builder
@@ -60,7 +61,7 @@ type Stream struct {
 
 // NewStream starts translating the answer to t's request.
 func NewStream(t Translation, responseID string) *Stream {
-	return &Stream{custom: t.Custom, namespaced: t.Namespaced, id: responseID, calls: map[int]*toolCall{}, reasoningIndex: -1, messageIndex: -1}
+	return &Stream{custom: t.Custom, namespaced: t.Namespaced, search: t.Search, id: responseID, calls: map[int]*toolCall{}, reasoningIndex: -1, messageIndex: -1}
 }
 
 // place gives an item its output_index the first time it is needed.
@@ -221,6 +222,14 @@ func (s *Stream) callItem(k int) map[string]any {
 		id = fmt.Sprintf("call_%s_%d", s.id, k)
 	}
 	args := c.args.String()
+	if s.search && c.name == searchTool {
+		// The client runs the search and answers with a tool_search_output listing the tools found.
+		var query map[string]any
+		if json.Unmarshal([]byte(args), &query) != nil || query == nil {
+			query = map[string]any{}
+		}
+		return map[string]any{"id": "tsc_" + id, "type": "tool_search_call", "status": "completed", "call_id": id, "execution": "client", "arguments": query}
+	}
 	var item map[string]any
 	if s.custom[c.name] {
 		var in map[string]any

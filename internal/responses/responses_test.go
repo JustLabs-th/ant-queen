@@ -262,6 +262,67 @@ func TestResponsesLiteOffersNativeToolsToChat(t *testing.T) {
 	}
 }
 
+// With tool search on, Codex holds the connectors' tools back and offers tool_search instead. The model searches,
+// Codex answers with the tools found, and those can be called from then on.
+func TestToolSearchFindsConnectorToolsTheModelCanThenCall(t *testing.T) {
+	search := `{"type":"tool_search","execution":"client","description":"Search deferred tools.","parameters":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"number"}},"required":["query"]}}`
+	first, err := ToChat([]byte(`{"model":"SRT-Think","tools":[` + search + `],"input":"list my gitea repos","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Chat.Tools) != 1 || first.Chat.Tools[0].Function.Name != "tool_search" || !first.Search {
+		t.Fatalf("tool search is offered as a function: %+v", first.Chat.Tools)
+	}
+	s := NewStream(first, "resp_1")
+	var events []Event
+	for _, chunk := range []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"s1","function":{"name":"tool_search","arguments":"{\"query\":\"gitea repos\"}"}}]}}]}`,
+		`[DONE]`,
+	} {
+		events = append(events, s.Chunk([]byte(chunk))...)
+	}
+	var call struct {
+		Item map[string]any `json:"item"`
+	}
+	_ = json.Unmarshal(events[1].Data, &call)
+	if call.Item["type"] != "tool_search_call" || call.Item["call_id"] != "s1" || call.Item["execution"] != "client" ||
+		call.Item["arguments"].(map[string]any)["query"] != "gitea repos" {
+		t.Fatalf("the search comes back as a tool_search_call: %v", call.Item)
+	}
+
+	// The next request carries the search and what it found.
+	next, err := ToChat([]byte(`{"model":"SRT-Think","tools":[` + search + `],"input":[
+		{"type":"message","role":"user","content":"list my gitea repos"},
+		{"type":"tool_search_call","call_id":"s1","status":"completed","execution":"client","arguments":{"query":"gitea repos"}},
+		{"type":"tool_search_output","call_id":"s1","status":"completed","execution":"client","tools":[
+			{"type":"namespace","name":"mcp__ant_queen__","description":"Company connectors","tools":[
+				{"type":"function","name":"gitea__repo_read","description":"Read repositories\nwith many methods","parameters":{"type":"object","properties":{}}}
+			]}
+		]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, tool := range next.Chat.Tools {
+		names = append(names, tool.Function.Name)
+	}
+	if strings.Join(names, ",") != "mcp__ant_queen__gitea__repo_read,tool_search" {
+		t.Fatalf("the found tool is offered: %v", names)
+	}
+	msgs := next.Chat.Messages
+	if len(msgs) != 3 || msgs[1].ToolCalls[0].Function.Name != "tool_search" || msgs[1].ToolCalls[0].Function.Arguments != `{"query":"gitea repos"}` {
+		t.Fatalf("the search is in the history as a call: %+v", msgs)
+	}
+	if got := msgs[2].Content.String(); msgs[2].ToolCallID != "s1" || !strings.Contains(got, "mcp__ant_queen__gitea__repo_read: Read repositories") {
+		t.Errorf("the model is told what was found: %q", got)
+	}
+	body, _ := json.Marshal(next.Chat)
+	if _, err := provider.Decode(body); err != nil {
+		t.Fatalf("gateway rejected translated request: %v", err)
+	}
+}
+
 // Codex offers each MCP server's tools (the company's connectors) in a namespace of their own and expects a call to
 // name the tool and its namespace. A chat model sees one function per tool, named the way Codex joins them.
 func TestMCPToolsInANamespaceReachTheModelAndComeBackNamed(t *testing.T) {

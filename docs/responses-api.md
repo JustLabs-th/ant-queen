@@ -18,6 +18,7 @@ translated back on the way out.
 | `function_call` items in a row, with the assistant text before them | one `assistant` message with `tool_calls` |
 | `function_call_output`, `custom_tool_call_output` | `tool` messages |
 | `custom` tool (free text, like `apply_patch`) | a function with one string parameter `input`; the call comes back as `custom_tool_call` |
+| `tool_search` (Codex runs it and holds connector tools back until found) | a function `tool_search`; the call comes back as `tool_search_call`, and the tools in a later `tool_search_output` are offered from then on, with a `tool` message naming them |
 | a tool in a `namespace` (each MCP server's tools, the company's connectors) | a function named `<namespace>__<tool>`, as Codex joins them; the call comes back with `name` and `namespace` apart. Codex's own `functions` namespace keeps bare names |
 | `reasoning` items Codex sends back | dropped: a chat model does not take its earlier thinking as input |
 | `web_search` and other hosted tools | not offered |

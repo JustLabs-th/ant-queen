@@ -47,7 +47,8 @@ type Item struct {
 	CallID    string          `json:"call_id"`
 	Name      string          `json:"name"`
 	Namespace string          `json:"namespace"`
-	Arguments string          `json:"arguments"`
+	// Arguments is a JSON string for a function call and a JSON object for a tool search call.
+	Arguments json.RawMessage `json:"arguments"`
 	Input     string          `json:"input"`
 	Output    json.RawMessage `json:"output"`
 	Tools     []Tool          `json:"tools"`
@@ -66,7 +67,13 @@ type Translation struct {
 	Custom map[string]bool
 	// Namespaced maps a function name offered to the model back to the namespaced tool the client declared.
 	Namespaced map[string]ToolRef
+	// Search is whether the client offers tool search: a call to it goes back as a tool_search_call.
+	Search bool
 }
+
+// searchTool is the function a chat model calls to search the tools the client holds back (Codex's tool_search,
+// run by the client: it answers with the tools found, which the model may call from then on).
+const searchTool = "tool_search"
 
 // ToolRef is a tool inside a namespace, as the client names it: Codex groups each MCP server's tools in one
 // namespace and expects a call to name both.
@@ -127,6 +134,9 @@ func ToChat(raw []byte) (Translation, error) {
 		case "custom":
 			t.Custom[name] = true
 			t.Chat.Tools = append(t.Chat.Tools, provider.Tool{Type: "function", Function: provider.Function{Name: name, Description: tool.Description, Parameters: customParameters}})
+		case searchTool:
+			t.Search = true
+			t.Chat.Tools = append(t.Chat.Tools, provider.Tool{Type: "function", Function: provider.Function{Name: searchTool, Description: tool.Description, Parameters: tool.Parameters}})
 		}
 	}
 	if len(t.Chat.Tools) > 0 && isAutoOrRequired(r.ToolChoice) {
@@ -145,14 +155,18 @@ type declared struct {
 	tool      Tool
 }
 
-// declaredTools reads the tools the client offers: top-level ones and those in namespaces, and, for Responses
-// Lite, those declared in the input history. Codex puts its own tools in the "functions" namespace and each MCP
-// server's tools in a namespace of their own. A later declaration of the same tool replaces an earlier one.
+// declaredTools reads the tools the client offers: top-level ones and those in namespaces, those declared in the
+// input history (Responses Lite), and those a tool search found earlier in the conversation. Codex puts its own
+// tools in the "functions" namespace and each MCP server's tools in a namespace of their own. A later declaration
+// of the same tool replaces an earlier one.
 func declaredTools(topLevel []Tool, items []Item) []declared {
 	var tools []declared
 	positions := map[string]int{}
 	add := func(namespace string, tool Tool) {
-		if tool.Name == "" || (tool.Type != "function" && tool.Type != "custom") {
+		if tool.Type == searchTool {
+			tool.Name = searchTool
+		}
+		if tool.Name == "" || (tool.Type != "function" && tool.Type != "custom" && tool.Type != searchTool) {
 			return
 		}
 		key := qualifiedName(namespace, tool.Name)
@@ -175,7 +189,7 @@ func declaredTools(topLevel []Tool, items []Item) []declared {
 		}
 	}
 	for _, item := range items {
-		if item.Type == "additional_tools" {
+		if item.Type == "additional_tools" || item.Type == "tool_search_output" {
 			addList(item.Tools)
 		}
 	}
@@ -262,17 +276,20 @@ func messages(instructions string, items []Item) []provider.Message {
 			} else if text != "" {
 				out = append(out, provider.Message{Role: role, Content: provider.Text(text)})
 			}
-		case "function_call", "custom_tool_call":
+		case "function_call", "custom_tool_call", "tool_search_call":
 			leading = false
-			args := it.Arguments
-			if kind == "custom_tool_call" {
+			name, args := qualifiedName(it.Namespace, it.Name), callArguments(it.Arguments)
+			switch kind {
+			case "custom_tool_call":
 				args = string(mustJSON(map[string]string{customInput: it.Input}))
+			case "tool_search_call":
+				name = searchTool
 			}
 			if !jsonObject(args) {
 				args = "{}"
 			}
 			msg := assistant()
-			msg.ToolCalls = append(msg.ToolCalls, provider.ToolCall{ID: it.CallID, Type: "function", Function: provider.Function{Name: qualifiedName(it.Namespace, it.Name), Arguments: args}})
+			msg.ToolCalls = append(msg.ToolCalls, provider.ToolCall{ID: it.CallID, Type: "function", Function: provider.Function{Name: name, Arguments: args}})
 		case "function_call_output", "custom_tool_call_output":
 			leading = false
 			flush()
@@ -281,6 +298,11 @@ func messages(instructions string, items []Item) []provider.Message {
 				text = "(no output)"
 			}
 			out = append(out, provider.Message{Role: "tool", ToolCallID: it.CallID, Content: provider.Text(text)})
+		case "tool_search_output":
+			// The tools found are offered from here on (declaredTools); the model reads which they are.
+			leading = false
+			flush()
+			out = append(out, provider.Message{Role: "tool", ToolCallID: it.CallID, Content: provider.Text(foundTools(it.Tools))})
 		default:
 			// reasoning, web search calls and other hosted items: a chat model cannot use them.
 		}
@@ -330,6 +352,32 @@ func content(raw json.RawMessage) (string, []provider.Part) {
 		return text, nil
 	}
 	return text, parts
+}
+
+// callArguments reads a call's arguments, which a function call sends as a JSON string and a tool search call as a
+// JSON object.
+func callArguments(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	return string(raw)
+}
+
+// foundTools tells the model which tools a tool search made available, by the names it calls them with.
+func foundTools(found []Tool) string {
+	var lines []string
+	for _, d := range declaredTools(found, nil) {
+		line := qualifiedName(d.namespace, d.tool.Name)
+		if desc := strings.TrimSpace(d.tool.Description); desc != "" {
+			line += ": " + strings.SplitN(desc, "\n", 2)[0]
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return "No tools matched the search."
+	}
+	return "These tools are now available:\n" + strings.Join(lines, "\n")
 }
 
 func jsonObject(s string) bool {
