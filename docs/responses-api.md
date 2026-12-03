@@ -21,9 +21,10 @@ translated back on the way out.
 | `reasoning` items Codex sends back | dropped: a chat model does not take its earlier thinking as input |
 | `web_search` and other hosted tools | not offered |
 
-Stream events: `response.created`; `response.reasoning_text.delta` for the model's thinking (vLLM's
-`reasoning_content` or `reasoning`); `response.output_item.added` and `response.output_text.delta` for the
-answer; `response.output_item.done` for the reasoning, the message and each tool call, in that order;
+Stream events: `response.created`; `response.output_item.added` and then `response.reasoning_text.delta` for the
+model's thinking (vLLM's `reasoning_content` or `reasoning`; Codex drops reasoning text for an item it was not told
+about); `response.output_item.added` and `response.output_text.delta` for the answer; `response.output_item.done`
+for the reasoning, the message and each tool call, each item with its own `output_index` in the order it started;
 `response.completed` with usage, or `response.failed` on an error chunk. These are the events Codex reads
 (`codex-rs/codex-api/src/sse/responses.rs`). A request without `stream` gets one response object.
 

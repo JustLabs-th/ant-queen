@@ -165,18 +165,31 @@ func TestTheModelsThinkingComesFirstAsReasoningText(t *testing.T) {
 		} {
 			events = append(events, s.Chunk([]byte(chunk))...)
 		}
-		want := "response.created,response.reasoning_text.delta,response.reasoning_text.delta,response.output_item.added," +
-			"response.output_text.delta,response.output_item.done,response.output_item.done,response.completed"
+		// Codex drops reasoning text for an item it was not told about, so the reasoning item is added first.
+		want := "response.created,response.output_item.added,response.reasoning_text.delta,response.reasoning_text.delta," +
+			"response.output_item.added,response.output_text.delta,response.output_item.done,response.output_item.done,response.completed"
 		if got := types(events); got != want {
 			t.Fatalf("%s:\n got %s\nwant %s", field, got, want)
 		}
-		var reasoning struct {
-			Item map[string]any `json:"item"`
+		var added, delta, text, reasoning, message struct {
+			OutputIndex int            `json:"output_index"`
+			Item        map[string]any `json:"item"`
 		}
-		_ = json.Unmarshal(events[5].Data, &reasoning)
-		text := reasoning.Item["content"].([]any)[0].(map[string]any)["text"]
-		if reasoning.Item["type"] != "reasoning" || text != "Think twice." {
+		_ = json.Unmarshal(events[1].Data, &added)
+		_ = json.Unmarshal(events[2].Data, &delta)
+		_ = json.Unmarshal(events[5].Data, &text)
+		_ = json.Unmarshal(events[6].Data, &reasoning)
+		_ = json.Unmarshal(events[7].Data, &message)
+		if added.Item["type"] != "reasoning" || added.Item["id"] != reasoning.Item["id"] {
+			t.Errorf("%s: added %v", field, added.Item)
+		}
+		thought := reasoning.Item["content"].([]any)[0].(map[string]any)["text"]
+		if reasoning.Item["type"] != "reasoning" || thought != "Think twice." {
 			t.Errorf("%s: %v", field, reasoning.Item)
+		}
+		// The reasoning and the answer are separate items with their own output_index.
+		if added.OutputIndex != 0 || delta.OutputIndex != 0 || reasoning.OutputIndex != 0 || text.OutputIndex != 1 || message.OutputIndex != 1 {
+			t.Errorf("%s: indexes added=%d delta=%d done=%d text=%d message=%d", field, added.OutputIndex, delta.OutputIndex, reasoning.OutputIndex, text.OutputIndex, message.OutputIndex)
 		}
 	}
 }

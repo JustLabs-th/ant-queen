@@ -53,11 +53,22 @@ type Stream struct {
 	calls    map[int]*toolCall
 	usage    map[string]int64
 	done     bool
+	// Each output item gets its own output_index in the order it starts; -1 until it has one.
+	reasoningIndex, messageIndex, nextIndex int
 }
 
 // NewStream starts a translation. custom names the tools the client knows as free-text tools.
 func NewStream(custom map[string]bool, responseID string) *Stream {
-	return &Stream{custom: custom, id: responseID, calls: map[int]*toolCall{}}
+	return &Stream{custom: custom, id: responseID, calls: map[int]*toolCall{}, reasoningIndex: -1, messageIndex: -1}
+}
+
+// place gives an item its output_index the first time it is needed.
+func (s *Stream) place(index *int) int {
+	if *index < 0 {
+		*index = s.nextIndex
+		s.nextIndex++
+	}
+	return *index
 }
 
 // Event is one Responses API server-sent event, ready to write as `event: <Type>\ndata: <Data>\n\n`.
@@ -109,16 +120,20 @@ func (s *Stream) Chunk(data []byte) []Event {
 	for _, choice := range c.Choices {
 		d := choice.Delta
 		if t := d.thought(); t != "" {
+			// Codex drops reasoning text for an item it has not been told about, so the item is added first.
+			if s.reasoningIndex < 0 {
+				out = append(out, event("response.output_item.added", map[string]any{"output_index": s.place(&s.reasoningIndex), "item": map[string]any{"id": s.reasoningID(), "type": "reasoning", "summary": []any{}, "content": []any{}}}))
+			}
 			s.thinking.WriteString(t)
-			out = append(out, event("response.reasoning_text.delta", map[string]any{"item_id": s.reasoningID(), "output_index": 0, "content_index": 0, "delta": t}))
+			out = append(out, event("response.reasoning_text.delta", map[string]any{"item_id": s.reasoningID(), "output_index": s.reasoningIndex, "content_index": 0, "delta": t}))
 		}
 		if d.Content != "" {
 			if !s.textOpen {
 				s.textOpen = true
-				out = append(out, event("response.output_item.added", map[string]any{"output_index": 0, "item": map[string]any{"id": s.messageID(), "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}}))
+				out = append(out, event("response.output_item.added", map[string]any{"output_index": s.place(&s.messageIndex), "item": map[string]any{"id": s.messageID(), "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}}))
 			}
 			s.text.WriteString(d.Content)
-			out = append(out, event("response.output_text.delta", map[string]any{"item_id": s.messageID(), "output_index": 0, "content_index": 0, "delta": d.Content}))
+			out = append(out, event("response.output_text.delta", map[string]any{"item_id": s.messageID(), "output_index": s.messageIndex, "content_index": 0, "delta": d.Content}))
 		}
 		for _, tc := range d.ToolCalls {
 			call := s.calls[tc.Index]
@@ -153,27 +168,33 @@ func (s *Stream) Finish() []Event {
 	return append(out, event("response.completed", map[string]any{"response": response}))
 }
 
-// Items are the `response.output_item.done` events for the answer so far: the message, then each tool call in
-// the order the model made them.
+// Items are the `response.output_item.done` events for the answer so far, in output_index order: the reasoning and
+// the message in the order they started, then each tool call in the order the model made them.
 func (s *Stream) Items() []Event {
-	var out []Event
-	index := 0
+	type placed struct {
+		index int
+		item  map[string]any
+	}
+	var items []placed
 	if s.thinking.Len() > 0 {
-		out = append(out, event("response.output_item.done", map[string]any{"output_index": index, "item": s.reasoningItem()}))
-		index++
+		items = append(items, placed{s.place(&s.reasoningIndex), s.reasoningItem()})
 	}
 	if s.textOpen || s.text.Len() > 0 {
-		out = append(out, event("response.output_item.done", map[string]any{"output_index": index, "item": s.messageItem()}))
-		index++
+		items = append(items, placed{s.place(&s.messageIndex), s.messageItem()})
 	}
+	sort.Slice(items, func(a, b int) bool { return items[a].index < items[b].index })
 	keys := make([]int, 0, len(s.calls))
 	for k := range s.calls {
 		keys = append(keys, k)
 	}
 	sort.Ints(keys)
 	for _, k := range keys {
-		out = append(out, event("response.output_item.done", map[string]any{"output_index": index, "item": s.callItem(k)}))
-		index++
+		items = append(items, placed{s.nextIndex, s.callItem(k)})
+		s.nextIndex++
+	}
+	out := make([]Event, 0, len(items))
+	for _, p := range items {
+		out = append(out, event("response.output_item.done", map[string]any{"output_index": p.index, "item": p.item}))
 	}
 	return out
 }
