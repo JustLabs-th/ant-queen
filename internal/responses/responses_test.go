@@ -377,3 +377,36 @@ func TestMCPToolsInANamespaceReachTheModelAndComeBackNamed(t *testing.T) {
 		t.Errorf("a top-level tool has no namespace: %v", exec.Item)
 	}
 }
+
+func TestNamespacedToolAliasesPreserveCollidingTools(t *testing.T) {
+	raw := []byte(`{
+		"model":"test",
+		"input":[
+			{"type":"message","role":"user","content":"Find it"},
+			{"type":"tool_search_call","call_id":"search","arguments":{"query":"lookup"}},
+			{"type":"tool_search_output","call_id":"search","tools":[
+				{"type":"namespace","name":"mcp__test","tools":[
+					{"type":"function","name":"lookup"},
+					{"type":"function","name":"_lookup"}
+				]}
+			]},
+			{"type":"function_call","call_id":"lookup","namespace":"mcp__test","name":"_lookup","arguments":"{}"}
+		],
+		"tools":[{"type":"function","name":"mcp__test__lookup_2"}]
+	}`)
+	tr, err := ToChat(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const plain = "mcp__test__lookup"
+	const escaped = "mcp__test__lookup_3"
+	if len(tr.Chat.Tools) != 3 || tr.Namespaced[plain] != (ToolRef{Namespace: "mcp__test", Name: "lookup"}) ||
+		tr.Namespaced[escaped] != (ToolRef{Namespace: "mcp__test", Name: "_lookup"}) {
+		t.Fatalf("tools and reverse routing: %+v %+v", tr.Chat.Tools, tr.Namespaced)
+	}
+	messages := tr.Chat.Messages
+	if len(messages) != 4 || messages[3].ToolCalls[0].Function.Name != escaped ||
+		!strings.Contains(messages[2].Content.Text, escaped) {
+		t.Fatalf("tool aliases in history: %+v", messages)
+	}
+}

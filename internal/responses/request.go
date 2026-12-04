@@ -10,6 +10,7 @@ package responses
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"ant-queen/internal/provider"
@@ -119,9 +120,11 @@ func ToChat(raw []byte) (Translation, error) {
 			IncludeUsage bool `json:"include_usage"`
 		}{IncludeUsage: true}
 	}
-	for _, d := range declaredTools(r.Tools, items) {
-		tool, name := d.tool, qualifiedName(d.namespace, d.tool.Name)
-		if name != tool.Name {
+	tools := declaredTools(r.Tools, items)
+	aliases := toolAliases(tools)
+	for _, d := range tools {
+		tool, name := d.tool, aliases[d.ref()]
+		if d.ref().Namespace != "" {
 			t.Namespaced[name] = ToolRef{Namespace: d.namespace, Name: tool.Name}
 		}
 		switch tool.Type {
@@ -142,7 +145,7 @@ func ToChat(raw []byte) (Translation, error) {
 	if len(t.Chat.Tools) > 0 && isAutoOrRequired(r.ToolChoice) {
 		t.Chat.ToolChoice = r.ToolChoice
 	}
-	t.Chat.Messages = messages(r.Instructions, items)
+	t.Chat.Messages = messages(r.Instructions, items, aliases)
 	if len(t.Chat.Messages) == 0 {
 		return Translation{}, errors.New("input is empty")
 	}
@@ -155,13 +158,68 @@ type declared struct {
 	tool      Tool
 }
 
+func (d declared) ref() ToolRef {
+	namespace := d.namespace
+	if namespace == defaultNamespace {
+		namespace = ""
+	}
+	return ToolRef{Namespace: namespace, Name: d.tool.Name}
+}
+
+// toolAliases preserves ordinary names while assigning distinct names to declarations that flatten to the same name.
+func toolAliases(tools []declared) map[ToolRef]string {
+	aliases := make(map[ToolRef]string, len(tools))
+	reserved := make(map[string]bool, len(tools))
+	for _, d := range tools {
+		name := qualifiedName(d.namespace, d.tool.Name)
+		reserved[name] = true
+		if d.ref().Namespace == "" || d.tool.Type == searchTool {
+			aliases[d.ref()] = name
+		}
+	}
+	used := make(map[string]bool, len(aliases))
+	for _, name := range aliases {
+		used[name] = true
+	}
+	for _, d := range tools {
+		ref := d.ref()
+		if _, ok := aliases[ref]; ok {
+			continue
+		}
+		base := qualifiedName(ref.Namespace, ref.Name)
+		name := base
+		if used[name] {
+			for n := 2; ; n++ {
+				suffix := "_" + strconv.Itoa(n)
+				name = base[:min(len(base), 64-len(suffix))] + suffix
+				if !reserved[name] && !used[name] {
+					break
+				}
+			}
+		}
+		used[name] = true
+		aliases[ref] = name
+	}
+	return aliases
+}
+
+func toolAlias(aliases map[ToolRef]string, namespace, name string) string {
+	if namespace == defaultNamespace {
+		namespace = ""
+	}
+	if alias, ok := aliases[ToolRef{Namespace: namespace, Name: name}]; ok {
+		return alias
+	}
+	return qualifiedName(namespace, name)
+}
+
 // declaredTools reads the tools the client offers: top-level ones and those in namespaces, those declared in the
 // input history (Responses Lite), and those a tool search found earlier in the conversation. Codex puts its own
 // tools in the "functions" namespace and each MCP server's tools in a namespace of their own. A later declaration
 // of the same tool replaces an earlier one.
 func declaredTools(topLevel []Tool, items []Item) []declared {
 	var tools []declared
-	positions := map[string]int{}
+	positions := map[ToolRef]int{}
 	add := func(namespace string, tool Tool) {
 		if tool.Type == searchTool {
 			tool.Name = searchTool
@@ -169,7 +227,7 @@ func declaredTools(topLevel []Tool, items []Item) []declared {
 		if tool.Name == "" || (tool.Type != "function" && tool.Type != "custom" && tool.Type != searchTool) {
 			return
 		}
-		key := qualifiedName(namespace, tool.Name)
+		key := (declared{namespace, tool}).ref()
 		if position, ok := positions[key]; ok {
 			tools[position] = declared{namespace, tool}
 			return
@@ -218,7 +276,7 @@ func inputItems(raw json.RawMessage) ([]Item, error) {
 // messages builds the chat history. The instructions and the leading system or developer messages become one
 // system message: several chat templates (Qwen's among them) accept a system message only at the start. A
 // developer message later in the conversation is passed as a user message for the same reason.
-func messages(instructions string, items []Item) []provider.Message {
+func messages(instructions string, items []Item, aliases map[ToolRef]string) []provider.Message {
 	system := []string{}
 	if s := strings.TrimSpace(instructions); s != "" {
 		system = append(system, s)
@@ -278,7 +336,7 @@ func messages(instructions string, items []Item) []provider.Message {
 			}
 		case "function_call", "custom_tool_call", "tool_search_call":
 			leading = false
-			name, args := qualifiedName(it.Namespace, it.Name), callArguments(it.Arguments)
+			name, args := toolAlias(aliases, it.Namespace, it.Name), callArguments(it.Arguments)
 			switch kind {
 			case "custom_tool_call":
 				args = string(mustJSON(map[string]string{customInput: it.Input}))
@@ -302,7 +360,7 @@ func messages(instructions string, items []Item) []provider.Message {
 			// The tools found are offered from here on (declaredTools); the model reads which they are.
 			leading = false
 			flush()
-			out = append(out, provider.Message{Role: "tool", ToolCallID: it.CallID, Content: provider.Text(foundTools(it.Tools))})
+			out = append(out, provider.Message{Role: "tool", ToolCallID: it.CallID, Content: provider.Text(foundTools(it.Tools, aliases))})
 		default:
 			// reasoning, web search calls and other hosted items: a chat model cannot use them.
 		}
@@ -365,10 +423,10 @@ func callArguments(raw json.RawMessage) string {
 }
 
 // foundTools tells the model which tools a tool search made available, by the names it calls them with.
-func foundTools(found []Tool) string {
+func foundTools(found []Tool, aliases map[ToolRef]string) string {
 	var lines []string
 	for _, d := range declaredTools(found, nil) {
-		line := qualifiedName(d.namespace, d.tool.Name)
+		line := toolAlias(aliases, d.namespace, d.tool.Name)
 		if desc := strings.TrimSpace(d.tool.Description); desc != "" {
 			line += ": " + strings.SplitN(desc, "\n", 2)[0]
 		}

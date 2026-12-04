@@ -48,13 +48,13 @@ type Stream struct {
 	namespaced map[string]ToolRef
 	search     bool
 	id         string
-	started  bool
-	thinking strings.Builder
-	text     strings.Builder
-	textOpen bool
-	calls    map[int]*toolCall
-	usage    map[string]int64
-	done     bool
+	started    bool
+	thinking   strings.Builder
+	text       strings.Builder
+	textOpen   bool
+	calls      map[int]*toolCall
+	usage      map[string]int64
+	done       bool
 	// Each output item gets its own output_index in the order it starts; -1 until it has one.
 	reasoningIndex, messageIndex, nextIndex int
 }
