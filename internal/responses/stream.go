@@ -11,8 +11,9 @@ import (
 type chatChunk struct {
 	ID      string `json:"id"`
 	Choices []struct {
-		Delta   chatMessage `json:"delta"`
-		Message chatMessage `json:"message"`
+		Delta        chatMessage `json:"delta"`
+		Message      chatMessage `json:"message"`
+		FinishReason string      `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
 		PromptTokens     int64 `json:"prompt_tokens"`
@@ -54,6 +55,8 @@ type Stream struct {
 	textOpen   bool
 	calls      map[int]*toolCall
 	usage      map[string]int64
+	// Why the answer is unfinished (`incomplete_details.reason`), when the model stopped before it was done.
+	incomplete string
 	done       bool
 	// Each output item gets its own output_index in the order it starts; -1 until it has one.
 	reasoningIndex, messageIndex, nextIndex int
@@ -120,6 +123,7 @@ func (s *Stream) Chunk(data []byte) []Event {
 		s.usage = map[string]int64{"input_tokens": c.Usage.PromptTokens, "output_tokens": c.Usage.CompletionTokens, "total_tokens": c.Usage.PromptTokens + c.Usage.CompletionTokens}
 	}
 	for _, choice := range c.Choices {
+		s.stopped(choice.FinishReason)
 		d := choice.Delta
 		if t := d.thought(); t != "" {
 			// Codex drops reasoning text for an item it has not been told about, so the item is added first.
@@ -163,11 +167,39 @@ func (s *Stream) Finish() []Event {
 	}
 	s.done = true
 	out := s.Items()
-	response := map[string]any{"id": s.id, "status": "completed"}
+	response := s.ending()
+	response["id"] = s.id
 	if s.usage != nil {
 		response["usage"] = s.usage
 	}
-	return append(out, event("response.completed", map[string]any{"response": response}))
+	return append(out, event("response."+response["status"].(string), map[string]any{"response": response}))
+}
+
+// stopped notes why the model stopped. Only a stop that leaves the answer unfinished matters: running out of output
+// tokens, or the provider's content filter.
+func (s *Stream) stopped(finishReason string) {
+	switch finishReason {
+	case "length":
+		s.incomplete = "max_output_tokens"
+	case "content_filter":
+		s.incomplete = "content_filter"
+	}
+}
+
+// ending is how the response ends: completed, or incomplete with the reason. Codex tells the person an incomplete
+// response was cut off rather than taking it as the whole answer.
+func (s *Stream) ending() map[string]any {
+	if s.incomplete == "" {
+		return map[string]any{"status": "completed"}
+	}
+	return map[string]any{"status": "incomplete", "incomplete_details": map[string]any{"reason": s.incomplete}}
+}
+
+func (s *Stream) itemStatus() string {
+	if s.incomplete != "" {
+		return "incomplete"
+	}
+	return "completed"
 }
 
 // Items are the `response.output_item.done` events for the answer so far, in output_index order: the reasoning and
@@ -209,7 +241,7 @@ func (s *Stream) reasoningItem() map[string]any {
 }
 
 func (s *Stream) messageItem() map[string]any {
-	return map[string]any{"id": s.messageID(), "type": "message", "role": "assistant", "status": "completed",
+	return map[string]any{"id": s.messageID(), "type": "message", "role": "assistant", "status": s.itemStatus(),
 		"content": []any{map[string]any{"type": "output_text", "text": s.text.String(), "annotations": []any{}}}}
 }
 
@@ -261,6 +293,7 @@ func FromCompletion(raw []byte, t Translation, responseID string) ([]byte, error
 	}
 	s := NewStream(t, responseID)
 	for _, choice := range c.Choices {
+		s.stopped(choice.FinishReason)
 		m := choice.Message
 		s.thinking.WriteString(m.thought())
 		if m.Content != "" {
@@ -284,7 +317,8 @@ func FromCompletion(raw []byte, t Translation, responseID string) ([]byte, error
 	if output == nil {
 		output = []any{}
 	}
-	response := map[string]any{"id": responseID, "object": "response", "status": "completed", "output": output}
+	response := s.ending()
+	response["id"], response["object"], response["output"] = responseID, "response", output
 	if c.Usage != nil {
 		response["usage"] = map[string]int64{"input_tokens": c.Usage.PromptTokens, "output_tokens": c.Usage.CompletionTokens, "total_tokens": c.Usage.PromptTokens + c.Usage.CompletionTokens}
 	}

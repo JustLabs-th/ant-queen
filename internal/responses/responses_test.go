@@ -202,6 +202,62 @@ func TestAnErrorInTheStreamFailsTheResponse(t *testing.T) {
 	}
 }
 
+// A model that runs out of output tokens stops with finish_reason "length". Reporting that as completed made Codex
+// end the turn on a cut-off answer, or on none when the budget went to thinking, without saying why.
+func TestAnAnswerCutOffByTheTokenLimitIsIncomplete(t *testing.T) {
+	s := NewStream(Translation{}, "resp_1")
+	var events []Event
+	for _, chunk := range []string{
+		`{"choices":[{"delta":{"reasoning":"Thinking at length"},"finish_reason":null}]}`,
+		`{"choices":[{"delta":{"content":"The answer is"},"finish_reason":"length"}]}`,
+		`[DONE]`,
+	} {
+		events = append(events, s.Chunk([]byte(chunk))...)
+	}
+	last := events[len(events)-1]
+	if last.Type != "response.incomplete" {
+		t.Fatalf("ends with %s: %s", last.Type, types(events))
+	}
+	var done struct {
+		Response map[string]any `json:"response"`
+	}
+	_ = json.Unmarshal(last.Data, &done)
+	details, _ := done.Response["incomplete_details"].(map[string]any)
+	if done.Response["status"] != "incomplete" || details["reason"] != "max_output_tokens" {
+		t.Errorf("%v", done.Response)
+	}
+	var message struct {
+		Item map[string]any `json:"item"`
+	}
+	_ = json.Unmarshal(events[len(events)-2].Data, &message)
+	if message.Item["type"] != "message" || message.Item["status"] != "incomplete" {
+		t.Errorf("the cut-off message: %v", message.Item)
+	}
+}
+
+func TestAnAnswerThatStopsOnItsOwnIsCompleted(t *testing.T) {
+	s := NewStream(Translation{}, "resp_1")
+	s.Chunk([]byte(`{"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}`))
+	if got := types(s.Chunk([]byte(`[DONE]`))); got != "response.output_item.done,response.completed" {
+		t.Fatalf("%s", got)
+	}
+}
+
+func TestAWholeCompletionCutOffByTheTokenLimitIsIncomplete(t *testing.T) {
+	b, e := FromCompletion([]byte(`{"choices":[{"message":{"role":"assistant","content":"The answer is"},"finish_reason":"length"}]}`), Translation{}, "resp_9")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var r struct {
+		Status  string            `json:"status"`
+		Details map[string]string `json:"incomplete_details"`
+	}
+	_ = json.Unmarshal(b, &r)
+	if r.Status != "incomplete" || r.Details["reason"] != "max_output_tokens" {
+		t.Fatalf("%s", b)
+	}
+}
+
 func TestAWholeCompletionBecomesAResponseObject(t *testing.T) {
 	b, e := FromCompletion([]byte(`{"id":"x","choices":[{"message":{"role":"assistant","content":"Hello","tool_calls":[{"id":"c1","type":"function","function":{"name":"shell","arguments":"{}"}}]}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`), Translation{}, "resp_9")
 	if e != nil {
