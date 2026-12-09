@@ -7,7 +7,8 @@ x-backend: &backend
     context: ..
     dockerfile: deploy/Dockerfile.gateway
   environment:
-    DATABASE_URL: postgres://gateway:gateway@postgres:5432/gateway?sslmode=disable
+    # Plain connection: Postgres is reachable only on this stack's own network.
+    DATABASE_URL: postgres://gateway:${POSTGRES_PASSWORD}@postgres:5432/gateway?sslmode=disable
     REDIS_URL: redis://redis:6379/0
     GATEWAY_ENCRYPTION_KEY: ${GATEWAY_ENCRYPTION_KEY:?Set GATEWAY_ENCRYPTION_KEY in .env}
     GATEWAY_LISTEN: 0.0.0.0:8080
@@ -37,7 +38,9 @@ services:
     image: postgres:17-bookworm
     environment:
       POSTGRES_USER: gateway
-      POSTGRES_PASSWORD: gateway
+      # An existing data volume keeps the password it was created with ("gateway" before this was set here):
+      # use that one, or the gateway cannot connect.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: gateway
     volumes:
       - postgres:/var/lib/postgresql/data
@@ -97,6 +100,11 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.web
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/admin').then(r=>process.exit(r.status<500?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 volumes:
   postgres:
   redis:
