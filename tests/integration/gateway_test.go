@@ -559,3 +559,39 @@ func TestSettlementIsIdempotentAndRecoveryChargesUnknown(t *testing.T) {
 		t.Fatal(recovered)
 	}
 }
+
+// A caller without a valid key is refused on the record, but what it sent is not kept: no quota applies
+// before the key is known, so keeping it would let anyone fill the capture store.
+func TestRejectedCallerBodyIsNotCaptured(t *testing.T) {
+	f := newFixture(t, nil)
+	body := chat("fast", false)
+	_, _, h := f.call("POST", "/v1/chat/completions", "bad-key", body, false)
+	if sent := f.clientRequest(f.waitRequest(h.Get("X-Request-ID"), "rejected")); len(sent) != 0 {
+		t.Fatalf("a rejected caller's body was kept: %q", sent)
+	}
+	_, _, h = f.call("POST", "/v1/chat/completions", f.token, body, false)
+	if sent := f.clientRequest(f.waitRequest(h.Get("X-Request-ID"), "completed")); string(sent) != body {
+		t.Fatalf("an authenticated request's body must be kept: %q", sent)
+	}
+}
+
+// clientRequest is the request body captured for r, opened.
+func (f *fixture) clientRequest(r store.Request) []byte {
+	f.t.Helper()
+	events, e := store.Events(context.Background(), f.rt.Store.DB, r.ID)
+	if e != nil {
+		f.t.Fatal(e)
+	}
+	for _, v := range events {
+		if v.Stage != "client_request" {
+			continue
+		}
+		b, e := f.rt.Store.OpenCapture(v.Payload, r.ID, r.Encrypted)
+		if e != nil {
+			f.t.Fatal(e)
+		}
+		return b
+	}
+	f.t.Fatal("no client_request captured")
+	return nil
+}
