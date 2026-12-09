@@ -62,23 +62,11 @@ func (w *Worker) Tick(ctx context.Context) error {
 			return e
 		}
 	}
-	for i := 0; i < 25; i++ {
-		ok, e := w.archiveOne(ctx)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			break
-		}
+	if e = drain(ctx, w.archiveOne); e != nil {
+		return e
 	}
-	for i := 0; i < 25; i++ {
-		ok, e := w.expireOne(ctx)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			break
-		}
+	if e = drain(ctx, w.expireOne); e != nil {
+		return e
 	}
 	if _, e = w.Store.DB.Exec(ctx, `DELETE FROM sessions WHERE expires_at<now()`); e != nil {
 		return e
@@ -86,6 +74,21 @@ func (w *Worker) Tick(ctx context.Context) error {
 	_, e = w.Store.DB.Exec(ctx, `DELETE FROM logout_tokens WHERE seen_at<now()-interval '10 minutes'`)
 	return e
 }
+
+// drain repeats a one-request step until nothing is left, so a tick clears the whole backlog: a fixed number per
+// tick falls behind for good once traffic is faster, and captures then outlive their retention.
+func drain(ctx context.Context, step func(context.Context) (bool, error)) error {
+	for {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		more, e := step(ctx)
+		if e != nil || !more {
+			return e
+		}
+	}
+}
+
 func (w *Worker) archiveOne(ctx context.Context) (bool, error) {
 	tx, e := w.Store.DB.Begin(ctx)
 	if e != nil {

@@ -479,15 +479,12 @@ func (a *Admin) PutModel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &m) {
 		return
 	}
-	c := a.Config
 	providers, _, e := a.providerMap(r.Context())
 	if e != nil {
 		http.Error(w, "providers unavailable", 503)
 		return
 	}
-	c.Providers = providers
-	c.Models = map[string]config.Model{name: m}
-	if c.Validate() != nil || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
+	if config.ValidateModel(name, m, providers) != nil {
 		http.Error(w, "invalid model configuration", 400)
 		return
 	}
@@ -669,6 +666,22 @@ func (a *Admin) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+// SignOutUser ends every sign-in of a person, browser and tools alike, for when someone leaves or a device is lost.
+func (a *Admin) SignOutUser(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !a.audit(w, r, "user.sign_out", id) {
+		return
+	}
+	switch e := a.Store.SignOut(r.Context(), id); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case e != nil:
+		http.Error(w, "sign-out failed; try again", 503)
+	default:
+		w.WriteHeader(204)
+	}
 }
 
 // Settings returns the gateway-wide settings: the values set in the Admin UI next to the

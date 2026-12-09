@@ -263,7 +263,7 @@ func (a *Auth) BackchannelLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid logout token", 400)
 		return
 	}
-	replayed, e := a.endSessions(r.Context(), tok.Issuer, tok.Subject, c.JTI)
+	replayed, e := a.Store.LogoutSubject(r.Context(), tok.Issuer, tok.Subject, store.Hash(tok.Issuer+"|"+c.JTI))
 	if e != nil {
 		http.Error(w, "logout unavailable", 503)
 		return
@@ -274,26 +274,4 @@ func (a *Auth) BackchannelLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.Store.Audit(r.Context(), "idp", "auth.backchannel_logout", store.Hash(tok.Subject)[:12], store.ID())
 	w.WriteHeader(http.StatusOK)
-}
-
-// endSessions records the logout token's jti and deletes the subject's sessions
-// in one transaction, so a failed attempt leaves the jti free for the IdP's retry.
-// It reports replayed when the jti was already used.
-func (a *Auth) endSessions(ctx context.Context, issuer, subject, jti string) (replayed bool, err error) {
-	tx, err := a.Store.DB.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `INSERT INTO logout_tokens(jti_hash) VALUES($1) ON CONFLICT DO NOTHING`, store.Hash(issuer+"|"+jti))
-	if err != nil {
-		return false, err
-	}
-	if tag.RowsAffected() == 0 {
-		return true, nil
-	}
-	if _, err = tx.Exec(ctx, `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE issuer=$1 AND subject=$2)`, issuer, subject); err != nil {
-		return false, err
-	}
-	return false, tx.Commit(ctx)
 }

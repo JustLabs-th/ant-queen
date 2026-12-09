@@ -559,3 +559,73 @@ func TestSettlementIsIdempotentAndRecoveryChargesUnknown(t *testing.T) {
 		t.Fatal(recovered)
 	}
 }
+
+// A caller without a valid key is refused on the record, but what it sent is not kept: no quota applies
+// before the key is known, so keeping it would let anyone fill the capture store.
+func TestRejectedCallerBodyIsNotCaptured(t *testing.T) {
+	f := newFixture(t, nil)
+	body := chat("fast", false)
+	_, _, h := f.call("POST", "/v1/chat/completions", "bad-key", body, false)
+	if sent := f.clientRequest(f.waitRequest(h.Get("X-Request-ID"), "rejected")); len(sent) != 0 {
+		t.Fatalf("a rejected caller's body was kept: %q", sent)
+	}
+	_, _, h = f.call("POST", "/v1/chat/completions", f.token, body, false)
+	if sent := f.clientRequest(f.waitRequest(h.Get("X-Request-ID"), "completed")); string(sent) != body {
+		t.Fatalf("an authenticated request's body must be kept: %q", sent)
+	}
+}
+
+// clientRequest is the request body captured for r, opened.
+func (f *fixture) clientRequest(r store.Request) []byte {
+	f.t.Helper()
+	events, e := store.Events(context.Background(), f.rt.Store.DB, r.ID)
+	if e != nil {
+		f.t.Fatal(e)
+	}
+	for _, v := range events {
+		if v.Stage != "client_request" {
+			continue
+		}
+		b, e := f.rt.Store.OpenCapture(v.Payload, r.ID, r.Encrypted)
+		if e != nil {
+			f.t.Fatal(e)
+		}
+		return b
+	}
+	f.t.Fatal("no client_request captured")
+	return nil
+}
+
+// One tick archives and then expires a backlog larger than any fixed batch, so retention holds under load.
+func TestWorkerTickClearsTheWholeBacklog(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	const backlog = 120
+	for i := 0; i < backlog; i++ {
+		id := store.ID()
+		if e := f.rt.Store.Start(ctx, store.Request{ID: id, KeyID: &f.key.ID}, []byte(`{}`), 30); e != nil {
+			t.Fatal(e)
+		}
+		if e := f.rt.Store.Finish(ctx, store.Request{ID: id, State: "completed", Status: 200, UsageStatus: "reported"}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	w := app.Worker{Store: f.rt.Store, Archive: f.rt.Archive, Config: f.c}
+	if e := w.Tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	var waiting int
+	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM requests WHERE finished_at IS NOT NULL AND archive_key IS NULL`).Scan(&waiting); e != nil || waiting != 0 {
+		t.Fatalf("%d requests still to archive after one tick (%v)", waiting, e)
+	}
+	if _, e := f.rt.Store.DB.Exec(ctx, `UPDATE requests SET expires_at=now()-interval '1 second'`); e != nil {
+		t.Fatal(e)
+	}
+	if e := w.Tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	var kept int
+	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM requests WHERE finished_at IS NOT NULL`).Scan(&kept); e != nil || kept != 0 {
+		t.Fatalf("%d requests kept past retention after one tick (%v)", kept, e)
+	}
+}

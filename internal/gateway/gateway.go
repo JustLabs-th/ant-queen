@@ -264,7 +264,13 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	if found {
 		record.Provider = model.Provider
 	}
-	if e := g.Store.Start(ctx, record, raw, g.Config.Capture.RetentionDays); e != nil {
+	// A caller without a valid key gets its refusal on record, not its body: no quota applies before the key is
+	// known, so keeping what anyone sends would let anyone fill the capture store.
+	kept := raw
+	if keyErr != nil {
+		kept = nil
+	}
+	if e := g.Store.Start(ctx, record, kept, g.Config.Capture.RetentionDays); e != nil {
 		writeError(w, 503, "capture_unavailable", "Request logging is unavailable")
 		return
 	}
