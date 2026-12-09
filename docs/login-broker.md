@@ -32,8 +32,13 @@ tool                          queen                              browser / ident
  | POST /auth/token (polling)   |                                   |
  |----------------------------->| authorization_pending ... then access + refresh token
  | Authorization: Bearer qa_... |
- |----------------------------->| /v1/*, /v1/link/*, /admin/api/*: looked up in login_tokens
+ |----------------------------->| /v1/*, /v1/link/*: looked up in login_tokens
 ```
+
+A tool's token does not open the admin console (`/admin/api/*` answers 403): the console needs a browser
+sign-in, so a token kept in a desktop keychain cannot change providers or roles. A sign-in lasts at most 30 days
+from approval however often it is refreshed, and back-channel logout or an Owner's "Sign out everywhere" ends it
+at once.
 
 Standards: RFC 8628 (device authorization grant) for the endpoints and error codes, RFC 6749 for refresh.
 

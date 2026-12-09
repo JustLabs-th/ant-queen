@@ -60,14 +60,14 @@ func TestBackchannelLogoutEndsToolSignIns(t *testing.T) {
 	m := newOIDCMock(t)
 	f := deviceFixture(t, m)
 	_, access, refresh := signInTool(t, f, m)
-	if code, _, _ := f.call("GET", "/admin/api/me", access, "", false); code != 200 {
+	if code, _, _ := f.call("GET", "/v1/client-config", access, "", false); code != 200 {
 		t.Fatalf("tool token before logout: %d", code)
 	}
 	logout := m.sign(t, map[string]any{"sub": "user-1", "jti": fmt.Sprintf("j-%d", time.Now().UnixNano()), "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}})
 	if code, body := postForm(t, http.DefaultClient, f.server.URL+"/auth/backchannel-logout", url.Values{"logout_token": {logout}}); code != 200 {
 		t.Fatalf("backchannel logout: %d %s", code, body)
 	}
-	if code, _, _ := f.call("GET", "/admin/api/me", access, "", false); code != 401 {
+	if code, _, _ := f.call("GET", "/v1/client-config", access, "", false); code != 401 {
 		t.Fatalf("tool access token after logout: %d", code)
 	}
 	if code, _, _ := f.call("POST", "/v1/chat/completions", access, chat("fast", false), false); code != 401 {
@@ -122,8 +122,8 @@ func TestOwnerSignsPersonOutEverywhere(t *testing.T) {
 		t.Fatal(e)
 	}
 	owner := m.sign(t, map[string]any{"sub": "olivia", "email": "olivia@example.test", "groups": []string{"org-owners"}})
-	viewer := access
-	if code, _, _ := f.call("POST", "/admin/api/users/"+userID+"/sign-out", viewer, "", false); code != 403 {
+	notOwner := m.sign(t, map[string]any{"sub": "victor", "email": "victor@example.test", "groups": []string{"/finance"}})
+	if code, _, _ := f.call("POST", "/admin/api/users/"+userID+"/sign-out", notOwner, "", false); code != 403 {
 		t.Fatalf("a non-owner must not sign people out: %d", code)
 	}
 	if code, b, _ := f.call("POST", "/admin/api/users/"+userID+"/sign-out", owner, "", false); code != 204 {
@@ -132,7 +132,7 @@ func TestOwnerSignsPersonOutEverywhere(t *testing.T) {
 	if code := consoleStatus(t, f, browser); code != 401 {
 		t.Fatalf("console session after sign-out: %d", code)
 	}
-	if code, _, _ := f.call("GET", "/admin/api/me", access, "", false); code != 401 {
+	if code, _, _ := f.call("GET", "/v1/client-config", access, "", false); code != 401 {
 		t.Fatalf("tool token after sign-out: %d", code)
 	}
 	if code := refreshTool(t, f, refresh); code != 400 {

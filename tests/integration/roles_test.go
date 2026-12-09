@@ -204,8 +204,9 @@ func TestConsoleAndToolAccessAreSeparate(t *testing.T) {
 		t.Fatalf("exchange: %d %v", code, out)
 	}
 	token := out["access_token"].(string)
-	if code, body, _ := f.call("GET", "/admin/api/me", token, "", false); code != 200 || !strings.Contains(string(body), `"role":"none"`) {
-		t.Fatalf("me: %d %s", code, body)
+	var role string
+	if e := f.rt.Store.DB.QueryRow(context.Background(), `SELECT role FROM users WHERE subject='tool-user'`).Scan(&role); e != nil || role != "none" {
+		t.Fatalf("console role: %q, %v", role, e)
 	}
 	if code, _, _ := f.call("GET", "/admin/api/requests", token, "", false); code != 403 {
 		t.Fatalf("a tool-only person must not reach the console API: %d", code)

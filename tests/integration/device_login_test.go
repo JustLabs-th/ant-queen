@@ -161,9 +161,13 @@ func TestDeviceLoginThroughQueen(t *testing.T) {
 		t.Fatalf("second exchange: %d %v", code, out)
 	}
 
-	// The token is who it says: a person with a read-only console role, and a model user under the policy.
-	if code, body, _ := f.call("GET", "/admin/api/me", access, "", false); code != 200 || !strings.Contains(string(body), `"role":"viewer"`) {
-		t.Fatalf("me: %d %s", code, body)
+	// The token is who it says: a model user under the policy. It is not a way into the console, even for a
+	// person whose role opens it in a browser.
+	if code, body, _ := f.call("GET", "/v1/client-config", access, "", false); code != 200 {
+		t.Fatalf("client config with a queen token: %d %s", code, body)
+	}
+	if code, _, _ := f.call("GET", "/admin/api/me", access, "", false); code != 403 {
+		t.Fatalf("a queen token on the console API: %d", code)
 	}
 	if code, body, _ := f.call("POST", "/v1/chat/completions", access, chat("fast", false), false); code != 200 {
 		t.Fatalf("model call with a queen token: %d %s", code, body)
@@ -184,13 +188,13 @@ func TestDeviceLoginThroughQueen(t *testing.T) {
 		t.Fatalf("refresh: %d %v", code, out)
 	}
 	access2 := out["access_token"].(string)
-	if code, _, _ := f.call("GET", "/admin/api/me", access, "", false); code != 401 {
+	if code, _, _ := f.call("GET", "/v1/client-config", access, "", false); code != 401 {
 		t.Fatalf("old access token after refresh: %d", code)
 	}
 	if code, _ := refreshed(refresh); code != 400 {
 		t.Fatalf("old refresh token after refresh: %d", code)
 	}
-	if code, _, _ := f.call("GET", "/admin/api/me", access2, "", false); code != 200 {
+	if code, _, _ := f.call("GET", "/v1/client-config", access2, "", false); code != 200 {
 		t.Fatalf("new access token: %d", code)
 	}
 
@@ -198,7 +202,7 @@ func TestDeviceLoginThroughQueen(t *testing.T) {
 	if code, _ := postForm(t, http.DefaultClient, f.server.URL+"/auth/revoke", url.Values{"token": {access2}}); code != 200 {
 		t.Fatalf("revoke: %d", code)
 	}
-	if code, _, _ := f.call("GET", "/admin/api/me", access2, "", false); code != 401 {
+	if code, _, _ := f.call("GET", "/v1/client-config", access2, "", false); code != 401 {
 		t.Fatalf("revoked token: %d", code)
 	}
 	// An expired token is refused too.
