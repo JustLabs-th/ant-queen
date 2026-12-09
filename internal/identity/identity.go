@@ -26,10 +26,11 @@ type Principal struct {
 	CanReadPayload bool   `json:"can_read_payload"`
 	AuthMode       string `json:"auth_mode"`
 	// External marks a principal with no row in users (such as a service token).
-	External bool     `json:"-"`
-	Groups   []string `json:"-"`
-	Client   string   `json:"-"` // OAuth client ("azp") of a service token
-	subject  string   // stable IdP identity for accounting, independent of users.id
+	External bool      `json:"-"`
+	Groups   []string  `json:"-"`
+	Client   string    `json:"-"` // OAuth client ("azp") of a service token
+	subject  string    // stable IdP identity for accounting, independent of users.id
+	expires  time.Time // when an identity provider's token ends; zero for other credentials
 }
 type contextKey struct{}
 
@@ -44,6 +45,8 @@ type Auth struct {
 	// live is the connection built from the settings saved in the Admin UI (see conn).
 	live atomic.Pointer[liveConn]
 	mu   sync.Mutex
+	// keys caches what identity provider tokens resolved to on /v1 (see KeyForToken).
+	keys keyCache
 }
 
 func New(ctx context.Context, c config.Config, s *store.Store) (*Auth, error) {
@@ -64,6 +67,12 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		p := Principal{ID: "anonymous", Role: RoleOwner, CanReadPayload: true, AuthMode: a.Config.Auth.Mode}
 		if raw, ok := bearerToken(r); ok && a.Config.Auth.Mode == "oidc" {
+			// A tool's sign-in (ant-drones, ant-worker) is for models and the worker link. Kept in a desktop
+			// keychain, it must not also open the console, where an Owner's could change providers and roles.
+			if strings.HasPrefix(raw, store.AccessTokenPrefix) {
+				http.Error(w, "an app's sign-in cannot open the admin console; sign in with a browser", http.StatusForbidden)
+				return
+			}
 			bp, e := a.BearerPrincipal(r.Context(), raw)
 			if e != nil {
 				http.Error(w, "invalid bearer token", 401)

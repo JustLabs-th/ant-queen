@@ -19,6 +19,8 @@ type Archive interface {
 	Put(context.Context, string, []byte) error
 	Get(context.Context, string) ([]byte, error)
 	Delete(context.Context, string) error
+	// Ready says why the archive cannot be used now, or returns nil.
+	Ready(context.Context) error
 }
 type Files struct{ Dir string }
 
@@ -71,6 +73,16 @@ func (f *Files) Put(ctx context.Context, k string, b []byte) error {
 	defer d.Close()
 	return d.Sync()
 }
+func (f *Files) Ready(context.Context) error {
+	info, e := os.Stat(f.Dir)
+	if e != nil {
+		return e
+	}
+	if !info.IsDir() {
+		return errors.New("the capture directory is not a directory")
+	}
+	return nil
+}
 func (f *Files) Get(ctx context.Context, k string) ([]byte, error) {
 	p, e := f.path(k)
 	if e != nil {
@@ -98,6 +110,16 @@ type S3 struct {
 func (s *S3) Put(ctx context.Context, k string, b []byte) error {
 	_, e := s.Client.PutObject(ctx, s.Bucket, k, bytes.NewReader(b), int64(len(b)), minio.PutObjectOptions{ContentType: "application/octet-stream"})
 	return e
+}
+func (s *S3) Ready(ctx context.Context) error {
+	ok, e := s.Client.BucketExists(ctx, s.Bucket)
+	if e != nil {
+		return e
+	}
+	if !ok {
+		return errors.New("the capture bucket does not exist")
+	}
+	return nil
 }
 func (s *S3) Get(ctx context.Context, k string) ([]byte, error) {
 	o, e := s.Client.GetObject(ctx, s.Bucket, k, minio.GetObjectOptions{})

@@ -93,7 +93,7 @@ func newFixture(t *testing.T, adjust func(*config.Config)) *fixture {
 	f.redis = miniredis.RunT(t)
 	f.up = httptest.NewServer(http.HandlerFunc(f.upstream))
 	t.Cleanup(f.up.Close)
-	f.c = config.Config{Listen: "127.0.0.1:0", PublicURL: "http://gateway.test", DatabaseURL: dsn, RedisURL: "redis://" + f.redis.Addr(), EncryptionKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), Auth: config.Auth{Mode: "disabled"}, MaxRequestBytes: 2 << 20, RequestTimeout: 3 * time.Second, HeaderTimeout: time.Second, Providers: map[string]config.Provider{"openai": {Type: "openai", BaseURL: f.up.URL + "/v1", APIKey: "upstream-secret"}, "anthropic": {Type: "anthropic", BaseURL: f.up.URL + "/v1", APIKey: "anthropic-secret"}}, Models: map[string]config.Model{"fast": {Provider: "openai", Model: "mock-openai", MaxInputTokens: 10000, MaxOutputTokens: 1000, InputUSDPerMillion: 1, OutputUSDPerMillion: 2}, "quality": {Provider: "anthropic", Model: "mock-claude", MaxInputTokens: 10000, MaxOutputTokens: 1000, InputUSDPerMillion: 1, OutputUSDPerMillion: 2}}, Capture: config.Capture{Storage: "filesystem", Directory: t.TempDir(), RetentionDays: 30, ArchiveAfter: time.Nanosecond}}
+	f.c = config.Config{Listen: "127.0.0.1:0", PublicURL: "http://gateway.test", DatabaseURL: dsn, RedisURL: "redis://" + f.redis.Addr(), EncryptionKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), Auth: config.Auth{Mode: "disabled"}, SignInPerMinute: 1000, MaxRequestBytes: 2 << 20, RequestTimeout: 3 * time.Second, HeaderTimeout: time.Second, Providers: map[string]config.Provider{"openai": {Type: "openai", BaseURL: f.up.URL + "/v1", APIKey: "upstream-secret"}, "anthropic": {Type: "anthropic", BaseURL: f.up.URL + "/v1", APIKey: "anthropic-secret"}}, Models: map[string]config.Model{"fast": {Provider: "openai", Model: "mock-openai", MaxInputTokens: 10000, MaxOutputTokens: 1000, InputUSDPerMillion: 1, OutputUSDPerMillion: 2}, "quality": {Provider: "anthropic", Model: "mock-claude", MaxInputTokens: 10000, MaxOutputTokens: 1000, InputUSDPerMillion: 1, OutputUSDPerMillion: 2}}, Capture: config.Capture{Storage: "filesystem", Directory: t.TempDir(), RetentionDays: 30, ArchiveAfter: time.Nanosecond}}
 	if adjust != nil {
 		adjust(&f.c)
 	}
@@ -519,6 +519,7 @@ func (brokenArchive) Get(context.Context, string) ([]byte, error) {
 	return nil, fmt.Errorf("unavailable")
 }
 func (brokenArchive) Delete(context.Context, string) error { return fmt.Errorf("unavailable") }
+func (brokenArchive) Ready(context.Context) error          { return fmt.Errorf("unavailable") }
 
 var _ capture.Archive = brokenArchive{}
 
@@ -627,5 +628,58 @@ func TestWorkerTickClearsTheWholeBacklog(t *testing.T) {
 	var kept int
 	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM requests WHERE finished_at IS NOT NULL`).Scan(&kept); e != nil || kept != 0 {
 		t.Fatalf("%d requests kept past retention after one tick (%v)", kept, e)
+	}
+}
+
+// Readiness covers the capture archive too: without it no request can be finished properly.
+func TestReadinessNeedsTheArchive(t *testing.T) {
+	f := newFixture(t, nil)
+	if status, b, _ := f.call("GET", "/readyz", "", "", false); status != 200 {
+		t.Fatalf("ready: %d %s", status, b)
+	}
+	if e := os.RemoveAll(f.c.Capture.Directory); e != nil {
+		t.Fatal(e)
+	}
+	if status, _, _ := f.call("GET", "/readyz", "", "", false); status != 503 {
+		t.Fatalf("without the archive directory: %d", status)
+	}
+}
+
+// A stream keeps each frame and what the client was sent in one round trip: in order, sealed like the rest of
+// the request, and refused once the request has finished.
+func TestCaptureEventsKeepsOrderAndStopsAtFinish(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	id := store.ID()
+	if e := f.rt.Store.Start(ctx, store.Request{ID: id, KeyID: &f.key.ID}, []byte(`{}`), 30); e != nil {
+		t.Fatal(e)
+	}
+	encrypted, e := f.rt.Store.CaptureMode(ctx, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	sent := []store.CaptureEvent{{Stage: "upstream_response_event", Payload: []byte("one")}, {Stage: "client_response_event", Payload: []byte("two")}, {Stage: "upstream_response_event", Payload: []byte("three")}}
+	if e = f.rt.Store.CaptureEvents(ctx, id, "", encrypted, sent...); e != nil {
+		t.Fatal(e)
+	}
+	events, e := store.Events(ctx, f.rt.Store.DB, id)
+	if e != nil || len(events) != 4 {
+		t.Fatalf("events: %d, %v", len(events), e)
+	}
+	for i, want := range sent {
+		got := events[i+1]
+		opened, e := f.rt.Store.OpenCapture(got.Payload, id, encrypted)
+		if e != nil || got.Stage != want.Stage || string(opened) != string(want.Payload) {
+			t.Fatalf("event %d: %s %q (%v), want %s %q", i, got.Stage, opened, e, want.Stage, want.Payload)
+		}
+		if encrypted && string(got.Payload) == string(want.Payload) {
+			t.Fatalf("event %d is stored in the clear although capture is encrypted", i)
+		}
+	}
+	if e = f.rt.Store.Finish(ctx, store.Request{ID: id, State: "completed", UsageStatus: "reported"}); e != nil {
+		t.Fatal(e)
+	}
+	if f.rt.Store.CaptureEvents(ctx, id, "", encrypted, sent[0]) == nil {
+		t.Fatal("a finished request must not take more events")
 	}
 }

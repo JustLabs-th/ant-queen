@@ -65,11 +65,12 @@ type Gateway struct {
 
 func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Registry) *Gateway {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = providerDialer().DialContext
 	t.ResponseHeaderTimeout = c.HeaderTimeout
 	t.MaxIdleConns = 200
 	t.MaxIdleConnsPerHost = 100
 	t.MaxConnsPerHost = 200
-	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(t), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(metadataGuard{t}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	g.Mail = NewMailSource(c.Email, s)
 	g.Requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "gateway_requests_total", Help: "Inference requests by outcome."}, []string{"state"})
 	g.Latency = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_request_duration_seconds", Help: "Total inference request duration.", Buckets: []float64{.1, .5, 1, 5, 15, 60, 180, 600}})
@@ -474,56 +475,70 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			fail(502, "invalid_upstream_response", "Provider did not return an event stream")
 			return
 		}
+		encrypted, modeErr := g.Store.CaptureMode(ctx, rid)
+		if modeErr != nil {
+			fail(503, "capture_unavailable", "Response logging is unavailable")
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Accel-Buffering", "no")
 		record.Status = 200
 		firstWrite := true
 		converter := provider.AnthropicStream{Model: request.Model, IncludeUsage: request.StreamOptions != nil && request.StreamOptions.IncludeUsage}
-		streamReader := &io.LimitedReader{R: resp.Body, N: 32<<20 + 1}
-		e = provider.ReadSSE(streamReader, func(frame []byte) error {
-			if e := g.Store.Capture(ctx, rid, aid, "upstream_response_event", frame); e != nil {
-				return e
-			}
-			out := frame
+		// convert turns one upstream frame into what the client is sent (nothing for some frames), noting usage
+		// and the end of the stream on the way.
+		convert := func(frame []byte) ([]byte, error) {
 			if p.Type == "anthropic" {
-				var err error
-				out, err = converter.Convert(frame)
+				out, err := converter.Convert(frame)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				u = provider.Usage{Input: converter.Input, Output: converter.Output, Known: converter.Known}
 				streamDone = converter.Done
-			} else {
-				data := provider.SSEData(frame)
-				if bytes.Equal(data, []byte("[DONE]")) {
-					streamDone = true
-				} else if len(data) > 0 {
-					var v map[string]json.RawMessage
-					if json.Unmarshal(data, &v) != nil {
-						return errors.New("invalid upstream SSE JSON")
-					}
-					if _, ok := v["error"]; ok {
-						return errors.New("upstream SSE error")
-					}
-					parsed := provider.ParseUsage(data, "openai")
-					if parsed.Known {
-						u = parsed
-					}
-					if _, ok := v["model"]; ok {
-						v["model"], _ = json.Marshal(request.Model)
-						normalized, err := json.Marshal(v)
-						if err != nil {
-							return err
-						}
-						out = append(append([]byte("data: "), normalized...), []byte("\n\n")...)
-					}
-				}
+				return out, nil
 			}
-			if len(out) == 0 {
-				return nil
+			data := provider.SSEData(frame)
+			if bytes.Equal(data, []byte("[DONE]")) {
+				streamDone = true
+				return frame, nil
 			}
-			if e := g.Store.Capture(ctx, rid, aid, "client_response_event", out); e != nil {
+			if len(data) == 0 {
+				return frame, nil
+			}
+			var v map[string]json.RawMessage
+			if json.Unmarshal(data, &v) != nil {
+				return nil, errors.New("invalid upstream SSE JSON")
+			}
+			if _, ok := v["error"]; ok {
+				return nil, errors.New("upstream SSE error")
+			}
+			if parsed := provider.ParseUsage(data, "openai"); parsed.Known {
+				u = parsed
+			}
+			if _, ok := v["model"]; !ok {
+				return frame, nil
+			}
+			v["model"], _ = json.Marshal(request.Model)
+			normalized, err := json.Marshal(v)
+			if err != nil {
+				return nil, err
+			}
+			return append(append([]byte("data: "), normalized...), []byte("\n\n")...), nil
+		}
+		streamReader := &io.LimitedReader{R: resp.Body, N: 32<<20 + 1}
+		e = provider.ReadSSE(streamReader, func(frame []byte) error {
+			out, convertErr := convert(frame)
+			// The frame and what the client is sent are kept together, in one round trip, before the client
+			// sees anything; a frame that cannot be converted is still kept.
+			events := []store.CaptureEvent{{Stage: "upstream_response_event", Payload: frame}}
+			if convertErr == nil && len(out) > 0 {
+				events = append(events, store.CaptureEvent{Stage: "client_response_event", Payload: out})
+			}
+			if e := g.Store.CaptureEvents(ctx, rid, aid, encrypted, events...); e != nil {
 				return e
+			}
+			if convertErr != nil || len(out) == 0 {
+				return convertErr
 			}
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 			if _, e := w.Write(out); e != nil {

@@ -37,12 +37,18 @@ type Config struct {
 	Email *mailer.Config `yaml:"email" json:"email"`
 	// Link configures the worker link (docs/worker-link.md).
 	Link Link `yaml:"link" json:"link"`
+	// TrustForwarded takes a client's address from the X-Forwarded-For header the nearest proxy added: set it
+	// when queen is behind a reverse proxy, never when clients reach it directly (they could then pick any
+	// address). The address limits sign-in traffic (SignInPerMinute) and is shown as a worker's "last seen from".
+	TrustForwarded bool `yaml:"trust_forwarded" json:"trust_forwarded"`
+	// SignInPerMinute is how many requests one client address may make in a minute to each endpoint that works
+	// before anyone is authenticated (sign-in, tokens, worker enrolment). Default 120.
+	SignInPerMinute int `yaml:"sign_in_per_minute" json:"sign_in_per_minute"`
 }
 
 // Link settings for the relay between ant-drones and ant-worker.
 type Link struct {
-	// TrustForwarded reads a worker's address from X-Forwarded-For (set it when queen is behind a proxy).
-	// The address is only shown to Admins as "last seen from"; no decision depends on it.
+	// TrustForwarded is the older place of the top-level trust_forwarded, still read: either turns it on.
 	TrustForwarded bool `yaml:"trust_forwarded" json:"trust_forwarded"`
 }
 type Auth struct {
@@ -118,20 +124,42 @@ type Connectors struct {
 // space (which holds the cloud metadata services that hand out credentials) and the metadata
 // addresses that sit elsewhere. A range for a private network is meant to open that network, not
 // these, and a range such as 0.0.0.0/0 or 169.254.0.0/16 would switch the SSRF policy off.
-var neverAllowed = func() []netip.Prefix {
-	var out []netip.Prefix
-	for _, p := range []string{
-		"0.0.0.0/8", "127.0.0.0/8", "::/128", "::1/128",
-		"169.254.0.0/16", "fe80::/10", // link-local, including 169.254.169.254 and the ECS task endpoint
-		"fd00:ec2::/32",      // AWS IPv6 metadata
-		"168.63.129.16/32",   // Azure WireServer / metadata
-		"100.100.100.200/32", // Alibaba Cloud metadata
-		"192.0.0.192/32",     // Oracle Cloud metadata (older)
-	} {
-		out = append(out, netip.MustParsePrefix(p))
+var neverAllowed = append(prefixes(
+	"0.0.0.0/8", "127.0.0.0/8", "::/128", "::1/128",
+	"169.254.0.0/16", "fe80::/10", // link-local, including 169.254.169.254 and the ECS task endpoint
+), cloudMetadata...)
+
+// cloudMetadata are the metadata services that hand out a cloud machine's credentials and sit outside
+// link-local space.
+var cloudMetadata = prefixes(
+	"fd00:ec2::/32",      // AWS IPv6 metadata
+	"168.63.129.16/32",   // Azure WireServer / metadata
+	"100.100.100.200/32", // Alibaba Cloud metadata
+	"192.0.0.192/32",     // Oracle Cloud metadata (older)
+)
+
+func prefixes(cidrs ...string) []netip.Prefix {
+	out := make([]netip.Prefix, len(cidrs))
+	for i, c := range cidrs {
+		out[i] = netip.MustParsePrefix(c)
 	}
 	return out
-}()
+}
+
+// IsMetadataAddress says whether ip is link-local (where most cloud metadata services sit) or another known
+// metadata address. Nothing the gateway sends credentials to, a provider or a connector, belongs there.
+func IsMetadataAddress(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	for _, p := range cloudMetadata {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
 
 // ForbiddenCIDR says why p may not be listed in connectors.allowed_cidrs, or returns "".
 func ForbiddenCIDR(p netip.Prefix) string {
@@ -192,6 +220,10 @@ func Load(path string) (Config, error) {
 	}
 	if c.Listen == "" {
 		c.Listen = "127.0.0.1:8080"
+	}
+	c.TrustForwarded = c.TrustForwarded || c.Link.TrustForwarded
+	if c.SignInPerMinute == 0 {
+		c.SignInPerMinute = 120
 	}
 	if c.Auth.GroupsClaim == "" {
 		c.Auth.GroupsClaim = "groups"
@@ -288,6 +320,9 @@ func (c Config) Validate() error {
 	k, e := base64.StdEncoding.DecodeString(c.EncryptionKey)
 	if e != nil || len(k) != 32 {
 		return errors.New("encryption_key must be base64 encoded 32 bytes")
+	}
+	if c.SignInPerMinute < 1 {
+		return errors.New("sign_in_per_minute must be at least 1")
 	}
 	if c.MaxRequestBytes < 1 || c.RequestTimeout < time.Second || c.HeaderTimeout < time.Second || c.MaxRetries < 0 || c.MaxRetries > 2 {
 		return errors.New("invalid request limits")

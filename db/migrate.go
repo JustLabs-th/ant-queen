@@ -26,6 +26,27 @@ func Migrate(ctx context.Context, dsn string) error {
 }
 
 func migrate(ctx context.Context, dsn string, files fs.FS) error {
+	return withProvider(dsn, files, func(p *goose.Provider) error {
+		_, err := p.Up(ctx)
+		return err
+	})
+}
+
+// Pending says whether this build has migrations the database has not run, so a gateway or worker started ahead
+// of the migrate job can refuse to work on a schema it does not match.
+func Pending(ctx context.Context, dsn string) (bool, error) {
+	return pending(ctx, dsn, migrationsFS())
+}
+
+func pending(ctx context.Context, dsn string, files fs.FS) (has bool, err error) {
+	err = withProvider(dsn, files, func(p *goose.Provider) error {
+		has, err = p.HasPending(ctx)
+		return err
+	})
+	return has, err
+}
+
+func withProvider(dsn string, files fs.FS, use func(*goose.Provider) error) error {
 	conn, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return err
@@ -35,8 +56,7 @@ func migrate(ctx context.Context, dsn string, files fs.FS) error {
 	if err != nil {
 		return err
 	}
-	_, err = provider.Up(ctx)
-	return err
+	return use(provider)
 }
 
 func migrationsFS() fs.FS {

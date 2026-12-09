@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
+	"ant-queen/db"
 	"ant-queen/internal/capture"
 	"ant-queen/internal/config"
 	"ant-queen/internal/quota"
@@ -19,6 +22,14 @@ type Runtime struct {
 }
 
 func Open(ctx context.Context, c config.Config) (*Runtime, error) {
+	// A gateway or worker built ahead of the migrate job would read and write a schema it does not match.
+	behind, e := db.Pending(ctx, c.DatabaseURL)
+	if e != nil {
+		return nil, fmt.Errorf("checking the database schema: %w", e)
+	}
+	if behind {
+		return nil, errors.New("the database schema is behind this build: run the migrate command (cmd/migrate) first")
+	}
 	cipher, e := capture.NewCipher(c.EncryptionKey)
 	if e != nil {
 		return nil, e

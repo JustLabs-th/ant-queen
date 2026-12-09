@@ -3,6 +3,8 @@ listen: "127.0.0.1:8080"
 # Host header (DNS rebinding protection); a loopback URL also accepts localhost, 127.0.0.1 and [::1] on its port.
 public_url: "http://localhost:8080"
 web_url: "http://127.0.0.1:3000"
+# The pool holds max(4, CPUs) connections unless the URL says otherwise: add pool_max_conns=N (for example
+# ?pool_max_conns=32) for many concurrent streams, within what PostgreSQL's max_connections leaves for each replica.
 database_url: "${DATABASE_URL}"
 redis_url: "${REDIS_URL}"
 encryption_key: "${GATEWAY_ENCRYPTION_KEY}"
@@ -10,6 +12,11 @@ max_request_bytes: 2097152
 request_timeout: 10m
 upstream_header_timeout: 60s
 max_retries: 1
+# Requests one client address may make per minute to each endpoint used before sign-in (/auth/*, worker enrolment).
+sign_in_per_minute: 120
+# Behind a reverse proxy, set true so the address is the client's (from the X-Forwarded-For entry the proxy
+# added), not the proxy's. Keep false when clients reach queen directly: they could then claim any address.
+trust_forwarded: false
 
 auth:
   # disabled: no sign-in, every caller is an Owner who can read captured conversations. The gateway then refuses

@@ -163,7 +163,7 @@ func (a *Auth) BearerPrincipal(ctx context.Context, raw string) (Principal, erro
 	_ = json.Unmarshal(all["azp"], &azp)
 	_ = json.Unmarshal(all["email"], &email)
 	groups := groupsFrom(all, cfg.GroupsClaim)
-	p := Principal{Email: email, AuthMode: cfg.Mode, External: true, Groups: groups}
+	p := Principal{Email: email, AuthMode: cfg.Mode, External: true, Groups: groups, expires: tok.Expiry}
 	c := a.effective(ctx)
 	if azp != "" && slices.Contains(c.ServiceClients, azp) {
 		p.ID, p.Role, p.Client = "svc:"+azp, RoleAdmin, azp
@@ -196,9 +196,29 @@ func LooksLikeJWT(raw string) bool {
 // key of that identity, limited by the merged policy of its groups (and "client:<azp>" for
 // service clients). Identities matching no policy are refused.
 func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
+	// queen's own tokens are looked up every time, so signing someone out applies at once.
+	cacheable := !strings.HasPrefix(raw, store.AccessTokenPrefix)
+	if cacheable {
+		if id, ok := a.keys.get(raw, time.Now()); ok {
+			// Read the key itself each time, so revoking it applies at once. A key gone since is resolved again.
+			if k, e := a.Store.KeyByID(ctx, id); !errors.Is(e, store.ErrNotFound) {
+				return k, e
+			}
+		}
+	}
+	k, tokenExpires, e := a.resolveKey(ctx, raw)
+	if e == nil && cacheable {
+		a.keys.put(raw, k.ID, tokenExpires, time.Now())
+	}
+	return k, e
+}
+
+// resolveKey works out the accounting key of a bearer token (who it is, their roles and the policy those
+// give) and when the token ends.
+func (a *Auth) resolveKey(ctx context.Context, raw string) (store.Key, time.Time, error) {
 	p, e := a.BearerPrincipal(ctx, raw)
 	if e != nil {
-		return store.Key{}, e
+		return store.Key{}, time.Time{}, e
 	}
 	// The models a person may call come from their roles; a service client has its own "client:<azp>" policy.
 	userID := ""
@@ -207,7 +227,7 @@ func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
 	}
 	acc, e := a.Store.ResolveAccess(ctx, userID, p.Groups)
 	if e != nil {
-		return store.Key{}, e
+		return store.Key{}, time.Time{}, e
 	}
 	names := slices.Clone(acc.Policies)
 	if p.Client != "" {
@@ -215,7 +235,7 @@ func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
 	}
 	pol, e := a.Store.ResolvePolicy(ctx, names)
 	if e != nil {
-		return store.Key{}, e
+		return store.Key{}, time.Time{}, e
 	}
 	// Preserve accounting IDs used before bearer users were persisted in People.
 	accountingID := p.ID
@@ -230,7 +250,8 @@ func (a *Auth) KeyForToken(ctx context.Context, raw string) (store.Key, error) {
 	if p.Email != "" {
 		label = p.Email
 	}
-	return a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Effective(ctx).Issuer + "|" + accountingID)[:24], "sso: "+label, owner, pol)
+	k, e := a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Effective(ctx).Issuer + "|" + accountingID)[:24], "sso: "+label, owner, pol)
+	return k, p.expires, e
 }
 
 const backchannelEvent = "http://schemas.openid.net/event/backchannel-logout"

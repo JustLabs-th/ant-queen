@@ -5,7 +5,12 @@ test("open admin → create key → inference → full payload → rotate and re
 }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("/admin");
+  page.on("console", (m) => {
+    if (m.type() === "error" && m.text().includes("Content Security Policy")) errors.push(m.text());
+  });
+  const opened = await page.goto("/admin");
+  // The pages that show captured conversations limit what they load and where they may send it.
+  expect(opened?.headers()["content-security-policy"]).toContain("connect-src 'self'");
   await page.getByRole("link", { name: "Requests", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Requests" })).toBeVisible();
   await expect(page).toHaveURL(/view=requests/);
