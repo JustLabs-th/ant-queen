@@ -3,6 +3,7 @@ package identity
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -232,11 +233,7 @@ func (a *Auth) Token(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case e == nil:
 	case errors.Is(e, store.ErrAuthorizationPending), errors.Is(e, store.ErrSlowDown), errors.Is(e, store.ErrAccessDenied), errors.Is(e, store.ErrExpiredToken), errors.Is(e, store.ErrInvalidGrant):
-		detail := ""
-		if errors.Is(e, store.ErrAccessDenied) {
-			detail = "the sign-in was denied or refused"
-		}
-		oauthError(w, http.StatusBadRequest, e.Error(), detail)
+		oauthError(w, http.StatusBadRequest, e.Error(), tokenErrorDescription(e))
 		return
 	default:
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "sign-in is unavailable")
@@ -256,6 +253,27 @@ func (a *Auth) Token(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// tokenErrorDescription says why the token endpoint issued no tokens, in words the tool can show the person: they
+// see it as the reason their sign-in did not work or ended.
+func tokenErrorDescription(e error) string {
+	var denied store.DeniedError
+	switch {
+	case errors.As(e, &denied) && denied.Reason != "":
+		return denied.Reason
+	case errors.Is(e, store.ErrAccessDenied):
+		return "The sign-in was denied or refused."
+	case errors.Is(e, store.ErrInvalidGrant):
+		return fmt.Sprintf("This sign-in is no longer valid: it was signed out, replaced by a newer one, or reached its %d-day limit.", int(store.LoginMaxAge.Hours()/24))
+	case errors.Is(e, store.ErrExpiredToken):
+		return "The sign-in code expired before it was approved. Start the sign-in again."
+	case errors.Is(e, store.ErrSlowDown):
+		return "Asking too often; wait longer between requests."
+	case errors.Is(e, store.ErrAuthorizationPending):
+		return "Waiting for the person to approve the sign-in in their browser."
+	}
+	return ""
 }
 
 // Revoke is POST /auth/revoke: a tool signs itself out. It answers 200 whether or not the token was known.

@@ -38,6 +38,13 @@ var (
 	ErrInvalidGrant         = errors.New("invalid_grant")
 )
 
+// DeniedError is ErrAccessDenied with the reason the grant was refused (the person denied it, or none of their
+// roles allows using tools), so the tool can tell them.
+type DeniedError struct{ Reason string }
+
+func (e DeniedError) Error() string        { return ErrAccessDenied.Error() }
+func (e DeniedError) Is(target error) bool { return target == ErrAccessDenied }
+
 // DeviceGrant is what the browser page needs to show before a person approves.
 type DeviceGrant struct {
 	UserCode string
@@ -178,7 +185,7 @@ func (s *Store) ExchangeDevice(ctx context.Context, deviceCode, clientID string)
 		if _, e = tx.Exec(ctx, `UPDATE device_grants SET status='used' WHERE device_hash=$1`, Hash(deviceCode)); e != nil {
 			return LoginTokens{}, e
 		}
-		return LoginTokens{}, commitThen(ctx, tx, ErrAccessDenied)
+		return LoginTokens{}, commitThen(ctx, tx, DeniedError{Reason: reason})
 	case "approved":
 	default:
 		return LoginTokens{}, ErrInvalidGrant
