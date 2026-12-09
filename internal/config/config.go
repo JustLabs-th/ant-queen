@@ -277,23 +277,32 @@ func (c Config) Validate() error {
 		return errors.New("S3 endpoint and bucket required")
 	}
 	for name, m := range c.Models {
-		p, ok := c.Providers[m.Provider]
-		if !ok {
-			return fmt.Errorf("model %s references missing provider", name)
+		if e := ValidateModel(name, m, c.Providers); e != nil {
+			return e
 		}
-		if p.Type != "openai" && p.Type != "anthropic" {
-			return fmt.Errorf("unknown provider type for %s", name)
-		}
-		u, e := url.Parse(p.BaseURL)
-		if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return fmt.Errorf("invalid provider URL for %s", name)
-		}
-		if m.Model == "" || m.MaxInputTokens < 1 || m.MaxOutputTokens < 1 || m.InputUSDPerMillion < 0 || m.OutputUSDPerMillion < 0 || math.IsNaN(m.InputUSDPerMillion) || math.IsNaN(m.OutputUSDPerMillion) || math.IsInf(m.InputUSDPerMillion, 0) || math.IsInf(m.OutputUSDPerMillion, 0) || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
-			return fmt.Errorf("invalid model %s", name)
-		}
-		if m.ThinkingBudget < 0 || m.ThinkingBudget >= m.MaxOutputTokens || m.DefaultMaxTokens < 0 || m.DefaultMaxTokens > m.MaxOutputTokens || (m.ThinkingBudget > 0 && m.Thinking != nil && !*m.Thinking) {
-			return fmt.Errorf("invalid client defaults for model %s", name)
-		}
+	}
+	return nil
+}
+
+// ValidateModel checks one model alias against the providers it may use, at start-up and when one is saved in
+// the Admin UI.
+func ValidateModel(name string, m Model, providers map[string]Provider) error {
+	p, ok := providers[m.Provider]
+	if !ok {
+		return fmt.Errorf("model %s references missing provider", name)
+	}
+	if p.Type != "openai" && p.Type != "anthropic" {
+		return fmt.Errorf("unknown provider type for %s", name)
+	}
+	u, e := url.Parse(p.BaseURL)
+	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid provider URL for %s", name)
+	}
+	if m.Model == "" || m.MaxInputTokens < 1 || m.MaxOutputTokens < 1 || m.InputUSDPerMillion < 0 || m.OutputUSDPerMillion < 0 || math.IsNaN(m.InputUSDPerMillion) || math.IsNaN(m.OutputUSDPerMillion) || math.IsInf(m.InputUSDPerMillion, 0) || math.IsInf(m.OutputUSDPerMillion, 0) || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
+		return fmt.Errorf("invalid model %s", name)
+	}
+	if m.ThinkingBudget < 0 || m.ThinkingBudget >= m.MaxOutputTokens || m.DefaultMaxTokens < 0 || m.DefaultMaxTokens > m.MaxOutputTokens || (m.ThinkingBudget > 0 && m.Thinking != nil && !*m.Thinking) {
+		return fmt.Errorf("invalid client defaults for model %s", name)
 	}
 	return nil
 }

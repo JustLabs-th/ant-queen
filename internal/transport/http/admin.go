@@ -479,15 +479,12 @@ func (a *Admin) PutModel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &m) {
 		return
 	}
-	c := a.Config
 	providers, _, e := a.providerMap(r.Context())
 	if e != nil {
 		http.Error(w, "providers unavailable", 503)
 		return
 	}
-	c.Providers = providers
-	c.Models = map[string]config.Model{name: m}
-	if c.Validate() != nil || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
+	if config.ValidateModel(name, m, providers) != nil {
 		http.Error(w, "invalid model configuration", 400)
 		return
 	}
