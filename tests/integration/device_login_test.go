@@ -227,7 +227,8 @@ func TestDeviceLoginRefusedWithoutPolicy(t *testing.T) {
 	if code, body := postForm(t, browser, f.server.URL+"/auth/device/decision", url.Values{"user_code": {user}, "csrf": {csrf[1]}, "decision": {"approve"}}); code != 200 || !strings.Contains(body, "Not allowed") {
 		t.Fatalf("refusal page: %d %s", code, body)
 	}
-	if code, out := pollDevice(t, f, device); code != 400 || out["error"] != "access_denied" {
+	// The tool learns why, not only that it was refused.
+	if code, out := pollDevice(t, f, device); code != 400 || out["error"] != "access_denied" || out["error_description"] != "None of your roles allows using tools." {
 		t.Fatalf("poll after refusal: %d %v", code, out)
 	}
 }

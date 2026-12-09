@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
@@ -20,8 +21,13 @@ func signInLimit(q *quota.Limiter, perMinute int, trustForwarded bool) func(http
 				return
 			}
 			if !ok {
+				// In OAuth's words: a tool polling for its sign-in (RFC 8628) reads slow_down as "wait longer"
+				// and keeps going, where any other answer would end the sign-in.
 				w.Header().Set("Retry-After", "60")
-				http.Error(w, "too many requests from this address; wait a minute and try again", http.StatusTooManyRequests)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "slow_down", "error_description": "Too many sign-in requests from this address; wait a minute and try again."})
 				return
 			}
 			next.ServeHTTP(w, r)

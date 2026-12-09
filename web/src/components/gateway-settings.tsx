@@ -1181,6 +1181,8 @@ function ClientSettingsCard({
             if (changed && modesValid) await save({ client: next });
           }}
         >
+          {/* The "ant-drones:" notes below say what ant-drones (Codex) does with each value. They are kept by hand
+              in step with ant-drones' codex_rules.rs and codex_policy.rs; change them together. */}
           <h3 className="group-title">Starting point</h3>
           <p className="hint">What a new chat begins with.</p>
           <label className="field">
@@ -1211,6 +1213,7 @@ function ClientSettingsCard({
                 </option>
               ))}
             </select>
+            <small>ant-drones: not applied; Codex has no starting mode.</small>
           </label>
           {!modesValid ? (
             <p className="warn-text">
@@ -1237,6 +1240,10 @@ function ClientSettingsCard({
                 </option>
               ))}
             </select>
+            <small>
+              ant-drones: Plan makes Codex read-only; any other mode gives Codex&apos;s workspace
+              sandbox.
+            </small>
           </label>
           <label className="field">
             Shell sandbox
@@ -1253,6 +1260,11 @@ function ClientSettingsCard({
               Windows only. Low integrity lets shell commands read files but not write outside the
               project; AppContainer reaches only the project, with no network. People cannot change
               this in Ant Code. Where a sandbox cannot run, the shell is turned off.
+            </small>
+            <small>
+              ant-drones: not applied. Codex always runs commands in its own sandbox, writing only
+              in the project and the tool set&apos;s folders, with no network; reads are not
+              limited.
             </small>
           </label>
           <label className="field">
@@ -1272,6 +1284,10 @@ function ClientSettingsCard({
               time, in every mode. A tool set can still refuse it. Has no effect while the sandbox
               is off.
             </small>
+            <small>
+              ant-drones: with &quot;Ask&quot;, Codex may ask the person to run a command outside
+              its sandbox.
+            </small>
           </label>
           <label className="field">
             Most steps per turn
@@ -1285,6 +1301,7 @@ function ClientSettingsCard({
               disabled={!canEdit || busy}
               onChange={(e) => set({ max_steps: Number(e.target.value) || 0 })}
             />
+            <small>ant-drones: not applied.</small>
           </label>
           <label className="field">
             Deny rules
@@ -1299,6 +1316,11 @@ function ClientSettingsCard({
             <small>
               One per line: shell(command), read(glob), write(glob), fetch(domain) or mcp(server).
               They add to each person's own rules.
+            </small>
+            <small>
+              ant-drones: shell(command) and shell(command:*) refuse every command that starts with
+              those words; mcp(...) is enforced by ant-queen for every app. read, write and fetch
+              rules, and a wildcard inside a word such as shell(cargo test*), are not applied.
             </small>
           </label>
 
