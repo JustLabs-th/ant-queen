@@ -413,7 +413,14 @@ func TestAPersonDrivesAWorkerThroughTheRelay(t *testing.T) {
 	if f := w.recv(); f.T != TypeClose {
 		t.Fatalf("worker got %+v", f)
 	}
-	e.h.Wait()
+	// The worker sees the person's close before the hub calls its Ended hook, which starts the recording task,
+	// so Wait alone can return before that task exists. Wait for the task's last write instead.
+	for deadline := time.Now().Add(5 * time.Second); !e.dir.auditHas("u_alice link.close"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the session end was not recorded within 5 seconds")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	e.dir.mu.Lock()
 	reason, known := e.dir.sessions[sid]
 	e.dir.mu.Unlock()
