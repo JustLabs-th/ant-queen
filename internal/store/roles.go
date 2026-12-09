@@ -210,6 +210,9 @@ type RoleAccess struct {
 	ReadConversations bool `json:"read_conversations"`
 	// Tools is true when at least one role has a tool set: the person may use ant-drones and other tools.
 	Tools bool `json:"tools"`
+	// ToolRoles are the roles that give a tool set now, in the order of Roles. A published Drones policy is
+	// resolved from these, so a role whose tool set was removed after publishing grants nothing.
+	ToolRoles []string `json:"tool_roles"`
 	// Spec is the tool sets of the roles, merged.
 	Spec ToolSpec `json:"spec"`
 	// Policies are the policy names the roles give, sorted.
@@ -220,7 +223,7 @@ type RoleAccess struct {
 // groups they sign in with map to. With none of either, the default role applies, if one is chosen. userID
 // may be empty to ask "what would a person in these groups get".
 func (s *Store) ResolveAccess(ctx context.Context, userID string, groups []string) (RoleAccess, error) {
-	out := RoleAccess{Roles: []string{}, Sources: []RoleSource{}, Console: ConsoleNone, Policies: []string{}}
+	out := RoleAccess{Roles: []string{}, Sources: []RoleSource{}, Console: ConsoleNone, Policies: []string{}, ToolRoles: []string{}}
 	seen := map[string]bool{}
 	add := func(role, from string) {
 		out.Sources = append(out.Sources, RoleSource{role, from})
@@ -286,6 +289,7 @@ func (s *Store) ResolveAccess(ctx context.Context, userID string, groups []strin
 		for _, t := range sets {
 			if t.Name == r.ToolSet {
 				out.Tools = true
+				out.ToolRoles = append(out.ToolRoles, name)
 				specs = append(specs, t.Spec)
 			}
 		}

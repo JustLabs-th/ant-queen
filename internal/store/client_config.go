@@ -35,6 +35,11 @@ type ClientConfig struct {
 	SandboxReadable []string `json:"sandbox_readable"`
 	// SandboxOutside is "ask" when the person may approve a command that leaves the sandbox, else "never".
 	SandboxOutside string `json:"sandbox_outside"`
+	// Codex is the caller's Drones policy in Codex's own words (docs/codex-policy.md).
+	Codex *CodexPolicy `json:"codex,omitempty"`
+	// CodexError says why a published Drones policy could not be resolved for this caller. An app that reads codex
+	// must then refuse to start rather than fall back to the legacy fields, which stay for apps that do not.
+	CodexError string `json:"codex_error,omitempty"`
 }
 
 // BuildClientConfig works out the answer for one caller. models are the aliases the caller may use (the company's
@@ -46,6 +51,24 @@ type ClientConfig struct {
 // limit take the stricter of the two, and its instructions follow the company's. A person none of whose roles has
 // a tool set gets no tools.
 func BuildClientConfig(s Settings, defaultRetentionDays int, models []string, access *RoleAccess) ClientConfig {
+	out := buildLegacyClientConfig(s, defaultRetentionDays, models, access)
+	if s.DronesPolicy != nil && (access == nil || access.Tools) {
+		policy, err := s.DronesPolicy.resolve(access)
+		if err != nil {
+			out.CodexError = "Queen could not resolve your Drones policy (" + err.Error() + "). Ask your Queen administrator to publish the Drones Policy again."
+		} else {
+			out.Codex = &policy
+		}
+		return out
+	}
+	preview := previewEffectiveCodexPolicy(out, s.Client.DenyRules, access)
+	if len(preview.Unmapped) == 0 {
+		out.Codex = &preview.Policy
+	}
+	return out
+}
+
+func buildLegacyClientConfig(s Settings, defaultRetentionDays int, models []string, access *RoleAccess) ClientConfig {
 	c := s.Client
 	out := ClientConfig{
 		DefaultModel:      c.DefaultModel,

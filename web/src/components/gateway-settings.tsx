@@ -1,4 +1,5 @@
 "use client";
+import { DronesPolicyPreview } from "./drones-policy-preview";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, APIError, type Catalog } from "@/lib/api";
 import { hrefWith, useUrlState } from "@/lib/url-state";
@@ -95,6 +96,7 @@ const sections = [
     name: "Company defaults",
     hint: "What Ant Code starts with, and the limits for everyone",
   },
+  { id: "drones-policy", name: "Drones Policy", hint: "Preview policy migration" },
   { id: "email", name: "Email", hint: "Sender and mail server" },
 ] as const;
 type SectionID = (typeof sections)[number]["id"];
@@ -123,29 +125,37 @@ export function SettingsPanel({
     <div className="settings-layout">
       <nav className="subnav" aria-label="Settings">
         <ul>
-          {sections.map((s) => (
-            <li key={s.id}>
-              <a
-                href={hrefWith(
-                  { section: s.id === "overview" ? null : s.id },
-                  new URLSearchParams(params).toString(),
-                )}
-                aria-current={section === s.id ? "page" : undefined}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                  e.preventDefault();
-                  setParams({ section: s.id === "overview" ? null : s.id }, "push");
-                }}
-              >
-                <span>{s.name}</span>
-                <small>{s.hint}</small>
-              </a>
-            </li>
-          ))}
+          {sections
+            .filter((s) => canEdit || s.id !== "drones-policy")
+            .map((s) => (
+              <li key={s.id}>
+                <a
+                  href={hrefWith(
+                    { section: s.id === "overview" ? null : s.id },
+                    new URLSearchParams(params).toString(),
+                  )}
+                  aria-current={section === s.id ? "page" : undefined}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    setParams({ section: s.id === "overview" ? null : s.id }, "push");
+                  }}
+                >
+                  <span>{s.name}</span>
+                  <small>{s.hint}</small>
+                </a>
+              </li>
+            ))}
         </ul>
       </nav>
       <div className="settings-content">
-        {section === "email" ? (
+        {section === "drones-policy" ? (
+          canEdit ? (
+            <DronesPolicyPreview generation={generation} />
+          ) : (
+            <p>Owner access is required.</p>
+          )
+        ) : section === "email" ? (
           <EmailPanel canEdit={canEdit} generation={generation} />
         ) : section === "roles" ? (
           <RolesPanel canEdit={canEdit} generation={generation} />

@@ -22,7 +22,7 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: "go test ../tests/integration -run '^TestBrowserFixture$' -v -timeout 5m",
+      command: "go test ../tests/integration -run TestBrowserFixture -v -timeout 5m",
       url: `${baseURL}/readyz`,
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,

@@ -4,9 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"strings"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -158,6 +158,10 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Delete("/worker-access/{id}", a.RevokeWorkerAccess)
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
+				r.Get("/settings/drones-policy-preview", a.DronesPolicyPreview)
+				r.Put("/settings/drones-policy-draft", a.PutDronesPolicyDraft)
+				r.Post("/settings/drones-policy-draft/review", a.ConfirmDronesPolicyDraft)
+				r.Post("/settings/drones-policy-release", a.PublishDronesPolicy)
 				r.Put("/settings", a.PutSettings)
 				r.Put("/tool-sets/{name}", a.PutToolSet)
 				r.Delete("/tool-sets/{name}", a.DeleteToolSet)

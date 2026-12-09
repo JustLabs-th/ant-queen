@@ -50,7 +50,8 @@ type ClientSettings struct {
 // replace it, so config (for example owner_subjects) always remains a way back in. Who may enter the
 // console and use tools is not here: roles decide it (roles.go).
 type Settings struct {
-	CaptureEncryption bool `json:"capture_encryption"`
+	DronesPolicy      *DronesPolicyRelease `json:"-"`
+	CaptureEncryption bool                 `json:"capture_encryption"`
 	// RetentionDays overrides capture.retention_days for new requests; 0 means the config value.
 	RetentionDays  int            `json:"retention_days"`
 	ServiceClients []string       `json:"service_clients"`
@@ -116,6 +117,8 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 			target = &out.RetentionDays
 		case ServiceClientsKey:
 			target = &out.ServiceClients
+		case dronesPolicyReleaseKey:
+			target = &out.DronesPolicy
 		case ClientKey:
 			target = &out.Client
 		case ConnectorCaptureKey:
