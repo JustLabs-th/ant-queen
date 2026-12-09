@@ -194,3 +194,27 @@ func TestRolesMigrationKeepsWhatGroupsHad(t *testing.T) {
 		t.Errorf("the old lists must go: %d %v", n, e)
 	}
 }
+
+// A build knows when the database has not run all of its migrations, a late lower-numbered one included.
+func TestPendingSeesMigrationsTheDatabaseHasNotRun(t *testing.T) {
+	dsn, _ := scoped(t)
+	ctx := context.Background()
+	files := fstest.MapFS{"00001_a.sql": migration("CREATE TABLE a(id int);", "DROP TABLE a;")}
+	if has, e := pending(ctx, dsn, files); e != nil || !has {
+		t.Fatalf("an empty database: pending=%v, %v", has, e)
+	}
+	if e := migrate(ctx, dsn, files); e != nil {
+		t.Fatal(e)
+	}
+	if has, e := pending(ctx, dsn, files); e != nil || has {
+		t.Fatalf("after migrating: pending=%v, %v", has, e)
+	}
+	files["00003_c.sql"] = migration("CREATE TABLE c(id int);", "DROP TABLE c;")
+	if e := migrate(ctx, dsn, files); e != nil {
+		t.Fatal(e)
+	}
+	files["00002_b.sql"] = migration("CREATE TABLE b(id int);", "DROP TABLE b;")
+	if has, e := pending(ctx, dsn, files); e != nil || !has {
+		t.Fatalf("a late lower-numbered migration: pending=%v, %v", has, e)
+	}
+}
