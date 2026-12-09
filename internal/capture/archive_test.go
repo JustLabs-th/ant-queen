@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,5 +85,22 @@ func TestFilesystemRejectsTraversal(t *testing.T) {
 		if e := f.Put(context.Background(), key, []byte("x")); e == nil {
 			t.Fatalf("accepted archive path %q", key)
 		}
+	}
+}
+
+func TestFilesArchiveIsReadyOnlyWithItsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if e := (&Files{dir}).Ready(context.Background()); e != nil {
+		t.Fatalf("an existing directory: %v", e)
+	}
+	if (&Files{dir + "/missing"}).Ready(context.Background()) == nil {
+		t.Fatal("a missing directory must not be ready")
+	}
+	file := dir + "/plain-file"
+	if e := os.WriteFile(file, nil, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if (&Files{file}).Ready(context.Background()) == nil {
+		t.Fatal("a file in place of the directory must not be ready")
 	}
 }

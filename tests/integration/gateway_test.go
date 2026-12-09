@@ -519,6 +519,7 @@ func (brokenArchive) Get(context.Context, string) ([]byte, error) {
 	return nil, fmt.Errorf("unavailable")
 }
 func (brokenArchive) Delete(context.Context, string) error { return fmt.Errorf("unavailable") }
+func (brokenArchive) Ready(context.Context) error          { return fmt.Errorf("unavailable") }
 
 var _ capture.Archive = brokenArchive{}
 
@@ -627,6 +628,20 @@ func TestWorkerTickClearsTheWholeBacklog(t *testing.T) {
 	var kept int
 	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM requests WHERE finished_at IS NOT NULL`).Scan(&kept); e != nil || kept != 0 {
 		t.Fatalf("%d requests kept past retention after one tick (%v)", kept, e)
+	}
+}
+
+// Readiness covers the capture archive too: without it no request can be finished properly.
+func TestReadinessNeedsTheArchive(t *testing.T) {
+	f := newFixture(t, nil)
+	if status, b, _ := f.call("GET", "/readyz", "", "", false); status != 200 {
+		t.Fatalf("ready: %d %s", status, b)
+	}
+	if e := os.RemoveAll(f.c.Capture.Directory); e != nil {
+		t.Fatal(e)
+	}
+	if status, _, _ := f.call("GET", "/readyz", "", "", false); status != 503 {
+		t.Fatalf("without the archive directory: %d", status)
 	}
 }
 

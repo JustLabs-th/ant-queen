@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -59,7 +60,10 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Use(hostGuard(c)) // admin surface only, and only without SSO: see hostguard.go
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, map[string]string{"status": "ok"}) })
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if s.DB.Ping(r.Context()) != nil || q.Client.Ping(r.Context()).Err() != nil {
+		// Bounded, so a probe gets its answer before its own timeout even when a dependency hangs.
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if s.DB.Ping(ctx) != nil || q.Client.Ping(ctx).Err() != nil || archive.Ready(ctx) != nil {
 			http.Error(w, "not ready", 503)
 			return
 		}
