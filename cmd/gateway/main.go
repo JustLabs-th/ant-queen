@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -56,29 +57,42 @@ func run() error {
 	if e != nil {
 		return e
 	}
-	server := &http.Server{Addr: c.Listen, Handler: httptransport.Router(c, rt.Store, rt.Quota, auth, rt.Archive), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	var draining atomic.Bool
 	// Per-request deadlines belong to inference; a global WriteTimeout would cut off SSE.
+	server := &http.Server{Handler: httptransport.Draining(&draining)(httptransport.Router(c, rt.Store, rt.Quota, auth, rt.Archive)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	listener, e := net.Listen("tcp", c.Listen)
+	if e != nil {
+		return e
+	}
+	slog.Info("gateway listening", "address", c.Listen, "auth_mode", c.Auth.Mode)
+	if c.Auth.Mode == "disabled" && c.Auth.InsecureAllowRemote {
+		slog.Warn("SSO is off and auth.insecure_allow_remote is set: anyone who reaches this port is an Owner and can read captured conversations; use this for a development container only")
+	}
+	// No request outlives request_timeout, so that is long enough to let every running one finish.
+	return serve(ctx, server, listener, &draining, c.RequestTimeout+10*time.Second)
+}
+
+// serve runs server on listener until stop is done, then drains: /readyz fails at once so load balancers stop
+// sending, the listener closes, and requests already running, streams included, may finish within drain.
+// Their contexts are cancelled only after that, so a deploy does not cut answers off mid-stream.
+func serve(stop context.Context, server *http.Server, listener net.Listener, draining *atomic.Bool, drain time.Duration) error {
+	base, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	server.BaseContext = func(net.Listener) context.Context { return base }
 	done := make(chan error, 1)
-	go func() {
-		slog.Info("gateway listening", "address", c.Listen, "auth_mode", c.Auth.Mode)
-		if c.Auth.Mode == "disabled" && c.Auth.InsecureAllowRemote {
-			slog.Warn("SSO is off and auth.insecure_allow_remote is set: anyone who reaches this port is an Owner and can read captured conversations; use this for a development container only")
-		}
-		done <- server.ListenAndServe()
-	}()
+	go func() { done <- server.Serve(listener) }()
 	select {
 	case e := <-done:
-		if errors.Is(e, http.ErrServerClosed) {
-			return nil
-		}
 		return e
-	case <-ctx.Done():
+	case <-stop.Done():
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	draining.Store(true)
+	slog.Info("draining", "up_to", drain.String())
+	shutdown, cancel := context.WithTimeout(context.Background(), drain)
 	defer cancel()
-	if e = server.Shutdown(shutdown); e != nil {
+	if e := server.Shutdown(shutdown); e != nil {
 		_ = server.Close()
-		return e
+		return fmt.Errorf("requests still running after %s were cut off: %w", drain, e)
 	}
 	return nil
 }
