@@ -24,6 +24,7 @@ type Directory interface {
 	Enroll(ctx context.Context, token, secretHash, addr string) (store.Worker, error)
 	AuthenticateWorker(ctx context.Context, id, secret, addr string) (store.Worker, error)
 	Worker(ctx context.Context, id string) (store.Worker, error)
+	Workers(ctx context.Context) ([]store.Worker, error)
 	MayDrive(ctx context.Context, who store.Subject, w store.Worker) (store.DriveGrant, error)
 	StartLinkSession(ctx context.Context, id, workerID, personID string) error
 	EndLinkSession(ctx context.Context, id, reason string, toWorker, toController int64) error
@@ -365,17 +366,61 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// Control serves GET /v1/link/control?worker=<id>: a person's ant-drones, driving one worker.
-func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
-	h.Hub.Sweep()
+// person is the caller named by the request's bearer token. It answers 401 and returns false when there is none.
+func (h *Handler) person(w http.ResponseWriter, r *http.Request) (identity.Principal, bool) {
 	tok := bearer(r)
 	if tok == "" || h.People == nil {
 		httpError(w, 401, CodeUnauthorized, "a bearer token is required")
-		return
+		return identity.Principal{}, false
 	}
 	who, e := h.People.BearerPrincipal(r.Context(), tok)
 	if e != nil {
 		httpError(w, 401, CodeUnauthorized, "this token is not valid")
+		return identity.Principal{}, false
+	}
+	return who, true
+}
+
+// drivableWorker is a worker as the person who may drive it sees it: no secrets, no audit fields.
+type drivableWorker struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Online bool   `json:"online"`
+}
+
+// Drivable serves GET /v1/link/workers: the workers the caller may drive, and whether each is connected now.
+func (h *Handler) Drivable(w http.ResponseWriter, r *http.Request) {
+	who, ok := h.person(w, r)
+	if !ok {
+		return
+	}
+	all, e := h.Dir.Workers(r.Context())
+	if e != nil {
+		httpError(w, 503, "unavailable", "workers are unavailable")
+		return
+	}
+	out := []drivableWorker{}
+	for _, wk := range all {
+		if wk.RevokedAt != nil {
+			continue
+		}
+		grant, e := h.Dir.MayDrive(r.Context(), subject(who), wk)
+		if e != nil {
+			httpError(w, 503, "unavailable", "access could not be checked")
+			return
+		}
+		if grant.Allowed {
+			out = append(out, drivableWorker{ID: wk.ID, Label: wk.Label, Online: h.Hub.Online(wk.ID)})
+		}
+	}
+	writeJSON(w, 200, map[string]any{"workers": out})
+}
+
+// Control serves GET /v1/link/control?worker=<id>: a person's ant-drones, driving one worker.
+func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
+	h.Hub.Sweep()
+	who, ok := h.person(w, r)
+	if !ok {
 		return
 	}
 	wk, e := h.Dir.Worker(r.Context(), r.URL.Query().Get("worker"))

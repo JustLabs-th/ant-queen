@@ -69,6 +69,16 @@ func (d *fakeDir) Worker(_ context.Context, id string) (store.Worker, error) {
 	return store.Worker{}, store.ErrNotFound
 }
 
+func (d *fakeDir) Workers(_ context.Context) ([]store.Worker, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]store.Worker, 0, len(d.workers))
+	for _, w := range d.workers {
+		out = append(out, w)
+	}
+	return out, nil
+}
+
 func (d *fakeDir) MayDrive(_ context.Context, who store.Subject, _ store.Worker) (store.DriveGrant, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -135,6 +145,7 @@ func newEnv(t *testing.T) *env {
 	mux.HandleFunc("POST /v1/link/enroll", h.Enroll)
 	mux.HandleFunc("GET /v1/link/worker", h.Worker)
 	mux.HandleFunc("GET /v1/link/control", h.Control)
+	mux.HandleFunc("GET /v1/link/workers", h.Drivable)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return &env{h, dir, srv}
@@ -306,6 +317,39 @@ func TestOnlyAPersonWhoMayDriveCanConnect(t *testing.T) {
 	}
 	if _, resp, err := e.dial(t, "/v1/link/control?worker=wk_nope", bearerHeader("tok-alice")); err == nil || resp.StatusCode != 404 {
 		t.Fatalf("an unknown worker is 404: %v %v", resp, err)
+	}
+}
+
+func TestAPersonSeesOnlyTheWorkersTheyMayDrive(t *testing.T) {
+	e := newEnv(t)
+	e.workerOnline(t)
+	revoked := time.Now()
+	e.dir.mu.Lock()
+	e.dir.workers["wk_gone"] = store.Worker{ID: "wk_gone", Label: "old", RevokedAt: &revoked}
+	e.dir.mu.Unlock()
+	list := func(tok string) (int, []drivableWorker) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", e.srv.URL+"/v1/link/workers", nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct{ Workers []drivableWorker }
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out.Workers
+	}
+	if code, _ := list(""); code != 401 {
+		t.Fatalf("no token: HTTP %d", code)
+	}
+	if code, got := list("tok-alice"); code != 200 || len(got) != 1 || got[0] != (drivableWorker{ID: "wk_test", Label: "build", Online: true}) {
+		t.Fatalf("alice may drive the live worker and not the revoked one: %d %+v", code, got)
+	}
+	if code, got := list("tok-bob"); code != 200 || len(got) != 0 {
+		t.Fatalf("bob has no grant: %d %+v", code, got)
 	}
 }
 

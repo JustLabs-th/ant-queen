@@ -54,6 +54,7 @@ Two endpoints, both over HTTPS (plain `http` only to localhost in development, a
 | `GET /v1/link/worker` (upgrade to WebSocket) | ant-worker | The worker credential, in the first frame (never in the URL) |
 | `GET /v1/link/control?worker=<id>` (upgrade) | ant-drones | The person's bearer token, like `/v1/mcp` |
 | `POST /v1/link/enroll` | ant-worker, once | A single-use enrollment token (section 5) |
+| `GET /v1/link/workers` | ant-drones | The person's bearer token; answers `{workers: [{id, label, online}]}`, the workers they may drive |
 
 Why WebSocket and not server-sent events plus POST: the flow is conversational in both directions and
 interleaved (a turn streams out while the person answers a question), one connection keeps ordering and

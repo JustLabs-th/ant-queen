@@ -108,6 +108,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		limited.Post("/v1/link/enroll", lk.Enroll)
 		r.Get("/v1/link/worker", lk.Worker)
 		r.Get("/v1/link/control", lk.Control)
+		r.Get("/v1/link/workers", lk.Drivable)
 	}
 	r.Get("/v1/models", g.Models)
 	r.Get("/v1/client-config", g.ClientConfig)
