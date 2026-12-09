@@ -45,27 +45,24 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
   const [revoking, setRevoking] = useState<Worker | null>(null);
   const [removing, setRemoving] = useState<Access | null>(null);
 
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const [w, a, p, s] = await Promise.all([
-          api<Worker[]>("/workers", { signal }),
-          api<Access[]>("/worker-access", { signal }),
-          api<Person[]>("/users", { signal }).catch(() => [] as Person[]),
-          api<{ default_drive_label?: string }>("/settings", { signal }),
-        ]);
-        if (signal?.aborted) return;
-        setWorkers(w);
-        setAccess(a);
-        setPeople(p);
-        setOpenLabel(s.default_drive_label ?? "");
-        setError("");
-      } catch (e) {
-        if (!signal?.aborted) setError(String(e));
-      }
-    },
-    [],
-  );
+  const load = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const [w, a, p, s] = await Promise.all([
+        api<Worker[]>("/workers", { signal }),
+        api<Access[]>("/worker-access", { signal }),
+        api<Person[]>("/users", { signal }).catch(() => [] as Person[]),
+        api<{ default_drive_label?: string }>("/settings", { signal }),
+      ]);
+      if (signal?.aborted) return;
+      setWorkers(w);
+      setAccess(a);
+      setPeople(p);
+      setOpenLabel(s.default_drive_label ?? "");
+      setError("");
+    } catch (e) {
+      if (!signal?.aborted) setError(String(e));
+    }
+  }, []);
   useEffect(() => {
     const c = new AbortController();
     void load(c.signal);
@@ -205,8 +202,8 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
           {workers.length === 0 && !error ? (
             <Empty title="No workers yet.">
               <p>
-                Add one to get a one-time enrollment token, then run the command it shows on the edge
-                machine.
+                Add one to get a one-time enrollment token, then run the command it shows on the
+                edge machine.
               </p>
             </Empty>
           ) : null}
@@ -316,7 +313,12 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
           >
             <div className="side-head">
               <h2 id="worker-form-title">Add worker</h2>
-              <button type="button" className="icon" aria-label="Close" onClick={() => setAdding(false)}>
+              <button
+                type="button"
+                className="icon"
+                aria-label="Close"
+                onClick={() => setAdding(false)}
+              >
                 <CloseIcon />
               </button>
             </div>
@@ -338,8 +340,8 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
                 ))}
               </datalist>
               <small>
-                Groups machines: one grant can cover every worker with the same label, such as
-                build or frontdesk.
+                Groups machines: one grant can cover every worker with the same label, such as build
+                or frontdesk.
               </small>
             </label>
             <label className="field">
@@ -410,8 +412,8 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
         >
           <p>
             {removing.kind === "user" ? personOf(removing.subject) : removing.subject} can no longer
-            drive {removing.worker ? nameOf(removing.worker) : `workers labelled ${removing.label}`}.
-            Sessions they have open end within a few seconds.
+            drive {removing.worker ? nameOf(removing.worker) : `workers labelled ${removing.label}`}
+            . Sessions they have open end within a few seconds.
           </p>
         </ConfirmDialog>
       ) : null}

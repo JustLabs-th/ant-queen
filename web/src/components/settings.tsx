@@ -275,7 +275,9 @@ export function KeysPanel({ catalog, generation }: { catalog: Catalog; generatio
       {pending ? (
         <ConfirmDialog
           title={`${{ rotate: "Rotate", revoke: "Revoke", remove: "Remove" }[pending.kind]} ${pending.key.name}?`}
-          confirmLabel={{ rotate: "Rotate key", revoke: "Revoke key", remove: "Remove key" }[pending.kind]}
+          confirmLabel={
+            { rotate: "Rotate key", revoke: "Revoke key", remove: "Remove key" }[pending.kind]
+          }
           cancelLabel="Keep key"
           busy={busy}
           onConfirm={confirm}
