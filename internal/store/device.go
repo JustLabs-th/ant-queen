@@ -20,7 +20,10 @@ const (
 	DeviceGrantTTL     = 10 * time.Minute
 	AccessTokenTTL     = time.Hour
 	RefreshTokenTTL    = 7 * 24 * time.Hour
-	devicePollSeconds  = 5
+	// LoginMaxAge bounds a tool sign-in however often it is refreshed: after it the person signs in again, so
+	// the identity provider is asked again and the groups saved with the sign-in are read afresh.
+	LoginMaxAge       = 30 * 24 * time.Hour
+	devicePollSeconds = 5
 )
 
 // Letters without vowels or look-alikes, so a code read aloud or typed cannot spell anything or be misread.
@@ -229,9 +232,11 @@ func (s *Store) RefreshLogin(ctx context.Context, refresh, clientID string) (Log
 	}
 	t := LoginTokens{Access: AccessTokenPrefix + ID() + ID(), Refresh: refreshTokenPrefix + ID() + ID(), AccessExpires: time.Now().Add(AccessTokenTTL)}
 	var groups []byte
-	e := s.DB.QueryRow(ctx, `UPDATE login_tokens SET access_hash=$3, refresh_hash=$4, access_expires_at=$5, refresh_expires_at=$6, last_used_at=now()
-WHERE refresh_hash=$1 AND client_id=$2 AND revoked_at IS NULL AND refresh_expires_at > now() RETURNING groups`,
-		Hash(refresh), clientID, Hash(t.Access), Hash(t.Refresh), t.AccessExpires, time.Now().Add(RefreshTokenTTL)).Scan(&groups)
+	e := s.DB.QueryRow(ctx, `UPDATE login_tokens SET access_hash=$3, refresh_hash=$4, access_expires_at=$5,
+ refresh_expires_at=LEAST($6, created_at + make_interval(secs=>$7)), last_used_at=now()
+WHERE refresh_hash=$1 AND client_id=$2 AND revoked_at IS NULL AND refresh_expires_at > now()
+ AND created_at > now() - make_interval(secs=>$7) RETURNING groups`,
+		Hash(refresh), clientID, Hash(t.Access), Hash(t.Refresh), t.AccessExpires, time.Now().Add(RefreshTokenTTL), LoginMaxAge.Seconds()).Scan(&groups)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return LoginTokens{}, ErrInvalidGrant
 	}
@@ -268,8 +273,62 @@ func (s *Store) RevokeLogin(ctx context.Context, token string) error {
 	return e
 }
 
-// RevokeLoginsOf ends every tool sign-in of a person (for example when they leave).
-func (s *Store) RevokeLoginsOf(ctx context.Context, userID string) error {
-	_, e := s.DB.Exec(ctx, `UPDATE login_tokens SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID)
+// SignOut ends every sign-in of a person at once: their browser sessions and the sign-ins of their tools. It
+// returns ErrNotFound for a person queen does not know.
+func (s *Store) SignOut(ctx context.Context, userID string) error {
+	tx, e := s.DB.Begin(ctx)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback(ctx)
+	var known bool
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)`, userID).Scan(&known); e != nil {
+		return e
+	}
+	if !known {
+		return ErrNotFound
+	}
+	if e = endSignIns(ctx, tx, userID); e != nil {
+		return e
+	}
+	return tx.Commit(ctx)
+}
+
+// LogoutSubject applies an identity provider's back-channel logout: it ends every sign-in of the person with
+// this issuer and subject. jtiHash identifies the logout token; one seen before is a replay, reported and
+// otherwise ignored. The token is recorded in the same transaction, so an attempt that fails leaves it free for
+// the identity provider's retry.
+func (s *Store) LogoutSubject(ctx context.Context, issuer, subject, jtiHash string) (replayed bool, err error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `INSERT INTO logout_tokens(jti_hash) VALUES($1) ON CONFLICT DO NOTHING`, jtiHash)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return true, nil
+	}
+	var userID string
+	err = tx.QueryRow(ctx, `SELECT id FROM users WHERE issuer=$1 AND subject=$2`, issuer, subject).Scan(&userID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if err == nil {
+		if err = endSignIns(ctx, tx, userID); err != nil {
+			return false, err
+		}
+	}
+	return false, tx.Commit(ctx)
+}
+
+// endSignIns is what signing a person out means: no browser session and no tool token of theirs works after it.
+func endSignIns(ctx context.Context, tx pgx.Tx, userID string) error {
+	if _, e := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, userID); e != nil {
+		return e
+	}
+	_, e := tx.Exec(ctx, `UPDATE login_tokens SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID)
 	return e
 }

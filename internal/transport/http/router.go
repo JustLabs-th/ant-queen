@@ -169,6 +169,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 				r.Put("/connectors/{name}", a.PutConnector)
 				r.Delete("/connectors/{name}", a.DeleteConnector)
 				r.Patch("/users/{id}", a.UpdateUser)
+				r.Post("/users/{id}/sign-out", a.SignOutUser)
 				r.Post("/workers/enrollments", a.CreateEnrollment)
 				r.Post("/workers/{id}/revoke", a.RevokeWorker)
 				r.Post("/worker-access", a.GrantWorkerAccess)

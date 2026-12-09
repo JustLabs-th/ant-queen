@@ -668,6 +668,22 @@ func (a *Admin) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+// SignOutUser ends every sign-in of a person, browser and tools alike, for when someone leaves or a device is lost.
+func (a *Admin) SignOutUser(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !a.audit(w, r, "user.sign_out", id) {
+		return
+	}
+	switch e := a.Store.SignOut(r.Context(), id); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case e != nil:
+		http.Error(w, "sign-out failed; try again", 503)
+	default:
+		w.WriteHeader(204)
+	}
+}
+
 // Settings returns the gateway-wide settings: the values set in the Admin UI next to the
 // operator config they add to, which the UI shows read-only.
 func (a *Admin) Settings(w http.ResponseWriter, r *http.Request) {

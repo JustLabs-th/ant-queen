@@ -637,6 +637,34 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UserPermissions'
+  /admin/api/users/{id}/sign-out:
+    post:
+      summary: End every sign-in of a person, browser sessions and tool tokens (Owner)
+      security:
+      - admin: []
+      responses:
+        '204':
+          description: Signed out everywhere
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '404':
+          description: Unknown person
+        '503':
+          description: Infrastructure unavailable
+      parameters:
+      - name: X-Gateway-Admin
+        in: header
+        required: true
+        schema:
+          type: string
+          const: '1'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
   /admin/api/settings:
     get:
       summary: Gateway-wide settings (Admin)

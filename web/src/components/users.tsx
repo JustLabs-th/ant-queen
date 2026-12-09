@@ -80,6 +80,7 @@ function PersonRolesCell({
 export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [roles, setRoles] = useState<RolesView["roles"]>([]);
   useEffect(() => {
     api<RolesView>("/roles")
@@ -108,6 +109,20 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
       setError(String(e));
     }
   }
+  async function signOut(u: User) {
+    const who = u.email || u.subject;
+    if (!window.confirm(`Sign ${who} out of the console and every app they signed in with?`))
+      return;
+    try {
+      await api(`/users/${u.id}/sign-out`, { method: "POST" });
+      setError("");
+      setNotice(
+        `${who} is signed out everywhere. They can sign in again while their roles allow it.`,
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  }
   return (
     <section className="panel">
       <PanelHeading
@@ -120,6 +135,11 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
         </p>
       ) : null}
       <ErrorNote error={error} />
+      {notice ? (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      ) : null}
       <div className="table-scroll">
         <table>
           <thead>
@@ -128,6 +148,7 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
               <th>Role</th>
               <th>Payload access</th>
               <th>Roles</th>
+              <th>Sign-ins</th>
             </tr>
           </thead>
           <tbody>
@@ -162,6 +183,11 @@ export function UsersPanel({ currentID, canEdit }: { currentID: string; canEdit:
                 </td>
                 <td>
                   <PersonRolesCell user={u} roles={roles} canEdit={canEdit} />
+                </td>
+                <td>
+                  <button disabled={!canEdit || u.id === currentID} onClick={() => signOut(u)}>
+                    Sign out everywhere
+                  </button>
                 </td>
               </tr>
             ))}
