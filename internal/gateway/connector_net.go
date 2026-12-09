@@ -43,22 +43,20 @@ func NewConnectorNet(c config.Connectors) ConnectorNet {
 var blockedRanges = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, p := range []string{
-		"100.64.0.0/10",    // shared address space (RFC 6598)
-		"fd00:ec2::/32",    // AWS IPv6 metadata
-		"0.0.0.0/8",        // "this network"
-		"192.0.0.0/24",     // IETF protocol assignments
-		"192.0.2.0/24",     // documentation (TEST-NET-1)
-		"192.88.99.0/24",   // 6to4 relay anycast (deprecated)
-		"198.18.0.0/15",    // benchmarking, often used inside networks
-		"198.51.100.0/24",  // documentation (TEST-NET-2)
-		"203.0.113.0/24",   // documentation (TEST-NET-3)
-		"240.0.0.0/4",      // reserved, including the broadcast address
-		"168.63.129.16/32", // Azure WireServer / metadata, a "public" address inside Azure
-		"2001::/32",        // Teredo: carries an IPv4 address in an obfuscated form
-		"2001:db8::/32",    // documentation
-		"100::/64",         // discard-only
-		"64:ff9b:1::/48",   // local-use NAT64: the embedded IPv4 address sits at a varying offset
-		"::/96",            // deprecated IPv4-compatible addresses
+		"100.64.0.0/10",   // shared address space (RFC 6598)
+		"0.0.0.0/8",       // "this network"
+		"192.0.0.0/24",    // IETF protocol assignments
+		"192.0.2.0/24",    // documentation (TEST-NET-1)
+		"192.88.99.0/24",  // 6to4 relay anycast (deprecated)
+		"198.18.0.0/15",   // benchmarking, often used inside networks
+		"198.51.100.0/24", // documentation (TEST-NET-2)
+		"203.0.113.0/24",  // documentation (TEST-NET-3)
+		"240.0.0.0/4",     // reserved, including the broadcast address
+		"2001::/32",       // Teredo: carries an IPv4 address in an obfuscated form
+		"2001:db8::/32",   // documentation
+		"100::/64",        // discard-only
+		"64:ff9b:1::/48",  // local-use NAT64: the embedded IPv4 address sits at a varying offset
+		"::/96",           // deprecated IPv4-compatible addresses
 	} {
 		out = append(out, netip.MustParsePrefix(p))
 	}
@@ -127,7 +125,7 @@ func (n ConnectorNet) CheckAddr(ip netip.Addr) error {
 			return nil
 		}
 	}
-	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsPrivate() {
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || config.IsMetadataAddress(ip) || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsPrivate() {
 		return fmt.Errorf(internalFmt, ip)
 	}
 	for _, p := range blockedRanges {

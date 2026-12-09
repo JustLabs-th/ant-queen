@@ -65,11 +65,12 @@ type Gateway struct {
 
 func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Registry) *Gateway {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = providerDialer().DialContext
 	t.ResponseHeaderTimeout = c.HeaderTimeout
 	t.MaxIdleConns = 200
 	t.MaxIdleConnsPerHost = 100
 	t.MaxConnsPerHost = 200
-	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(t), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(metadataGuard{t}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	g.Mail = NewMailSource(c.Email, s)
 	g.Requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "gateway_requests_total", Help: "Inference requests by outcome."}, []string{"state"})
 	g.Latency = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_request_duration_seconds", Help: "Total inference request duration.", Buckets: []float64{.1, .5, 1, 5, 15, 60, 180, 600}})

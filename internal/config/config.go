@@ -124,20 +124,42 @@ type Connectors struct {
 // space (which holds the cloud metadata services that hand out credentials) and the metadata
 // addresses that sit elsewhere. A range for a private network is meant to open that network, not
 // these, and a range such as 0.0.0.0/0 or 169.254.0.0/16 would switch the SSRF policy off.
-var neverAllowed = func() []netip.Prefix {
-	var out []netip.Prefix
-	for _, p := range []string{
-		"0.0.0.0/8", "127.0.0.0/8", "::/128", "::1/128",
-		"169.254.0.0/16", "fe80::/10", // link-local, including 169.254.169.254 and the ECS task endpoint
-		"fd00:ec2::/32",      // AWS IPv6 metadata
-		"168.63.129.16/32",   // Azure WireServer / metadata
-		"100.100.100.200/32", // Alibaba Cloud metadata
-		"192.0.0.192/32",     // Oracle Cloud metadata (older)
-	} {
-		out = append(out, netip.MustParsePrefix(p))
+var neverAllowed = append(prefixes(
+	"0.0.0.0/8", "127.0.0.0/8", "::/128", "::1/128",
+	"169.254.0.0/16", "fe80::/10", // link-local, including 169.254.169.254 and the ECS task endpoint
+), cloudMetadata...)
+
+// cloudMetadata are the metadata services that hand out a cloud machine's credentials and sit outside
+// link-local space.
+var cloudMetadata = prefixes(
+	"fd00:ec2::/32",      // AWS IPv6 metadata
+	"168.63.129.16/32",   // Azure WireServer / metadata
+	"100.100.100.200/32", // Alibaba Cloud metadata
+	"192.0.0.192/32",     // Oracle Cloud metadata (older)
+)
+
+func prefixes(cidrs ...string) []netip.Prefix {
+	out := make([]netip.Prefix, len(cidrs))
+	for i, c := range cidrs {
+		out[i] = netip.MustParsePrefix(c)
 	}
 	return out
-}()
+}
+
+// IsMetadataAddress says whether ip is link-local (where most cloud metadata services sit) or another known
+// metadata address. Nothing the gateway sends credentials to, a provider or a connector, belongs there.
+func IsMetadataAddress(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	for _, p := range cloudMetadata {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
 
 // ForbiddenCIDR says why p may not be listed in connectors.allowed_cidrs, or returns "".
 func ForbiddenCIDR(p netip.Prefix) string {
