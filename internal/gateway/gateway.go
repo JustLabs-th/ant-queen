@@ -479,48 +479,54 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		record.Status = 200
 		firstWrite := true
 		converter := provider.AnthropicStream{Model: request.Model, IncludeUsage: request.StreamOptions != nil && request.StreamOptions.IncludeUsage}
+		// convert turns one upstream frame into what the client is sent (nothing for some frames), noting usage
+		// and the end of the stream on the way.
+		convert := func(frame []byte) ([]byte, error) {
+			if p.Type == "anthropic" {
+				out, err := converter.Convert(frame)
+				if err != nil {
+					return nil, err
+				}
+				u = provider.Usage{Input: converter.Input, Output: converter.Output, Known: converter.Known}
+				streamDone = converter.Done
+				return out, nil
+			}
+			data := provider.SSEData(frame)
+			if bytes.Equal(data, []byte("[DONE]")) {
+				streamDone = true
+				return frame, nil
+			}
+			if len(data) == 0 {
+				return frame, nil
+			}
+			var v map[string]json.RawMessage
+			if json.Unmarshal(data, &v) != nil {
+				return nil, errors.New("invalid upstream SSE JSON")
+			}
+			if _, ok := v["error"]; ok {
+				return nil, errors.New("upstream SSE error")
+			}
+			if parsed := provider.ParseUsage(data, "openai"); parsed.Known {
+				u = parsed
+			}
+			if _, ok := v["model"]; !ok {
+				return frame, nil
+			}
+			v["model"], _ = json.Marshal(request.Model)
+			normalized, err := json.Marshal(v)
+			if err != nil {
+				return nil, err
+			}
+			return append(append([]byte("data: "), normalized...), []byte("\n\n")...), nil
+		}
 		streamReader := &io.LimitedReader{R: resp.Body, N: 32<<20 + 1}
 		e = provider.ReadSSE(streamReader, func(frame []byte) error {
 			if e := g.Store.Capture(ctx, rid, aid, "upstream_response_event", frame); e != nil {
 				return e
 			}
-			out := frame
-			if p.Type == "anthropic" {
-				var err error
-				out, err = converter.Convert(frame)
-				if err != nil {
-					return err
-				}
-				u = provider.Usage{Input: converter.Input, Output: converter.Output, Known: converter.Known}
-				streamDone = converter.Done
-			} else {
-				data := provider.SSEData(frame)
-				if bytes.Equal(data, []byte("[DONE]")) {
-					streamDone = true
-				} else if len(data) > 0 {
-					var v map[string]json.RawMessage
-					if json.Unmarshal(data, &v) != nil {
-						return errors.New("invalid upstream SSE JSON")
-					}
-					if _, ok := v["error"]; ok {
-						return errors.New("upstream SSE error")
-					}
-					parsed := provider.ParseUsage(data, "openai")
-					if parsed.Known {
-						u = parsed
-					}
-					if _, ok := v["model"]; ok {
-						v["model"], _ = json.Marshal(request.Model)
-						normalized, err := json.Marshal(v)
-						if err != nil {
-							return err
-						}
-						out = append(append([]byte("data: "), normalized...), []byte("\n\n")...)
-					}
-				}
-			}
-			if len(out) == 0 {
-				return nil
+			out, err := convert(frame)
+			if err != nil || len(out) == 0 {
+				return err
 			}
 			if e := g.Store.Capture(ctx, rid, aid, "client_response_event", out); e != nil {
 				return e
