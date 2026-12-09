@@ -71,6 +71,20 @@ func scanKey(row pgx.Row) (Key, error) {
 func (s *Store) FindKey(ctx context.Context, token string) (Key, error) {
 	return scanKey(s.DB.QueryRow(ctx, `SELECT `+keyColumns+` FROM api_keys WHERE token_hash=$1 AND revoked_at IS NULL`, Hash(token)))
 }
+// KeyByID returns a key as it is now: ErrRevoked once revoked, ErrNotFound when there is none.
+func (s *Store) KeyByID(ctx context.Context, id string) (Key, error) {
+	k, e := scanKey(s.DB.QueryRow(ctx, `SELECT `+keyColumns+` FROM api_keys WHERE id=$1`, id))
+	if errors.Is(e, pgx.ErrNoRows) {
+		return Key{}, ErrNotFound
+	}
+	if e != nil {
+		return Key{}, e
+	}
+	if k.RevokedAt != nil {
+		return Key{}, ErrRevoked
+	}
+	return k, nil
+}
 func (s *Store) CreateKey(ctx context.Context, k Key) (Key, string, error) {
 	token := "gw_" + ID() + ID()
 	k.ID = ID()
