@@ -629,3 +629,42 @@ func TestWorkerTickClearsTheWholeBacklog(t *testing.T) {
 		t.Fatalf("%d requests kept past retention after one tick (%v)", kept, e)
 	}
 }
+
+// A stream keeps each frame and what the client was sent in one round trip: in order, sealed like the rest of
+// the request, and refused once the request has finished.
+func TestCaptureEventsKeepsOrderAndStopsAtFinish(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	id := store.ID()
+	if e := f.rt.Store.Start(ctx, store.Request{ID: id, KeyID: &f.key.ID}, []byte(`{}`), 30); e != nil {
+		t.Fatal(e)
+	}
+	encrypted, e := f.rt.Store.CaptureMode(ctx, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	sent := []store.CaptureEvent{{Stage: "upstream_response_event", Payload: []byte("one")}, {Stage: "client_response_event", Payload: []byte("two")}, {Stage: "upstream_response_event", Payload: []byte("three")}}
+	if e = f.rt.Store.CaptureEvents(ctx, id, "", encrypted, sent...); e != nil {
+		t.Fatal(e)
+	}
+	events, e := store.Events(ctx, f.rt.Store.DB, id)
+	if e != nil || len(events) != 4 {
+		t.Fatalf("events: %d, %v", len(events), e)
+	}
+	for i, want := range sent {
+		got := events[i+1]
+		opened, e := f.rt.Store.OpenCapture(got.Payload, id, encrypted)
+		if e != nil || got.Stage != want.Stage || string(opened) != string(want.Payload) {
+			t.Fatalf("event %d: %s %q (%v), want %s %q", i, got.Stage, opened, e, want.Stage, want.Payload)
+		}
+		if encrypted && string(got.Payload) == string(want.Payload) {
+			t.Fatalf("event %d is stored in the clear although capture is encrypted", i)
+		}
+	}
+	if e = f.rt.Store.Finish(ctx, store.Request{ID: id, State: "completed", UsageStatus: "reported"}); e != nil {
+		t.Fatal(e)
+	}
+	if f.rt.Store.CaptureEvents(ctx, id, "", encrypted, sent[0]) == nil {
+		t.Fatal("a finished request must not take more events")
+	}
+}

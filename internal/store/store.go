@@ -196,7 +196,7 @@ func (s *Store) Capture(ctx context.Context, requestID, attemptID, stage string,
 	defer tx.Rollback(ctx)
 	// The row lock also serializes capture against archival.
 	var encrypted bool
-	e = tx.QueryRow(ctx, `UPDATE requests SET last_activity_at=now() WHERE id=$1 AND archive_key IS NULL AND finished_at IS NULL RETURNING encrypted`, requestID).Scan(&encrypted)
+	e = tx.QueryRow(ctx, `UPDATE requests SET last_activity_at=now() WHERE id=$1 AND `+capturable+` RETURNING encrypted`, requestID).Scan(&encrypted)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return errors.New("request is not capturable")
 	}
@@ -213,6 +213,53 @@ func (s *Store) Capture(ctx context.Context, requestID, attemptID, stage string,
 	}
 	return tx.Commit(ctx)
 }
+// capturable is the condition on requests for adding to a request's capture: it is still running and its
+// events have not been moved to the archive.
+const capturable = `archive_key IS NULL AND finished_at IS NULL`
+
+// CaptureEvent is one payload kept for a request at a stage (see CaptureEvents).
+type CaptureEvent struct {
+	Stage   string
+	Payload []byte
+}
+
+// CaptureMode says whether a request's payloads are sealed. It is fixed when the request starts, so a caller
+// that captures often (a stream) reads it once and passes it to CaptureEvents.
+func (s *Store) CaptureMode(ctx context.Context, requestID string) (encrypted bool, err error) {
+	err = s.DB.QueryRow(ctx, `SELECT encrypted FROM requests WHERE id=$1`, requestID).Scan(&encrypted)
+	return encrypted, err
+}
+
+// CaptureEvents keeps several payloads of a request in one statement, so one database round trip, in the order
+// given. encrypted must be the request's CaptureMode. Like Capture it refuses a request that is no longer
+// capturable, and the row lock it takes serializes it against archival.
+func (s *Store) CaptureEvents(ctx context.Context, requestID, attemptID string, encrypted bool, events ...CaptureEvent) error {
+	var aid *string
+	if attemptID != "" {
+		aid = &attemptID
+	}
+	stages := make([]string, len(events))
+	payloads := make([][]byte, len(events))
+	for i, v := range events {
+		sealed, e := s.sealIf(v.Payload, requestID, encrypted)
+		if e != nil {
+			return e
+		}
+		stages[i], payloads[i] = v.Stage, sealed
+	}
+	tag, e := s.DB.Exec(ctx, `WITH r AS (UPDATE requests SET last_activity_at=now() WHERE id=$1 AND `+capturable+` RETURNING id)
+INSERT INTO capture_events(request_id,attempt_id,stage,payload)
+SELECT r.id, $2, e.stage, e.payload FROM r, unnest($3::text[], $4::bytea[]) WITH ORDINALITY AS e(stage, payload, n) ORDER BY e.n`,
+		requestID, aid, stages, payloads)
+	if e != nil {
+		return e
+	}
+	if tag.RowsAffected() != int64(len(events)) {
+		return errors.New("request is not capturable")
+	}
+	return nil
+}
+
 func (s *Store) Attempt(ctx context.Context, rid, provider, model string, ordinal int) (string, error) {
 	id := ID()
 	_, e := s.DB.Exec(ctx, `INSERT INTO request_attempts(id,request_id,ordinal,provider,model) VALUES($1,$2,$3,$4,$5)`, id, rid, ordinal, provider, model)

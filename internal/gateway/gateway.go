@@ -474,6 +474,11 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			fail(502, "invalid_upstream_response", "Provider did not return an event stream")
 			return
 		}
+		encrypted, modeErr := g.Store.CaptureMode(ctx, rid)
+		if modeErr != nil {
+			fail(503, "capture_unavailable", "Response logging is unavailable")
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Accel-Buffering", "no")
 		record.Status = 200
@@ -521,15 +526,18 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		}
 		streamReader := &io.LimitedReader{R: resp.Body, N: 32<<20 + 1}
 		e = provider.ReadSSE(streamReader, func(frame []byte) error {
-			if e := g.Store.Capture(ctx, rid, aid, "upstream_response_event", frame); e != nil {
+			out, convertErr := convert(frame)
+			// The frame and what the client is sent are kept together, in one round trip, before the client
+			// sees anything; a frame that cannot be converted is still kept.
+			events := []store.CaptureEvent{{Stage: "upstream_response_event", Payload: frame}}
+			if convertErr == nil && len(out) > 0 {
+				events = append(events, store.CaptureEvent{Stage: "client_response_event", Payload: out})
+			}
+			if e := g.Store.CaptureEvents(ctx, rid, aid, encrypted, events...); e != nil {
 				return e
 			}
-			out, err := convert(frame)
-			if err != nil || len(out) == 0 {
-				return err
-			}
-			if e := g.Store.Capture(ctx, rid, aid, "client_response_event", out); e != nil {
-				return e
+			if convertErr != nil || len(out) == 0 {
+				return convertErr
 			}
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 			if _, e := w.Write(out); e != nil {
