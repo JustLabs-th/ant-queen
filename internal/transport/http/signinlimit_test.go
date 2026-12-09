@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -28,8 +29,17 @@ func TestSignInLimitCountsPerAddressAndEndpoint(t *testing.T) {
 			t.Fatalf("request %d within the limit: %d", i+1, c)
 		}
 	}
-	if c := status("/auth/device", "203.0.113.7:4001"); c != http.StatusTooManyRequests {
-		t.Fatalf("over the limit, from another port of the same address: %d", c)
+	over := httptest.NewRequest("POST", "/auth/device", nil)
+	over.RemoteAddr = "203.0.113.7:4001"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, over)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over the limit, from another port of the same address: %d", rec.Code)
+	}
+	// A tool polling for its sign-in must read this as "wait longer", not as the end of the sign-in.
+	var said map[string]string
+	if e := json.Unmarshal(rec.Body.Bytes(), &said); e != nil || said["error"] != "slow_down" || said["error_description"] == "" {
+		t.Fatalf("the refusal must be an OAuth slow_down: %s (%v)", rec.Body.String(), e)
 	}
 	if c := status("/auth/token", "203.0.113.7:4000"); c != 200 {
 		t.Fatalf("another endpoint has its own count: %d", c)
