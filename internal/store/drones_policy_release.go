@@ -25,17 +25,26 @@ func (p DronesPolicyRelease) resolve(access *RoleAccess) (CodexPolicy, error) {
 	if access == nil {
 		return p.Company, p.Company.validate()
 	}
-	grants := make([]CodexPolicy, 0, len(access.Roles))
-	for _, name := range access.Roles {
-		policy, exists := p.Roles[name]
-		if !exists {
-			return CodexPolicy{}, fmt.Errorf("role %q has no published Drones policy", name)
-		}
-		if policy != nil {
-			grants = append(grants, *policy)
-		}
+	if missing := p.Unpublished(access.ToolRoles); len(missing) > 0 {
+		return CodexPolicy{}, fmt.Errorf("role %q gives tools but has no published Drones policy", missing[0])
+	}
+	grants := make([]CodexPolicy, 0, len(access.ToolRoles))
+	for _, name := range access.ToolRoles {
+		grants = append(grants, *p.Roles[name])
 	}
 	return ResolveCodexPolicy(p.Company, grants, nil)
+}
+
+// Unpublished lists the roles that give tools now but had no tool set, or did not exist, when the release was
+// published. The release grants them nothing until an Owner publishes again.
+func (p DronesPolicyRelease) Unpublished(toolRoles []string) []string {
+	missing := []string{}
+	for _, name := range toolRoles {
+		if p.Roles[name] == nil {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 // PublishDronesPolicy confirms the submitted snapshot still matches the saved reviews.

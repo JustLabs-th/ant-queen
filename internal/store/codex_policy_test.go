@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -108,15 +109,42 @@ func TestPublishedDronesPolicyResolvesRoleGrants(t *testing.T) {
 	settings := Settings{DronesPolicy: &DronesPolicyRelease{
 		Company: company, Roles: map[string]*CodexPolicy{"developer": &grant, "viewer": nil},
 	}}
-	access := RoleAccess{Tools: true, Roles: []string{"viewer", "developer"}}
+	access := RoleAccess{Tools: true, Roles: []string{"viewer", "developer"}, ToolRoles: []string{"developer"}}
 	got := BuildClientConfig(settings, 30, nil, &access)
-	if got.CodexPolicyError != nil || got.Codex == nil || got.Codex.Instructions != "Company\n\nRole" ||
+	if got.CodexError != "" || got.Codex == nil || got.Codex.Instructions != "Company\n\nRole" ||
 		got.Codex.WebSearch != "cached" {
-		t.Fatalf("published policy = %+v, error = %v", got.Codex, got.CodexPolicyError)
+		t.Fatalf("published policy = %+v, error = %q", got.Codex, got.CodexError)
 	}
 	access.Roles = append(access.Roles, "new-role")
-	got = BuildClientConfig(settings, 30, nil, &access)
-	if got.Codex != nil || got.CodexPolicyError == nil {
+	access.ToolRoles = append(access.ToolRoles, "new-role")
+	settings.Client.DefaultModel = "quality"
+	got = BuildClientConfig(settings, 30, []string{"quality"}, &access)
+	if got.Codex != nil || !strings.Contains(got.CodexError, `"new-role"`) {
 		t.Fatalf("unpublished role must not fall back: %+v", got)
+	}
+	if got.DefaultModel != "quality" {
+		t.Fatalf("an unresolved policy must not take away the rest of the config: %+v", got)
+	}
+}
+
+func TestPublishedDronesPolicyIgnoresRolesThatNoLongerGiveTools(t *testing.T) {
+	company := CodexPolicy{Version: CodexPolicyVersion, Sandbox: "workspace-write", Approvals: "never",
+		WebSearch: "disabled", Network: CodexNetworkPolicy{Enabled: true}}
+	developer := company
+	developer.Network.Enabled = false
+	ops := company
+	ops.WritableRoots = []string{"/ops"}
+	release := DronesPolicyRelease{Company: company, Roles: map[string]*CodexPolicy{"developer": &developer, "ops": &ops}}
+	// ops had a tool set when the release was published; it has none now.
+	access := RoleAccess{Tools: true, Roles: []string{"developer", "ops"}, ToolRoles: []string{"developer"}}
+	got, err := release.resolve(&access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.WritableRoots) != 0 {
+		t.Fatalf("a role without a tool set still granted %v", got.WritableRoots)
+	}
+	if missing := release.Unpublished([]string{"developer", "viewer"}); !slices.Equal(missing, []string{"viewer"}) {
+		t.Fatalf("unpublished = %v", missing)
 	}
 }

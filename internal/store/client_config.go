@@ -15,18 +15,16 @@ type ClientTools struct {
 // set of the caller's roles. The app applies it as a ceiling; the gateway enforces models, rates, budgets and
 // logging whatever the app does.
 type ClientConfig struct {
-	CodexPolicyError  error        `json:"-"`
-	Codex             *CodexPolicy `json:"codex,omitempty"`
-	DefaultModel      string       `json:"default_model"`
-	DefaultMode       string       `json:"default_mode"`
-	MaxMode           string       `json:"max_mode"`
-	MaxSteps          int          `json:"max_steps"`
-	DenyRules         []string     `json:"deny_rules"`
-	Instructions      string       `json:"instructions"`
-	Notice            string       `json:"notice"`
-	RetentionDays     int          `json:"retention_days"`
-	CaptureEncryption bool         `json:"capture_encryption"`
-	Tools             ClientTools  `json:"tools"`
+	DefaultModel      string      `json:"default_model"`
+	DefaultMode       string      `json:"default_mode"`
+	MaxMode           string      `json:"max_mode"`
+	MaxSteps          int         `json:"max_steps"`
+	DenyRules         []string    `json:"deny_rules"`
+	Instructions      string      `json:"instructions"`
+	Notice            string      `json:"notice"`
+	RetentionDays     int         `json:"retention_days"`
+	CaptureEncryption bool        `json:"capture_encryption"`
+	Tools             ClientTools `json:"tools"`
 	// Paths are folders besides the project the tool set lets the agent work in.
 	Paths []string `json:"paths"`
 	// NetworkHosts are the only hosts web requests may reach; empty leaves any host.
@@ -37,6 +35,11 @@ type ClientConfig struct {
 	SandboxReadable []string `json:"sandbox_readable"`
 	// SandboxOutside is "ask" when the person may approve a command that leaves the sandbox, else "never".
 	SandboxOutside string `json:"sandbox_outside"`
+	// Codex is the caller's Drones policy in Codex's own words (docs/codex-policy.md).
+	Codex *CodexPolicy `json:"codex,omitempty"`
+	// CodexError says why a published Drones policy could not be resolved for this caller. An app that reads codex
+	// must then refuse to start rather than fall back to the legacy fields, which stay for apps that do not.
+	CodexError string `json:"codex_error,omitempty"`
 }
 
 // BuildClientConfig works out the answer for one caller. models are the aliases the caller may use (the company's
@@ -52,13 +55,13 @@ func BuildClientConfig(s Settings, defaultRetentionDays int, models []string, ac
 	if s.DronesPolicy != nil && (access == nil || access.Tools) {
 		policy, err := s.DronesPolicy.resolve(access)
 		if err != nil {
-			out.CodexPolicyError = err
+			out.CodexError = "Queen could not resolve your Drones policy (" + err.Error() + "). Ask your Queen administrator to publish the Drones Policy again."
 		} else {
 			out.Codex = &policy
 		}
 		return out
 	}
-	preview := previewEffectiveCodexPolicy(out, access)
+	preview := previewEffectiveCodexPolicy(out, s.Client.DenyRules, access)
 	if len(preview.Unmapped) == 0 {
 		out.Codex = &preview.Policy
 	}

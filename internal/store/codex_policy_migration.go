@@ -12,8 +12,10 @@ type CodexPolicyMigration struct {
 	Unmapped []string    `json:"unmapped"`
 }
 
-// PreviewCodexPolicyMigration does not mutate or activate the legacy policy.
-func PreviewCodexPolicyMigration(legacy ClientConfig) CodexPolicyMigration {
+// PreviewCodexPolicyMigration does not mutate or activate the legacy policy. companyDenyRules are the company's
+// own deny rules: queen enforces their mcp(...) rules on /v1/mcp, so those need no Codex counterpart. A role's
+// mcp(...) rule is not enforced there and is reported as unmapped.
+func PreviewCodexPolicyMigration(legacy ClientConfig, companyDenyRules []string) CodexPolicyMigration {
 	result := CodexPolicyMigration{
 		Policy: CodexPolicy{
 			Version: CodexPolicyVersion, Sandbox: "workspace-write", Approvals: "never",
@@ -76,6 +78,10 @@ func PreviewCodexPolicyMigration(legacy ClientConfig) CodexPolicyMigration {
 		case "shell":
 			p.Commands.Enabled = false
 		default:
+			if strings.HasPrefix(deny, "mcp(") && strings.HasSuffix(deny, ")") && slices.ContainsFunc(companyDenyRules,
+				func(rule string) bool { return strings.TrimSpace(rule) == deny }) {
+				continue
+			}
 			if prefix := legacyCommandPrefix(deny); prefix != nil {
 				p.Commands.Rules = append(p.Commands.Rules, CodexCommandRule{Prefix: prefix, Decision: "forbidden"})
 				continue
@@ -105,11 +111,11 @@ func legacyCommandPrefix(deny string) []string {
 
 // PreviewDronesPolicy includes legacy tool-set fields that are not carried on client-config.
 func PreviewDronesPolicy(settings Settings, access *RoleAccess) CodexPolicyMigration {
-	return previewEffectiveCodexPolicy(buildLegacyClientConfig(settings, 0, nil, access), access)
+	return previewEffectiveCodexPolicy(buildLegacyClientConfig(settings, 0, nil, access), settings.Client.DenyRules, access)
 }
 
-func previewEffectiveCodexPolicy(config ClientConfig, access *RoleAccess) CodexPolicyMigration {
-	preview := PreviewCodexPolicyMigration(config)
+func previewEffectiveCodexPolicy(config ClientConfig, companyDenyRules []string, access *RoleAccess) CodexPolicyMigration {
+	preview := PreviewCodexPolicyMigration(config, companyDenyRules)
 	if access == nil || !access.Tools {
 		return preview
 	}

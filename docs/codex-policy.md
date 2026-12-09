@@ -215,6 +215,14 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 - **QC re-run:** Targeted HTTP integration and Edge activation passed on disposable PostgreSQL 17. Drones Rust passed 59 tests including real Codex startup with a v1 fixture. The full Queen suite with PostgreSQL did not pass on Windows; TestCaptureEncryptionSetting reported access denied while syncing a temporary directory. No live model turn was run under the published release.
 - **Next:** Step 5 requirements export for IT. Deployment and a live Drones model workflow under an activated release still need their own QC.
 
+### Review fixes (2026-12-09)
+
+- **Stale release:** a published release is resolved from the roles that give a tool set now (`RoleAccess.ToolRoles`), not from every role the person has. A role whose tool set was removed after publishing grants nothing. A role that gives tools but is not in the release is listed on Drones Policy as not in the active release, and its people get `codex_error` until an Owner publishes again.
+- **Unresolved policy:** `/v1/client-config` no longer answers 403. It omits `codex`, sets `codex_error` with the reason, keeps the legacy fields for older apps, and logs a warning. Drones refuses to start Codex on `codex_error` and does not fall back to the legacy fields.
+- **Connector rules:** the company's own `mcp(...)` deny rules no longer count as unmapped, because queen enforces them on `/v1/mcp`. A role's `mcp(...)` rule is still unmapped: `/v1/mcp` applies only the company's rules.
+- **Machine approvals:** in v1, approvals is effectively company-wide, because a role must match the company value to be published. Before it opens any thread, Drones reads `configRequirements/read`. If the machine's Codex requirements do not allow the policy's approval value, Drones refuses and names the allowed values. On the review machine they are `on-request` and `untrusted`, so a `never` policy cannot run there.
+- **Verified:** the full Queen suite passed on Linux against a disposable PostgreSQL 17, including integration. Web typecheck and Prettier passed. Drones: clippy, 60 Rust tests, and the real-Codex thread test, which now also reads the machine requirements.
+
 ### Step 6 rollout gate (2026-12-09)
 
 The v1 parser and legacy fallback are both present in the current Drones worktree, and Queen still returns legacy response fields. QC has verified the v1 path in development and the publish flow in an isolated instance. This does not establish which Drones builds are installed or whether live roles all have compatible published policies.

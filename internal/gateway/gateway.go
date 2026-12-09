@@ -214,9 +214,8 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 		access = &acc
 	}
 	config := store.BuildClientConfig(s, g.Config.Capture.RetentionDays, k.Models, access)
-	if config.CodexPolicyError != nil {
-		writeError(w, 403, "drones_policy_unavailable", "Your Drones policy could not be resolved. Contact your Queen administrator.")
-		return
+	if config.CodexError != "" {
+		slog.Warn("Drones policy unresolved", "key_id", k.ID, "error", config.CodexError)
 	}
 	b, _ := json.Marshal(config)
 	w.Header().Set("Content-Type", "application/json")

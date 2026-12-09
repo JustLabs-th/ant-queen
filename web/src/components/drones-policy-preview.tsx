@@ -20,6 +20,7 @@ type SavedDraft = { policy: Preview["policy"]; reviewed: boolean };
 
 type PreviewResult = {
   active: boolean;
+  unpublished: string[];
   company: Preview;
   drafts: Record<string, SavedDraft>;
   roles: { role: string; tool_set: string; preview: Preview }[];
@@ -234,6 +235,12 @@ function PolicyRelease({ data, onPublished }: { data: PreviewResult; onPublished
   return (
     <div className="option">
       {data.active && <p role="status">A Drones policy release is active.</p>}
+      {data.unpublished.length > 0 && (
+        <p role="alert" className="error">
+          Not in the active release: {data.unpublished.join(", ")}. People with these roles cannot
+          start Drones until you publish again.
+        </p>
+      )}
       {missing.length > 0 && (
         <p>Waiting for review: {missing.map(({ label }) => label).join(", ")}</p>
       )}
