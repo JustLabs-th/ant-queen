@@ -595,3 +595,37 @@ func (f *fixture) clientRequest(r store.Request) []byte {
 	f.t.Fatal("no client_request captured")
 	return nil
 }
+
+// One tick archives and then expires a backlog larger than any fixed batch, so retention holds under load.
+func TestWorkerTickClearsTheWholeBacklog(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	const backlog = 120
+	for i := 0; i < backlog; i++ {
+		id := store.ID()
+		if e := f.rt.Store.Start(ctx, store.Request{ID: id, KeyID: &f.key.ID}, []byte(`{}`), 30); e != nil {
+			t.Fatal(e)
+		}
+		if e := f.rt.Store.Finish(ctx, store.Request{ID: id, State: "completed", Status: 200, UsageStatus: "reported"}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	w := app.Worker{Store: f.rt.Store, Archive: f.rt.Archive, Config: f.c}
+	if e := w.Tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	var waiting int
+	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM requests WHERE finished_at IS NOT NULL AND archive_key IS NULL`).Scan(&waiting); e != nil || waiting != 0 {
+		t.Fatalf("%d requests still to archive after one tick (%v)", waiting, e)
+	}
+	if _, e := f.rt.Store.DB.Exec(ctx, `UPDATE requests SET expires_at=now()-interval '1 second'`); e != nil {
+		t.Fatal(e)
+	}
+	if e := w.Tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	var kept int
+	if e := f.rt.Store.DB.QueryRow(ctx, `SELECT count(*) FROM requests WHERE finished_at IS NOT NULL`).Scan(&kept); e != nil || kept != 0 {
+		t.Fatalf("%d requests kept past retention after one tick (%v)", kept, e)
+	}
+}
