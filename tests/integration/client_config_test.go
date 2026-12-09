@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,16 @@ func TestClientConfigAndModelCapabilities(t *testing.T) {
 	if status, b, _ = f.call("GET", "/v1/client-config", f.token, "", false); status != 200 || !strings.Contains(string(b), `"deny_rules":[]`) || !strings.Contains(string(b), `"retention_days":30`) || !strings.Contains(string(b), `"capture_encryption":true`) {
 		t.Fatalf("defaults: %d %s", status, b)
 	}
+	var defaults store.ClientConfig
+	if err := json.Unmarshal(b, &defaults); err != nil {
+		t.Fatal(err)
+	}
+	if p := defaults.Codex; p == nil || p.Version != store.CodexPolicyVersion ||
+		p.Sandbox != "workspace-write" || p.Approvals != "never" || p.Network.Enabled ||
+		!p.Commands.Enabled || p.WebSearch != "disabled" {
+		t.Fatalf("default Codex policy: %+v", p)
+	}
+
 	settings := `{"client":{"default_model":"quality","default_mode":"default","max_mode":"accept-edits","max_steps":40,"deny_rules":[" read(**/.env) ","shell(curl *)","read(**/.env)",""],"instructions":" Follow the house style. ","notice":"Conversations are recorded."}}`
 	if status, b, _ = f.call("PUT", "/admin/api/settings", "", settings, true); status != 200 || !strings.Contains(string(b), `"deny_rules":["read(**/.env)","shell(curl *)"]`) {
 		t.Fatalf("save client settings: %d %s", status, b)
@@ -79,6 +90,10 @@ func TestClientConfigAndModelCapabilities(t *testing.T) {
 	}
 	if c["default_model"] != "quality" || c["default_mode"] != "default" || c["max_mode"] != "accept-edits" || c["max_steps"] != 40.0 || c["instructions"] != "Follow the house style." || c["notice"] != "Conversations are recorded." {
 		t.Fatalf("client config: %v", c)
+	}
+
+	if _, exists := c["codex"]; exists {
+		t.Fatalf("lossy policy preview was published: %v", c["codex"])
 	}
 
 	// A key that may not use the default model is not pointed at it.
@@ -93,4 +108,58 @@ func TestClientConfigAndModelCapabilities(t *testing.T) {
 	if e := f.rt.Store.DB.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE action='settings.client'`).Scan(&audited); e != nil || audited != 1 {
 		t.Fatalf("audit rows %d %v", audited, e)
 	}
+}
+
+func TestDronesPolicyPreviewRequiresOwnerAndReportsRoleRestrictions(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	const path = "/admin/api/settings/drones-policy-preview"
+	if status, _, _ := f.call("GET", path, "", "", false); status != 401 {
+		t.Fatalf("anonymous status = %d", status)
+	}
+
+	var spec store.ToolSpec
+	spec.Limits.ShellTimeoutSeconds = 30
+	ctx := context.Background()
+	if err := f.rt.Store.PutToolSet(ctx, store.ToolSet{Name: "preview-tools", Spec: spec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rt.Store.PutRole(ctx, store.Role{Name: "preview-role", ToolSet: "preview-tools", Console: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	adminToken := m.sign(t, map[string]any{"sub": "preview-admin", "azp": "ai-service"})
+	if code, _, _ := f.call("GET", path, adminToken, "", false); code != 403 {
+		t.Fatalf("non-owner status = %d", code)
+	}
+	m.setGroups("/org-owners")
+	owner, login := oidcLogin(t, f, m)
+	if login != 303 {
+		t.Fatalf("owner login = %d", login)
+	}
+	status, body := ownerCall(t, f, owner, "GET", path, "")
+	if status != 200 {
+		t.Fatalf("preview: %d %s", status, body)
+	}
+	var result struct {
+		Company store.CodexPolicyMigration
+		Roles   []struct {
+			Role    string
+			Preview store.CodexPolicyMigration
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Company.Policy.Version != store.CodexPolicyVersion {
+		t.Fatalf("company policy = %+v", result.Company)
+	}
+	for _, row := range result.Roles {
+		if row.Role == "preview-role" {
+			if !slices.Contains(row.Preview.Unmapped, "limits.shell_timeout_seconds") {
+				t.Fatalf("role preview = %+v", row.Preview)
+			}
+			return
+		}
+	}
+	t.Fatal("role missing from preview")
 }

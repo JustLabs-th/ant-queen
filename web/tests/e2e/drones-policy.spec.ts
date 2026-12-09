@@ -1,0 +1,111 @@
+import { expect, test } from "@playwright/test";
+
+test("Owner previews Drones policy and sees unmapped restrictions", async ({
+  page,
+  request,
+}, testInfo) => {
+  const headers = { "X-Gateway-Admin": "1" };
+  const settings = "/admin/api/settings";
+  const original = await request.get(settings);
+  expect(original.ok()).toBe(true);
+  const { client } = await original.json();
+  try {
+    const update = await request.put(settings, {
+      headers,
+      data: { client: { ...client, max_steps: 35 } },
+    });
+    expect(update.ok()).toBe(true);
+    await page.goto("/admin?view=settings&section=drones-policy");
+    await expect(page.getByRole("link", { name: /Drones Policy/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Drones Policy Preview" })).toBeVisible();
+    const company = page
+      .locator("details")
+      .filter({ has: page.getByText("Company defaults", { exact: true }) });
+    await expect(company.getByText("Needs review before migration")).toBeVisible();
+    await expect(company.getByText("max_steps", { exact: true })).toBeVisible();
+    await expect(company.getByText("workspace-write", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /apply migration/i })).toHaveCount(0);
+    await company.getByText("Edit draft", { exact: true }).click();
+    const draft = company.getByLabel("Company defaults draft");
+    const value = JSON.parse(await draft.inputValue());
+    value.instructions = "Browser QC draft";
+    await draft.fill(JSON.stringify(value));
+    await company.getByRole("button", { name: "Save draft" }).click();
+    await expect(company.getByText("Draft saved.")).toBeVisible();
+    await page.reload();
+    await company.getByText("Edit draft", { exact: true }).click();
+    await expect(draft).toHaveValue(/Browser QC draft/);
+    await company.getByRole("button", { name: "Review draft" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm review" }).click();
+    await expect(company.getByText("Draft review confirmed.")).toBeVisible();
+    await page.reload();
+    await company.getByText("Edit draft", { exact: true }).click();
+    await expect(company.getByText("Reviewed draft", { exact: true })).toBeVisible();
+    const stale = await request.post("/admin/api/settings/drones-policy-draft/review", {
+      headers,
+      data: { policy: { ...value, instructions: "Stale draft" } },
+    });
+    expect(stale.status()).toBe(409);
+    const audit = await request.get("/admin/api/audit");
+    const events = await audit.text();
+    expect(events).toContain("settings.drones_policy_draft");
+    expect(events).toContain("settings.drones_policy_review");
+    const settingsAfterDraft = await request.get(settings);
+    expect((await settingsAfterDraft.json()).client.instructions).toBe(client.instructions);
+    const activation = page.getByRole("button", { name: "Activate reviewed policies" });
+    await expect(activation).toBeDisabled();
+    const releaseURL = "/admin/api/settings/drones-policy-release";
+    const incomplete = await request.post(releaseURL, {
+      headers,
+      data: { policies: { company: value }, decision: "Incomplete fixture" },
+    });
+    expect(incomplete.status()).toBe(409);
+    const preview = await request.get("/admin/api/settings/drones-policy-preview");
+    const { roles } = await preview.json();
+    for (const row of roles) {
+      if (!row.tool_set) continue;
+      const payload = { role: row.role, policy: { ...value, instructions: "Role review fixture" } };
+      expect(
+        (
+          await request.put("/admin/api/settings/drones-policy-draft", { headers, data: payload })
+        ).ok(),
+      ).toBe(true);
+      expect(
+        (
+          await request.post("/admin/api/settings/drones-policy-draft/review", {
+            headers,
+            data: payload,
+          })
+        ).ok(),
+      ).toBe(true);
+    }
+    const key = await request.post("/admin/api/keys", {
+      headers,
+      data: { name: "Drones policy QC", allowed_models: ["fast"], rpm: 10, concurrency: 1 },
+    });
+    expect(key.ok()).toBe(true);
+    const { token } = await key.json();
+    const getConfig = () =>
+      request.get("/v1/client-config", { headers: { Authorization: "Bearer " + token } });
+    expect((await (await getConfig()).json()).codex).toBeUndefined();
+    await page.reload();
+    await activation.click();
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByLabel("Migration decision")
+      .fill("QC reviewed the unsupported legacy step limit.");
+    await dialog.getByRole("button", { name: "Activate policies", exact: true }).click();
+    await expect(page.getByText("A Drones policy release is active.")).toBeVisible();
+    const published = await (await getConfig()).json();
+    expect(published.codex.instructions).toBe("Browser QC draft");
+    expect(published.max_steps).toBe(35);
+    expect(await (await request.get("/admin/api/audit")).text()).toContain(
+      "settings.drones_policy_activate",
+    );
+
+    await page.screenshot({ path: testInfo.outputPath("drones-policy-preview.png") });
+  } finally {
+    const restored = await request.put(settings, { headers, data: { client } });
+    expect(restored.ok()).toBe(true);
+  }
+});

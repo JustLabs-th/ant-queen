@@ -15,16 +15,18 @@ type ClientTools struct {
 // set of the caller's roles. The app applies it as a ceiling; the gateway enforces models, rates, budgets and
 // logging whatever the app does.
 type ClientConfig struct {
-	DefaultModel      string      `json:"default_model"`
-	DefaultMode       string      `json:"default_mode"`
-	MaxMode           string      `json:"max_mode"`
-	MaxSteps          int         `json:"max_steps"`
-	DenyRules         []string    `json:"deny_rules"`
-	Instructions      string      `json:"instructions"`
-	Notice            string      `json:"notice"`
-	RetentionDays     int         `json:"retention_days"`
-	CaptureEncryption bool        `json:"capture_encryption"`
-	Tools             ClientTools `json:"tools"`
+	CodexPolicyError  error        `json:"-"`
+	Codex             *CodexPolicy `json:"codex,omitempty"`
+	DefaultModel      string       `json:"default_model"`
+	DefaultMode       string       `json:"default_mode"`
+	MaxMode           string       `json:"max_mode"`
+	MaxSteps          int          `json:"max_steps"`
+	DenyRules         []string     `json:"deny_rules"`
+	Instructions      string       `json:"instructions"`
+	Notice            string       `json:"notice"`
+	RetentionDays     int          `json:"retention_days"`
+	CaptureEncryption bool         `json:"capture_encryption"`
+	Tools             ClientTools  `json:"tools"`
 	// Paths are folders besides the project the tool set lets the agent work in.
 	Paths []string `json:"paths"`
 	// NetworkHosts are the only hosts web requests may reach; empty leaves any host.
@@ -46,6 +48,24 @@ type ClientConfig struct {
 // limit take the stricter of the two, and its instructions follow the company's. A person none of whose roles has
 // a tool set gets no tools.
 func BuildClientConfig(s Settings, defaultRetentionDays int, models []string, access *RoleAccess) ClientConfig {
+	out := buildLegacyClientConfig(s, defaultRetentionDays, models, access)
+	if s.DronesPolicy != nil && (access == nil || access.Tools) {
+		policy, err := s.DronesPolicy.resolve(access)
+		if err != nil {
+			out.CodexPolicyError = err
+		} else {
+			out.Codex = &policy
+		}
+		return out
+	}
+	preview := previewEffectiveCodexPolicy(out, access)
+	if len(preview.Unmapped) == 0 {
+		out.Codex = &preview.Policy
+	}
+	return out
+}
+
+func buildLegacyClientConfig(s Settings, defaultRetentionDays int, models []string, access *RoleAccess) ClientConfig {
 	c := s.Client
 	out := ClientConfig{
 		DefaultModel:      c.DefaultModel,

@@ -213,10 +213,16 @@ func (g *Gateway) ClientConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		access = &acc
 	}
-	b, _ := json.Marshal(store.BuildClientConfig(s, g.Config.Capture.RetentionDays, k.Models, access))
+	config := store.BuildClientConfig(s, g.Config.Capture.RetentionDays, k.Models, access)
+	if config.CodexPolicyError != nil {
+		writeError(w, 403, "drones_policy_unavailable", "Your Drones policy could not be resolved. Contact your Queen administrator.")
+		return
+	}
+	b, _ := json.Marshal(config)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
 }
+
 // unstatedMaxTokens is the output budget for a request that names none: the model's default_max_tokens when the
 // operator set one, else 1024. Codex never names one, and a thinking model can spend 1024 tokens before it answers.
 func unstatedMaxTokens(model config.Model) int64 {
