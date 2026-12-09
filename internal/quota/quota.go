@@ -32,6 +32,22 @@ redis.call('PEXPIRE',KEYS[2],ARGV[6])
 return 1
 `)
 
+var count = redis.NewScript(`
+local n=redis.call('INCR',KEYS[1])
+if n==1 then redis.call('PEXPIRE',KEYS[1],60000) end
+return n
+`)
+
+// Allow counts one request against key and says whether it is within perMinute. The minute starts at the key's
+// first request, so a burst across its end can see up to twice perMinute; that bounds abuse, not fair use.
+func (l *Limiter) Allow(ctx context.Context, key string, perMinute int) (bool, error) {
+	n, e := count.Run(ctx, l.Client, []string{"limit:{" + key + "}"}).Int()
+	if e != nil {
+		return false, e
+	}
+	return n <= perMinute, nil
+}
+
 func (l *Limiter) Acquire(ctx context.Context, key, id string, rpm, concurrency int, ttl time.Duration) (func(), error) {
 	now, e := l.Client.Time(ctx).Result()
 	if e != nil {

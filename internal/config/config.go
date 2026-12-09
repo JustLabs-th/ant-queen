@@ -37,12 +37,18 @@ type Config struct {
 	Email *mailer.Config `yaml:"email" json:"email"`
 	// Link configures the worker link (docs/worker-link.md).
 	Link Link `yaml:"link" json:"link"`
+	// TrustForwarded takes a client's address from the X-Forwarded-For header the nearest proxy added: set it
+	// when queen is behind a reverse proxy, never when clients reach it directly (they could then pick any
+	// address). The address limits sign-in traffic (SignInPerMinute) and is shown as a worker's "last seen from".
+	TrustForwarded bool `yaml:"trust_forwarded" json:"trust_forwarded"`
+	// SignInPerMinute is how many requests one client address may make in a minute to each endpoint that works
+	// before anyone is authenticated (sign-in, tokens, worker enrolment). Default 120.
+	SignInPerMinute int `yaml:"sign_in_per_minute" json:"sign_in_per_minute"`
 }
 
 // Link settings for the relay between ant-drones and ant-worker.
 type Link struct {
-	// TrustForwarded reads a worker's address from X-Forwarded-For (set it when queen is behind a proxy).
-	// The address is only shown to Admins as "last seen from"; no decision depends on it.
+	// TrustForwarded is the older place of the top-level trust_forwarded, still read: either turns it on.
 	TrustForwarded bool `yaml:"trust_forwarded" json:"trust_forwarded"`
 }
 type Auth struct {
@@ -193,6 +199,10 @@ func Load(path string) (Config, error) {
 	if c.Listen == "" {
 		c.Listen = "127.0.0.1:8080"
 	}
+	c.TrustForwarded = c.TrustForwarded || c.Link.TrustForwarded
+	if c.SignInPerMinute == 0 {
+		c.SignInPerMinute = 120
+	}
 	if c.Auth.GroupsClaim == "" {
 		c.Auth.GroupsClaim = "groups"
 	}
@@ -288,6 +298,9 @@ func (c Config) Validate() error {
 	k, e := base64.StdEncoding.DecodeString(c.EncryptionKey)
 	if e != nil || len(k) != 32 {
 		return errors.New("encryption_key must be base64 encoded 32 bytes")
+	}
+	if c.SignInPerMinute < 1 {
+		return errors.New("sign_in_per_minute must be at least 1")
 	}
 	if c.MaxRequestBytes < 1 || c.RequestTimeout < time.Second || c.HeaderTimeout < time.Second || c.MaxRetries < 0 || c.MaxRetries > 2 {
 		return errors.New("invalid request limits")

@@ -39,7 +39,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			people = auth
 		}
 		lk = link.New(s, people)
-		lk.TrustForwarded = c.Link.TrustForwarded
+		lk.TrustForwarded = c.TrustForwarded
 	}
 	a := Admin{s, c, archive, g.Mail, lk, auth}
 	r.Use(middleware.Recoverer)
@@ -85,20 +85,23 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	r.Get("/.well-known/ant-queen", discovery)
 	// The same document under /v1, for deployments whose proxies forward only /v1/* to the gateway.
 	r.Get("/v1/discovery", discovery)
-	r.Get("/auth/login", auth.Login)
-	r.Get("/auth/callback", auth.Callback)
+	// Endpoints that work before anyone is authenticated get a per-address limit. Back-channel logout is left
+	// out: it comes from the identity provider, which may send many at once.
+	limited := r.With(signInLimit(q, c.SignInPerMinute, c.TrustForwarded))
+	limited.Get("/auth/login", auth.Login)
+	limited.Get("/auth/callback", auth.Callback)
 	r.Post("/auth/backchannel-logout", auth.BackchannelLogout)
 	// Signing in a tool (ant-drones, ant-worker) through queen: see docs/login-broker.md.
-	r.Post("/auth/device", auth.DeviceStart)
-	r.Get("/auth/device/verify", auth.DeviceVerify)
-	r.Post("/auth/device/decision", auth.DeviceDecision)
-	r.Post("/auth/token", auth.Token)
-	r.Post("/auth/revoke", auth.Revoke)
+	limited.Post("/auth/device", auth.DeviceStart)
+	limited.Get("/auth/device/verify", auth.DeviceVerify)
+	limited.Post("/auth/device/decision", auth.DeviceDecision)
+	limited.Post("/auth/token", auth.Token)
+	limited.Post("/auth/revoke", auth.Revoke)
 	r.With(auth.Middleware, auth.CSRF).Post("/auth/logout", auth.Logout)
 	// Workers enrol and dial in, ant-drones drives them. Each authenticates inside its own handler, so none
 	// of these sits behind the browser session middleware.
 	if lk != nil {
-		r.Post("/v1/link/enroll", lk.Enroll)
+		limited.Post("/v1/link/enroll", lk.Enroll)
 		r.Get("/v1/link/worker", lk.Worker)
 		r.Get("/v1/link/control", lk.Control)
 	}

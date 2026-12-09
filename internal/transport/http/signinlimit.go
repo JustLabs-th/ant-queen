@@ -1,0 +1,46 @@
+package httptransport
+
+import (
+	"net"
+	"net/http"
+	"strings"
+
+	"ant-queen/internal/quota"
+)
+
+// signInLimit bounds what one client address may send, per minute, to an endpoint that works before anyone is
+// authenticated: starting a device sign-in stores a grant, enrolment checks a token, and none of them has a key
+// to apply a quota to.
+func signInLimit(q *quota.Limiter, perMinute int, trustForwarded bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ok, e := q.Allow(r.Context(), "signin:"+r.URL.Path+":"+clientAddress(r, trustForwarded), perMinute)
+			if e != nil {
+				http.Error(w, "sign-in is unavailable right now; try again shortly", http.StatusServiceUnavailable)
+				return
+			}
+			if !ok {
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, "too many requests from this address; wait a minute and try again", http.StatusTooManyRequests)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// clientAddress is the address a request came from: the connection's, or behind a trusted proxy the last entry of
+// X-Forwarded-For, which that proxy added (earlier entries are whatever the client sent).
+func clientAddress(r *http.Request, trustForwarded bool) string {
+	if trustForwarded {
+		if v := r.Header.Get("X-Forwarded-For"); v != "" {
+			parts := strings.Split(v, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
+	}
+	host, _, e := net.SplitHostPort(r.RemoteAddr)
+	if e != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
