@@ -90,7 +90,11 @@ const sections = [
   { id: "roles", name: "Roles", hint: "What a group or person gets" },
   { id: "tool-sets", name: "Tool sets", hint: "What an agent may do" },
   { id: "sso", name: "Single sign-on", hint: "The connection to your identity provider" },
-  { id: "ant-code", name: "Company defaults", hint: "What Ant Code starts with, and the limits for everyone" },
+  {
+    id: "ant-code",
+    name: "Company defaults",
+    hint: "What Ant Code starts with, and the limits for everyone",
+  },
   { id: "email", name: "Email", hint: "Sender and mail server" },
 ] as const;
 type SectionID = (typeof sections)[number]["id"];
@@ -1216,8 +1220,8 @@ function ClientSettingsCard({
 
           <h3 className="group-title">Limits for everyone</h3>
           <p className="hint">
-            These apply to every person. A tool set can add to them for a role (stricter modes,
-            more deny rules, a stricter sandbox); it cannot take them away.
+            These apply to every person. A tool set can add to them for a role (stricter modes, more
+            deny rules, a stricter sandbox); it cannot take them away.
           </p>
           <label className="field">
             Most permissive mode allowed

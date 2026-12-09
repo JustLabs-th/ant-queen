@@ -22,7 +22,7 @@ test("policies: create, reject duplicate, edit and delete", async ({ page, reque
 
   const group = `browser-${Date.now()}`;
   await page.getByRole("button", { name: "Create policy", exact: true }).click();
-  await page.getByLabel("Group or client").fill(`/${group}`);
+  await page.getByRole("complementary").getByLabel(/^Name/).fill(`/${group}`);
   await page.getByLabel("Monthly budget per person, USD").fill("2.5");
   await page
     .getByRole("complementary")
@@ -35,7 +35,7 @@ test("policies: create, reject duplicate, edit and delete", async ({ page, reque
   expect(await stored(group)).toMatchObject({ rpm: 30, monthly_budget_microusd: 2_500_000 });
 
   await page.getByRole("button", { name: "Create policy", exact: true }).click();
-  await page.getByLabel("Group or client").fill(group);
+  await page.getByRole("complementary").getByLabel(/^Name/).fill(group);
   await page
     .getByRole("complementary")
     .getByRole("button", { name: "Create policy", exact: true })

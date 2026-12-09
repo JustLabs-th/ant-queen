@@ -215,7 +215,9 @@ function ToolPicker({
           />
         </label>
       )}
-      <small>{every ? "Every tool is allowed." : all.length ? `${all.length} selected.` : emptyMeans}</small>
+      <small>
+        {every ? "Every tool is allowed." : all.length ? `${all.length} selected.` : emptyMeans}
+      </small>
     </fieldset>
   );
 }
@@ -956,9 +958,9 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 ))}
               </select>
               <small>
-                Windows only. Low integrity stops shell commands writing outside the project; it does not hide
-                files or cut the network. AppContainer reaches only the project, with no network. Where a
-                sandbox cannot run, the shell is turned off, not left open.
+                Windows only. Low integrity stops shell commands writing outside the project; it
+                does not hide files or cut the network. AppContainer reaches only the project, with
+                no network. Where a sandbox cannot run, the shell is turned off, not left open.
               </small>
             </label>
             <label className="field">
