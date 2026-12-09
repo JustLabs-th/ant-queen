@@ -890,6 +890,8 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
               Description
               <input name="description" maxLength={500} defaultValue={editing.description} />
             </label>
+            {/* The "ant-drones:" notes below say what ant-drones (Codex) does with each value. They are kept by hand
+                in step with ant-drones' codex_rules.rs and codex_policy.rs; change them together. */}
             <div className="field">
               Tools allowed
               <ToolPicker
@@ -899,6 +901,10 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 allowAll
                 emptyMeans="Nothing ticked: every tool is allowed."
               />
+              <small>
+                ant-drones: a list without shell takes commands away; Codex cannot limit its other
+                tools to a list.
+              </small>
             </div>
             <div className="field">
               Tools denied
@@ -908,6 +914,10 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 value={editing.spec.tools.deny}
                 emptyMeans="Nothing ticked: no tool is denied. A denied tool stays denied even if another of the person’s roles allows it."
               />
+              <small>
+                ant-drones: shell takes commands away; every tool (*) leaves reading and talking
+                only; other tools are not applied.
+              </small>
             </div>
             <label className="field">
               Rules allowed
@@ -918,6 +928,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 defaultValue={text(editing.spec.rules.allow)}
                 placeholder="shell(cargo test*)"
               />
+              <small>ant-drones: not applied.</small>
             </label>
             <label className="field">
               Rules denied
@@ -928,6 +939,11 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 defaultValue={text(editing.spec.rules.deny)}
                 placeholder="write(**/.env)"
               />
+              <small>
+                ant-drones: shell(command) and shell(command:*) refuse every command that starts
+                with those words; read, write and fetch rules, and a wildcard inside a word, are not
+                applied.
+              </small>
             </label>
             <label className="field">
               Folders
@@ -947,6 +963,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 defaultValue={text(editing.spec.network.hosts)}
               />
               <small>The only hosts web_fetch may reach. Empty means no limit.</small>
+              <small>ant-drones: commands get no network at all, and web search is off.</small>
             </label>
             <label className="field">
               Shell sandbox
@@ -962,6 +979,9 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 does not hide files or cut the network. AppContainer reaches only the project, with
                 no network. Where a sandbox cannot run, the shell is turned off, not left open.
               </small>
+              <small>
+                ant-drones: not applied; Codex uses its own sandbox (see Company defaults).
+              </small>
             </label>
             <label className="field">
               Folders an AppContainer may read
@@ -973,6 +993,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 placeholder="C:\Users\you\.cargo"
               />
               <small>Outside the project, such as a toolchain. Needed only for AppContainer.</small>
+              <small>ant-drones: not applied; Codex does not limit reads.</small>
             </label>
             <label className="field">
               Commands outside the sandbox
@@ -1002,6 +1023,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
               />
               May create new skills
             </label>
+            <small>ant-drones: skills settings are not applied.</small>
             <label className="field">
               Starting mode
               <select name="mode_default" defaultValue={editing.spec.mode.default}>
@@ -1031,6 +1053,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 defaultValue={text(editing.spec.approval.always_ask)}
                 placeholder="shell"
               />
+              <small>ant-drones: not applied.</small>
             </label>
             <div className="split-fields">
               <label className="field">
@@ -1064,6 +1087,7 @@ export function ToolSetsPanel({ canEdit, generation }: { canEdit: boolean; gener
                 />
               </label>
             </div>
+            <small>ant-drones: limits are not applied.</small>
             <label className="field">
               Instructions
               <textarea name="instructions" rows={3} defaultValue={editing.spec.instructions} />
