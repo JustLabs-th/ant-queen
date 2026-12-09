@@ -125,30 +125,36 @@ export function SettingsPanel({
     <div className="settings-layout">
       <nav className="subnav" aria-label="Settings">
         <ul>
-          {sections.filter((s) => canEdit || s.id !== "drones-policy").map((s) => (
-            <li key={s.id}>
-              <a
-                href={hrefWith(
-                  { section: s.id === "overview" ? null : s.id },
-                  new URLSearchParams(params).toString(),
-                )}
-                aria-current={section === s.id ? "page" : undefined}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                  e.preventDefault();
-                  setParams({ section: s.id === "overview" ? null : s.id }, "push");
-                }}
-              >
-                <span>{s.name}</span>
-                <small>{s.hint}</small>
-              </a>
-            </li>
-          ))}
+          {sections
+            .filter((s) => canEdit || s.id !== "drones-policy")
+            .map((s) => (
+              <li key={s.id}>
+                <a
+                  href={hrefWith(
+                    { section: s.id === "overview" ? null : s.id },
+                    new URLSearchParams(params).toString(),
+                  )}
+                  aria-current={section === s.id ? "page" : undefined}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    setParams({ section: s.id === "overview" ? null : s.id }, "push");
+                  }}
+                >
+                  <span>{s.name}</span>
+                  <small>{s.hint}</small>
+                </a>
+              </li>
+            ))}
         </ul>
       </nav>
       <div className="settings-content">
         {section === "drones-policy" ? (
-          canEdit ? <DronesPolicyPreview generation={generation} /> : <p>Owner access is required.</p>
+          canEdit ? (
+            <DronesPolicyPreview generation={generation} />
+          ) : (
+            <p>Owner access is required.</p>
+          )
         ) : section === "email" ? (
           <EmailPanel canEdit={canEdit} generation={generation} />
         ) : section === "roles" ? (
