@@ -12,7 +12,7 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
   try {
     const update = await request.put(settings, {
       headers,
-      data: { client: { ...client, max_steps: 35 } },
+      data: { client: { ...client, max_steps: 35, deny_rules: ["read(**/.env)"] } },
     });
     expect(update.ok()).toBe(true);
     await page.goto("/admin?view=settings&section=drones-policy");
@@ -22,7 +22,12 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
       .locator("details")
       .filter({ has: page.getByText("Company defaults", { exact: true }) });
     await expect(company.getByText("Needs review before migration")).toBeVisible();
-    await expect(company.getByText("max_steps", { exact: true })).toBeVisible();
+    await expect(company.getByText("deny: read(**/.env)", { exact: true })).toBeVisible();
+    await expect(
+      company
+        .getByRole("list", { name: "Dropped settings" })
+        .getByText("max_steps", { exact: true }),
+    ).toBeVisible();
     await expect(company.getByText("workspace-write", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: /apply migration/i })).toHaveCount(0);
     await company.getByText("Edit draft", { exact: true }).click();
@@ -93,7 +98,7 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
     const dialog = page.getByRole("dialog");
     await dialog
       .getByLabel("Migration decision")
-      .fill("QC reviewed the unsupported legacy step limit.");
+      .fill("QC reviewed the unsupported legacy read deny.");
     await dialog.getByRole("button", { name: "Activate policies", exact: true }).click();
     await expect(page.getByText("A Drones policy release is active.")).toBeVisible();
     const published = await (await getConfig()).json();

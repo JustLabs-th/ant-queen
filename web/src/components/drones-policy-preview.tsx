@@ -14,6 +14,7 @@ type Preview = {
     commands: { enabled: boolean; rules: { prefix: string[]; decision: string }[] };
   };
   unmapped: string[];
+  dropped: string[];
 };
 
 type SavedDraft = { policy: Preview["policy"]; reviewed: boolean };
@@ -27,7 +28,7 @@ type PreviewResult = {
 };
 
 function Policy({ preview }: { preview: Preview }) {
-  const { policy, unmapped } = preview;
+  const { policy, unmapped, dropped } = preview;
   return (
     <>
       <dl className="inspector-metrics">
@@ -75,6 +76,16 @@ function Policy({ preview }: { preview: Preview }) {
         </>
       ) : (
         <p>All checked settings can be converted.</p>
+      )}
+      {dropped.length > 0 && (
+        <>
+          <p>Dropped (Codex has no counterpart)</p>
+          <ul aria-label="Dropped settings">
+            {dropped.map((setting, index) => (
+              <li key={index}>{setting}</li>
+            ))}
+          </ul>
+        </>
       )}
     </>
   );

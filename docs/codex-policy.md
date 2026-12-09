@@ -223,6 +223,11 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 - **Machine approvals:** in v1, approvals is effectively company-wide, because a role must match the company value to be published. Before it opens any thread, Drones reads `configRequirements/read`. If the machine's Codex requirements do not allow the policy's approval value, Drones refuses and names the allowed values. On the review machine they are `on-request` and `untrusted`, so a `never` policy cannot run there.
 - **Verified:** the full Queen suite passed on Linux against a disposable PostgreSQL 17, including integration. Web typecheck and Prettier passed. Drones: clippy, 60 Rust tests, and the real-Codex thread test, which now also reads the machine requirements.
 
+### Modes and step limit (2026-12-10)
+
+- **Dropped, not blocking:** `default_mode`, `max_steps` and `max_mode: accept-edits` are now listed under `dropped` in the migration preview, as section 5 says, instead of under `unmapped`. A company or role whose only unconvertible settings are these gets its Codex v1 policy automatically. Drones Policy shows them in a "Dropped" list. The legacy `max_steps` and `default_mode` fields are still served for older apps until Step 6, so decision 3 in section 10 can still keep `max_steps` for a future Codex setting.
+- **Network was not stricter:** a legacy policy with no `network_hosts` converts to `network.enabled: false`. The legacy Drones path already gave commands no network (`sandbox_workspace_write.network_access = false`) whatever the hosts, so this conversion keeps the behaviour people have today. No change.
+
 ### Step 6 rollout gate (2026-12-09)
 
 The v1 parser and legacy fallback are both present in the current Drones worktree, and Queen still returns legacy response fields. QC has verified the v1 path in development and the publish flow in an isolated instance. This does not establish which Drones builds are installed or whether live roles all have compatible published policies.
