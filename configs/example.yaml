@@ -12,7 +12,12 @@ upstream_header_timeout: 60s
 max_retries: 1
 
 auth:
+  # disabled: no sign-in, every caller is an Owner who can read captured conversations. The gateway then refuses
+  # to start unless listen and public_url are loopback addresses. Use oidc on any server others can reach.
   mode: disabled
+  # Development containers only (deploy/compose.yaml sets it): allow mode disabled to listen on every interface
+  # inside a container whose port is published on loopback alone.
+  insecure_allow_remote: ${GATEWAY_AUTH_INSECURE_ALLOW_REMOTE}
   # Only required in oidc mode. Subjects identify accounts within this issuer.
   issuer: "${OIDC_ISSUER}"
   client_id: "${OIDC_CLIENT_ID}"

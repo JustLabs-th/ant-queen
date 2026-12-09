@@ -1,3 +1,6 @@
+# Development stack: SSO is off in configs/example.yaml, so every caller is an Owner. The gateway listens on every
+# interface inside its container and is published on 127.0.0.1 only; do not publish it further or run this file
+# as a production deploy. For a server, use auth.mode oidc (see docs/sso-setup.md).
 name: ant-queen
 x-backend: &backend
   build:
@@ -8,6 +11,8 @@ x-backend: &backend
     REDIS_URL: redis://redis:6379/0
     GATEWAY_ENCRYPTION_KEY: ${GATEWAY_ENCRYPTION_KEY:?Set GATEWAY_ENCRYPTION_KEY in .env}
     GATEWAY_LISTEN: 0.0.0.0:8080
+    # Lets SSO-off listen beyond loopback inside the container (see the note at the top).
+    GATEWAY_AUTH_INSECURE_ALLOW_REMOTE: "true"
     GATEWAY_WEB_URL: http://web:3000
     GATEWAY_PUBLIC_URL: ${GATEWAY_PUBLIC_URL:-http://localhost:8080}
     OPENAI_API_KEY: ${OPENAI_API_KEY:-}

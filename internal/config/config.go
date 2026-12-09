@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -73,6 +75,10 @@ type Auth struct {
 	// (email_verified: true) count where the gateway relies on it: linking a personal connector
 	// account is matched by e-mail. Leave it off unless the provider does not send the claim at all.
 	AllowUnverifiedEmail bool `yaml:"allow_unverified_email" json:"allow_unverified_email"`
+	// InsecureAllowRemote lets mode "disabled" listen or be reached beyond this machine. Without sign-in every
+	// caller is an Owner who can read captured conversations, so it is for a development container whose port
+	// is published only on loopback, never for a server others can reach.
+	InsecureAllowRemote bool `yaml:"insecure_allow_remote" json:"insecure_allow_remote"`
 }
 type Provider struct {
 	Type    string `yaml:"type" json:"type"`
@@ -217,6 +223,25 @@ func Load(path string) (Config, error) {
 	}
 	return c, c.Validate()
 }
+
+// listenHost is the host part of a listen address; "" (every interface) when it names none.
+func listenHost(listen string) string {
+	host, _, e := net.SplitHostPort(listen)
+	if e != nil {
+		return ""
+	}
+	return host
+}
+
+// isLoopbackHost says whether host names this machine only: localhost or a loopback IP address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return true
+	}
+	ip, e := netip.ParseAddr(host)
+	return e == nil && ip.IsLoopback()
+}
+
 func (c Config) Validate() error {
 	if c.Email != nil {
 		if e := c.Email.Validate(); e != nil {
@@ -241,6 +266,9 @@ func (c Config) Validate() error {
 	u, e := url.Parse(c.PublicURL)
 	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" {
 		return errors.New("public_url must be an HTTP origin without path")
+	}
+	if c.Auth.Mode == "disabled" && !c.Auth.InsecureAllowRemote && (!isLoopbackHost(listenHost(c.Listen)) || !isLoopbackHost(u.Hostname())) {
+		return errors.New("auth.mode disabled makes every caller an Owner who can read captured conversations, so listen and public_url must be loopback addresses; turn on SSO (auth.mode oidc), or for a development container only set auth.insecure_allow_remote: true")
 	}
 	if c.WebURL != "" {
 		web, e := url.Parse(c.WebURL)
