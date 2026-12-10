@@ -12,6 +12,7 @@ type Worker = {
   last_seen_at: string | null;
   last_seen_addr: string;
   revoked_at: string | null;
+  instructions: string;
   online: boolean;
   sessions: number;
 };
@@ -27,10 +28,22 @@ type Access = {
 type Person = { id: string; email: string; subject: string };
 type Enrollment = { token: string; expires_at: string; label: string };
 
+/** Kept in step with store.MaxWorkerInstructions. */
+const maxInstructions = 20000;
+
 const kindLabel = { group: "Group", user: "Person", client: "Service client" } as const;
 
 /** Edge machines running an ant-worker, and who may drive them (docs/worker-link.md). */
-export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; generation: number }) {
+/** canEdit is for Owners (enrolling, revoking, access); canInstruct for Admins too (what a worker is for). */
+export function WorkersPanel({
+  canEdit,
+  canInstruct,
+  generation,
+}: {
+  canEdit: boolean;
+  canInstruct: boolean;
+  generation: number;
+}) {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [access, setAccess] = useState<Access[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
@@ -43,6 +56,7 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
   const [copied, setCopied] = useState("");
   const [revoking, setRevoking] = useState<Worker | null>(null);
+  const [instructing, setInstructing] = useState<Worker | null>(null);
   const [removing, setRemoving] = useState<Access | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -113,6 +127,7 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
                 onClick={() => {
                   setAdding(true);
                   setGranting(false);
+                  setInstructing(null);
                 }}
               >
                 Add worker
@@ -168,6 +183,13 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
                     <td>
                       <strong>{w.label}</strong>
                       <small className="mono">{w.id}</small>
+                      {w.instructions ? (
+                        <small title={w.instructions}>
+                          {w.instructions.length > 80
+                            ? w.instructions.slice(0, 80) + "…"
+                            : w.instructions}
+                        </small>
+                      ) : null}
                     </td>
                     <td>
                       {w.revoked_at ? (
@@ -188,9 +210,18 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
                       {w.last_seen_addr ? <small className="mono">{w.last_seen_addr}</small> : null}
                     </td>
                     <td>
-                      {canEdit && !w.revoked_at ? (
+                      {!w.revoked_at ? (
                         <div className="actions end">
-                          <button onClick={() => setRevoking(w)}>Revoke</button>
+                          <button
+                            onClick={() => {
+                              setInstructing(w);
+                              setAdding(false);
+                              setGranting(false);
+                            }}
+                          >
+                            Instructions
+                          </button>
+                          {canEdit ? <button onClick={() => setRevoking(w)}>Revoke</button> : null}
                         </div>
                       ) : null}
                     </td>
@@ -220,6 +251,7 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
                 onClick={() => {
                   setGranting(true);
                   setAdding(false);
+                  setInstructing(null);
                 }}
               >
                 Add access
@@ -372,6 +404,25 @@ export function WorkersPanel({ canEdit, generation }: { canEdit: boolean; genera
             run(async () => {
               await api("/worker-access", { method: "POST", body: JSON.stringify(body) });
               setGranting(false);
+            })
+          }
+        />
+      ) : null}
+
+      {instructing ? (
+        <InstructionsForm
+          key={instructing.id}
+          worker={instructing}
+          canEdit={canInstruct}
+          busy={busy}
+          onCancel={() => setInstructing(null)}
+          onSave={(instructions) =>
+            run(async () => {
+              await api(`/workers/${instructing.id}/instructions`, {
+                method: "PUT",
+                body: JSON.stringify({ instructions }),
+              });
+              setInstructing(null);
             })
           }
         />
@@ -609,6 +660,75 @@ function GrantForm({
           </button>
           <button type="button" onClick={onCancel}>
             Cancel
+          </button>
+        </div>
+      </form>
+    </aside>
+  );
+}
+
+/** What one worker is for: the last layer of its sessions' instructions (docs/worker-codex.md, section 4). */
+function InstructionsForm({
+  worker,
+  canEdit,
+  busy,
+  onCancel,
+  onSave,
+}: {
+  worker: Worker;
+  canEdit: boolean;
+  busy: boolean;
+  onCancel: () => void;
+  onSave: (instructions: string) => void;
+}) {
+  // Taken once: the list reloads every few seconds and must not overwrite what is being typed.
+  const [value, setValue] = useState(worker.instructions);
+  return (
+    <aside className="panel side-panel" aria-labelledby="instructions-form-title">
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave(value.trim());
+        }}
+      >
+        <div className="side-head">
+          <h2 id="instructions-form-title">Instructions for {worker.label}</h2>
+          <button type="button" className="icon" aria-label="Close" onClick={onCancel}>
+            <CloseIcon />
+          </button>
+        </div>
+        <label className="field">
+          What this worker is for
+          <textarea
+            rows={12}
+            value={value}
+            maxLength={maxInstructions}
+            disabled={!canEdit}
+            placeholder="This machine builds the mobile app. Projects are in /srv/build. Never touch /srv/release."
+            onChange={(e) => setValue(e.target.value)}
+          />
+          <small>
+            Codex reads this after the company’s, the person’s roles’ and the agent role’s
+            instructions, on this worker only. It shapes what the agent does, not what it may do:
+            the Drones Policy decides that. {value.length.toLocaleString()} of{" "}
+            {maxInstructions.toLocaleString()} characters.
+          </small>
+        </label>
+        {canEdit && worker.sessions > 0 ? (
+          <p className="hint">
+            Saving ends the {worker.sessions} open {worker.sessions === 1 ? "session" : "sessions"}{" "}
+            on this worker; people open it again under the new instructions.
+          </p>
+        ) : null}
+        <div className="actions">
+          {canEdit ? (
+            <button className="primary" disabled={busy || value.trim() === worker.instructions}>
+              {busy ? "Saving…" : "Save instructions"}
+            </button>
+          ) : null}
+          <button type="button" onClick={onCancel}>
+            {canEdit ? "Cancel" : "Close"}
           </button>
         </div>
       </form>

@@ -687,3 +687,106 @@ func TestAWorkerSessionCallsQueenAsThePerson(t *testing.T) {
 		t.Fatalf("after the session ended: %d %s", status, b)
 	}
 }
+
+// What an administrator writes a worker is for reaches its sessions as the last layer of instructions, and an edit
+// ends the sessions under the old ones at once (docs/worker-codex.md, section 4).
+func TestAWorkersInstructionsReachItsSessionsAndAnEditEndsThem(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	ctx := context.Background()
+	s := f.rt.Store
+	svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
+	if status, b, _ := f.call("PUT", "/admin/api/policies", svc, `{"name":"llm-users","allowed_models":["fast"],"rpm":100,"concurrency":8,"allowed_connectors":[]}`, false); status != 200 {
+		t.Fatalf("policy: %d %s", status, b)
+	}
+	publishDronesPolicy(t, s, workspacePolicy())
+	tok, _, _ := s.CreateEnrollment(ctx, "build", nil, "", 0)
+	wk, e := s.Enroll(ctx, tok, secretHash("the-secret"), "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.GrantAccess(ctx, "group", "llm-users", &wk.ID, nil, nil, ""); e != nil {
+		t.Fatal(e)
+	}
+	if status, b, _ := f.call("PUT", "/admin/api/workers/"+wk.ID+"/instructions", svc, `{"instructions":"Builds the mobile app."}`, false); status != 204 {
+		t.Fatalf("instructions: %d %s", status, b)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(f.server.URL, "http")
+	dial := func(path string, h http.Header) *websocket.Conn {
+		t.Helper()
+		c, _, e := websocket.Dial(ctx, wsURL+path, &websocket.DialOptions{HTTPHeader: h})
+		if e != nil {
+			t.Fatalf("dial %s: %v", path, e)
+		}
+		t.Cleanup(func() { _ = c.CloseNow() })
+		return c
+	}
+	send := func(c *websocket.Conn, body string, fr link.Frame) {
+		t.Helper()
+		fr.V, fr.Body = link.Version, json.RawMessage(body)
+		b, _ := json.Marshal(fr)
+		if e := c.Write(ctx, websocket.MessageText, b); e != nil {
+			t.Fatal(e)
+		}
+	}
+	recv := func(c *websocket.Conn) link.Frame {
+		t.Helper()
+		for {
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, data, e := c.Read(rctx)
+			cancel()
+			if e != nil {
+				t.Fatalf("read: %v", e)
+			}
+			var fr link.Frame
+			_ = json.Unmarshal(data, &fr)
+			if fr.T != link.TypePing {
+				return fr
+			}
+		}
+	}
+	const versions = `"versions":{"min":1,"max":1}`
+	w := dial("/v1/link/worker", nil)
+	send(w, `{`+versions+`,"id":"`+wk.ID+`","secret":"the-secret"}`, link.Frame{T: link.TypeHello})
+	recv(w)
+	person := m.sign(t, map[string]any{"sub": "pat", "email": "pat@example.test", "azp": "ant-code", "groups": []string{"/llm-users"}})
+	c := dial("/v1/link/control?worker="+wk.ID, http.Header{"Authorization": {"Bearer " + person}})
+	send(c, `{`+versions+`}`, link.Frame{T: link.TypeHello})
+	recv(c)
+	// open opens a session and returns it with the instructions the worker was sent for it.
+	open := func(id string) (string, string) {
+		t.Helper()
+		send(c, `{}`, link.Frame{T: link.TypeOpen, ID: id})
+		opened := recv(c)
+		if opened.T != link.TypeWelcome || opened.S == "" {
+			t.Fatalf("open: %s %s", opened.T, opened.Body)
+		}
+		var body struct{ Codex store.CodexPolicy }
+		if e := json.Unmarshal(recv(w).Body, &body); e != nil {
+			t.Fatal(e)
+		}
+		return opened.S, body.Codex.Instructions
+	}
+	sid, instructions := open("o1")
+	if !strings.HasSuffix(instructions, "Builds the mobile app.") {
+		t.Fatalf("the worker's instructions come last: %q", instructions)
+	}
+
+	if status, b, _ := f.call("PUT", "/admin/api/workers/"+wk.ID+"/instructions", svc, `{"instructions":"Runs the nightly tests."}`, false); status != 204 {
+		t.Fatalf("edit: %d %s", status, b)
+	}
+	if fr := recv(c); fr.T != link.TypeClose || fr.S != sid || !strings.Contains(string(fr.Body), "policy changed") {
+		t.Fatalf("the session under the old instructions ends: %s %s", fr.T, fr.Body)
+	}
+	recv(w)
+	if _, instructions := open("o2"); !strings.HasSuffix(instructions, "Runs the nightly tests.") || strings.Contains(instructions, "mobile") {
+		t.Fatalf("a new session gets the new instructions: %q", instructions)
+	}
+	if status, _, _ := f.call("PUT", "/admin/api/workers/"+wk.ID+"/instructions", svc, `{"instructions":"`+strings.Repeat("a", store.MaxWorkerInstructions+1)+`"}`, false); status != 400 {
+		t.Fatalf("too long: %d", status)
+	}
+	if status, _, _ := f.call("PUT", "/admin/api/workers/wk_none/instructions", svc, `{"instructions":""}`, false); status != 404 {
+		t.Fatalf("no such worker: %d", status)
+	}
+}

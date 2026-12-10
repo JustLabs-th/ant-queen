@@ -159,6 +159,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/workers", a.Workers)
 			r.Get("/worker-access", a.WorkerAccess)
 			r.Delete("/worker-access/{id}", a.rechecking(a.RevokeWorkerAccess))
+			r.Put("/workers/{id}/instructions", a.rechecking(a.PutWorkerInstructions))
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Get("/settings/drones-policy-preview", a.DronesPolicyPreview)

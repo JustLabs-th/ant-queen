@@ -42,13 +42,15 @@ type Worker struct {
 	LastSeenAt *time.Time `json:"last_seen_at"`
 	LastAddr   string     `json:"last_seen_addr"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	// Instructions say what this worker is for: the last layer of its sessions' instructions (docs/worker-codex.md).
+	Instructions string `json:"instructions"`
 }
 
-const workerColumns = `id, label, agent_role, enrolled_by, created_at, last_seen_at, last_seen_addr, revoked_at`
+const workerColumns = `id, label, agent_role, enrolled_by, created_at, last_seen_at, last_seen_addr, revoked_at, instructions`
 
 func scanWorker(row pgx.Row) (Worker, error) {
 	var w Worker
-	e := row.Scan(&w.ID, &w.Label, &w.AgentRole, &w.EnrolledBy, &w.CreatedAt, &w.LastSeenAt, &w.LastAddr, &w.RevokedAt)
+	e := row.Scan(&w.ID, &w.Label, &w.AgentRole, &w.EnrolledBy, &w.CreatedAt, &w.LastSeenAt, &w.LastAddr, &w.RevokedAt, &w.Instructions)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return w, ErrNotFound
 	}
@@ -151,7 +153,7 @@ func (s *Store) AuthenticateWorker(ctx context.Context, id, secret, addr string)
 
 func scanWorkerWithSecrets(row pgx.Row, current *string, prev **string, until **time.Time) (Worker, error) {
 	var w Worker
-	e := row.Scan(&w.ID, &w.Label, &w.AgentRole, &w.EnrolledBy, &w.CreatedAt, &w.LastSeenAt, &w.LastAddr, &w.RevokedAt, current, prev, until)
+	e := row.Scan(&w.ID, &w.Label, &w.AgentRole, &w.EnrolledBy, &w.CreatedAt, &w.LastSeenAt, &w.LastAddr, &w.RevokedAt, &w.Instructions, current, prev, until)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return w, ErrNotFound
 	}
@@ -179,6 +181,18 @@ func (s *Store) Workers(ctx context.Context) ([]Worker, error) {
 		out = append(out, w)
 	}
 	return out, rows.Err()
+}
+
+// SetWorkerInstructions replaces what worker `id` is for. Check them with ValidWorkerInstructions first.
+func (s *Store) SetWorkerInstructions(ctx context.Context, id, instructions string) error {
+	tag, e := s.DB.Exec(ctx, `UPDATE workers SET instructions = $2 WHERE id = $1`, id, instructions)
+	if e != nil {
+		return e
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // RevokeWorker ends a worker's right to connect. Revoking twice is not an error.

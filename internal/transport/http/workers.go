@@ -72,6 +72,33 @@ func (a *Admin) CreateEnrollment(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"token": token, "expires_at": expires, "label": in.Label})
 }
 
+// PutWorkerInstructions replaces what a worker is for (Admin). Wrapped in rechecking, so the sessions open on it,
+// which run under the old instructions, end and are opened again under the new ones.
+func (a *Admin) PutWorkerInstructions(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var in struct {
+		Instructions string `json:"instructions"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if e := store.ValidWorkerInstructions(in.Instructions); e != nil {
+		http.Error(w, e.Error(), 400)
+		return
+	}
+	if !a.audit(w, r, "worker.instructions", "worker:"+id) {
+		return
+	}
+	switch e := a.Store.SetWorkerInstructions(r.Context(), id, in.Instructions); {
+	case errors.Is(e, store.ErrNotFound):
+		http.NotFound(w, r)
+	case e != nil:
+		http.Error(w, "instructions could not be saved", 503)
+	default:
+		w.WriteHeader(204)
+	}
+}
+
 // RevokeWorker ends a worker's right to connect and drops its connection and sessions (Owner).
 func (a *Admin) RevokeWorker(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
