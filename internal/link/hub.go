@@ -496,6 +496,10 @@ func (h *Hub) end(s *session, reason string, skip ...*Peer) {
 		return
 	}
 	delete(h.sessions, s.id)
+	// The hook first: what depends on the session being open (its token) is gone before either side hears it ended.
+	if h.hooks.Ended != nil {
+		h.hooks.Ended(s.id, s.worker, s.person, reason, s.nToWorker, s.nToCtl)
+	}
 	body, _ := json.Marshal(map[string]string{"reason": reason})
 	closing := Frame{V: Version, T: TypeClose, S: s.id, Body: body}
 	skipped := func(p *Peer) bool {
@@ -511,8 +515,5 @@ func (h *Hub) end(s *session, reason string, skip ...*Peer) {
 	}
 	if wp := h.workers[s.worker]; wp != nil && !skipped(wp) {
 		wp.Send(closing)
-	}
-	if h.hooks.Ended != nil {
-		h.hooks.Ended(s.id, s.worker, s.person, reason, s.nToWorker, s.nToCtl)
 	}
 }

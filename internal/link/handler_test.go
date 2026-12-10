@@ -445,6 +445,51 @@ func TestAPersonDrivesAWorkerThroughTheRelay(t *testing.T) {
 	}
 }
 
+func TestASessionTokenWorksWhileItsSessionIsOpen(t *testing.T) {
+	e := newEnv(t)
+	w := e.workerOnline(t)
+	c, _, _ := e.dial(t, "/v1/link/control?worker=wk_test", bearerHeader("tok-alice"))
+	c.send(hello("", ""))
+	c.recv()
+	c.send(Frame{T: TypeOpen, ID: "o1"})
+	sid := c.recv().S
+	var open struct{ Token string }
+	if err := json.Unmarshal(w.recv().Body, &open); err != nil || !strings.HasPrefix(open.Token, store.SessionTokenPrefix) {
+		t.Fatalf("the worker is given a session token: %q %v", open.Token, err)
+	}
+	who, worker, ok := e.h.SessionPrincipal(open.Token)
+	if !ok || who.ID != "u_alice" || worker != "wk_test" {
+		t.Fatalf("the token names the person and the worker: %+v %q %v", who, worker, ok)
+	}
+	if _, _, ok := e.h.SessionPrincipal(open.Token + "x"); ok {
+		t.Fatal("only the token itself works")
+	}
+
+	c.send(Frame{T: TypeClose, S: sid, N: 1, Body: json.RawMessage(`{"reason":"done"}`)})
+	w.recv()
+	if _, _, ok := e.h.SessionPrincipal(open.Token); ok {
+		t.Fatal("the token stops working when its session ends")
+	}
+}
+
+func TestAnOpenThatFailsLeavesNoToken(t *testing.T) {
+	e := newEnv(t)
+	e.enrolled(t) // enrolled, not connected
+	c, _, _ := e.dial(t, "/v1/link/control?worker=wk_test", bearerHeader("tok-alice"))
+	c.send(hello("", ""))
+	c.recv()
+	c.send(Frame{T: TypeOpen, ID: "o1"})
+	if f := c.recv(); f.T != TypeError {
+		t.Fatalf("got %s %s", f.T, f.Body)
+	}
+	e.h.mu.Lock()
+	left := len(e.h.tokens)
+	e.h.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d tokens left after a failed open", left)
+	}
+}
+
 func TestASessionWithoutACodexPolicyIsNotOpened(t *testing.T) {
 	e := newEnv(t)
 	w := e.workerOnline(t)

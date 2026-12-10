@@ -59,6 +59,9 @@ type Key struct {
 	Connectors []string   `json:"allowed_connectors"`
 	RevokedAt  *time.Time `json:"revoked_at"`
 	CreatedAt  time.Time  `json:"created_at"`
+	// Worker is the worker a call comes through when it was made for a person in one of their worker sessions. It
+	// is not stored with the key; the request log records it (Request.By).
+	Worker string `json:"-"`
 }
 
 const keyColumns = `id,name,prefix,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors,revoked_at,created_at`
@@ -165,15 +168,26 @@ type Request struct {
 	ArchiveKey    *string    `json:"archive_key"`
 	// Encrypted tells whether the captured payloads are sealed (see the capture_encryption setting).
 	Encrypted bool `json:"encrypted"`
+	// Worker is the worker the call came through, for a call made in a person's worker session.
+	Worker *string `json:"worker_id"`
 }
 
-const requestColumns = `id,key_id,owner_user_id,model,provider,stream,state,http_status,input_tokens,output_tokens,cost_microusd,usage_status,started_at,finished_at,error_code,archive_key,first_output_at,operation,encrypted`
+const requestColumns = `id,key_id,owner_user_id,worker_id,model,provider,stream,state,http_status,input_tokens,output_tokens,cost_microusd,usage_status,started_at,finished_at,error_code,archive_key,first_output_at,operation,encrypted`
 
 func scanRequest(row pgx.Row) (Request, error) {
 	var r Request
-	e := row.Scan(&r.ID, &r.KeyID, &r.Owner, &r.Model, &r.Provider, &r.Stream, &r.State, &r.Status, &r.Input, &r.Output, &r.Cost, &r.UsageStatus, &r.StartedAt, &r.FinishedAt, &r.Error, &r.ArchiveKey, &r.FirstOutputAt, &r.Operation, &r.Encrypted)
+	e := row.Scan(&r.ID, &r.KeyID, &r.Owner, &r.Worker, &r.Model, &r.Provider, &r.Stream, &r.State, &r.Status, &r.Input, &r.Output, &r.Cost, &r.UsageStatus, &r.StartedAt, &r.FinishedAt, &r.Error, &r.ArchiveKey, &r.FirstOutputAt, &r.Operation, &r.Encrypted)
 	return r, e
 }
+
+// By records whose key a request was made with: the key, its owner and, for a worker session, the worker.
+func (r *Request) By(k Key) {
+	r.KeyID, r.Owner = &k.ID, k.Owner
+	if k.Worker != "" {
+		r.Worker = &k.Worker
+	}
+}
+
 func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) error {
 	if r.Operation == "" {
 		r.Operation = "chat.completion"
@@ -184,7 +198,7 @@ func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) err
 	}
 	defer tx.Rollback(ctx)
 	var encrypted bool
-	e = tx.QueryRow(ctx, `INSERT INTO requests(id,key_id,owner_user_id,model,provider,stream,expires_at,operation,encrypted) VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(days=>`+retentionDaysSQL("$7")+`),$8,`+captureEncryptedSQL+`) RETURNING encrypted`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation).Scan(&encrypted)
+	e = tx.QueryRow(ctx, `INSERT INTO requests(id,key_id,owner_user_id,worker_id,model,provider,stream,expires_at,operation,encrypted) VALUES($1,$2,$3,$9,$4,$5,$6,now()+make_interval(days=>`+retentionDaysSQL("$7")+`),$8,`+captureEncryptedSQL+`) RETURNING encrypted`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation, r.Worker).Scan(&encrypted)
 	if e != nil {
 		return e
 	}

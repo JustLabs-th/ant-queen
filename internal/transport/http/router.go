@@ -41,6 +41,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		}
 		lk = link.New(s, people)
 		lk.TrustForwarded = c.TrustForwarded
+		if g.Tokens != nil {
+			g.Sessions = sessionKeys{lk, auth} // a worker session's calls run as the person who opened it
+		}
 	}
 	a := Admin{s, c, archive, g.Mail, lk, auth}
 	r.Use(middleware.Recoverer)

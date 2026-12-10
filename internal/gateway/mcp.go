@@ -198,7 +198,8 @@ func (g *Gateway) usable(ctx context.Context, k store.Key) ([]store.Connector, [
 // out, named in _meta, and logged; the others still answer.
 func (g *Gateway) mcpList(ctx context.Context, k store.Key) map[string]any {
 	rid := store.ID()
-	record := store.Request{ID: rid, KeyID: &k.ID, Owner: k.Owner, Model: "mcp", Operation: "mcp.tools_list", State: "completed", Status: 200, UsageStatus: "not_started"}
+	record := store.Request{ID: rid, Model: "mcp", Operation: "mcp.tools_list", State: "completed", Status: 200, UsageStatus: "not_started"}
+	record.By(k)
 	started := g.logStart(ctx, record, nil)
 	tools := []map[string]any{}
 	unavailable := []string{}
@@ -329,7 +330,8 @@ func (g *Gateway) mcpCall(ctx context.Context, w http.ResponseWriter, k store.Ke
 	}
 	rid := store.ID()
 	w.Header().Set("X-Request-ID", rid)
-	record := store.Request{ID: rid, KeyID: &k.ID, Owner: k.Owner, Model: p.Name, Provider: connector, Operation: "mcp.tools_call", State: "rejected", UsageStatus: "not_started"}
+	record := store.Request{ID: rid, Model: p.Name, Provider: connector, Operation: "mcp.tools_call", State: "rejected", UsageStatus: "not_started"}
+	record.By(k)
 	settings, e := g.Store.Settings(ctx)
 	if e != nil {
 		return nil, &rpcError{-32603, "settings unavailable"}

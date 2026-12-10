@@ -13,6 +13,9 @@ import (
 
 // Signing in through queen: device grants and the tokens they turn into (docs/login-broker.md).
 
+// SessionTokenPrefix marks a token queen issued for one worker session (docs/worker-codex.md).
+const SessionTokenPrefix = "ws_"
+
 const (
 	// AccessTokenPrefix marks a queen access token, so /v1 can tell it from an IdP token or an API key.
 	AccessTokenPrefix  = "qa_"

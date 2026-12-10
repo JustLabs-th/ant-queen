@@ -591,3 +591,99 @@ func TestAdminChangesEndWorkerSessionsAtOnce(t *testing.T) {
 		t.Fatalf("after revoking: %s %s", fr.T, fr.Body)
 	}
 }
+
+// A worker session's token lets the session's Codex call queen as the person who opened it, with the worker on
+// the request log, and stops working when the session ends (docs/worker-codex.md).
+func TestAWorkerSessionCallsQueenAsThePerson(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	ctx := context.Background()
+	s := f.rt.Store
+	svc := m.sign(t, map[string]any{"sub": "sa-ai", "azp": "ai-service"})
+	if status, b, _ := f.call("PUT", "/admin/api/policies", svc, `{"name":"llm-users","allowed_models":["fast"],"rpm":100,"concurrency":8,"allowed_connectors":[]}`, false); status != 200 {
+		t.Fatalf("policy: %d %s", status, b)
+	}
+	publishDronesPolicy(t, s, workspacePolicy())
+	tok, _, _ := s.CreateEnrollment(ctx, "build", nil, "", 0)
+	wk, e := s.Enroll(ctx, tok, secretHash("the-secret"), "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.GrantAccess(ctx, "group", "llm-users", &wk.ID, nil, nil, ""); e != nil {
+		t.Fatal(e)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(f.server.URL, "http")
+	dial := func(path string, h http.Header) *websocket.Conn {
+		t.Helper()
+		c, _, e := websocket.Dial(ctx, wsURL+path, &websocket.DialOptions{HTTPHeader: h})
+		if e != nil {
+			t.Fatalf("dial %s: %v", path, e)
+		}
+		t.Cleanup(func() { _ = c.CloseNow() })
+		return c
+	}
+	send := func(c *websocket.Conn, body string, fr link.Frame) {
+		t.Helper()
+		fr.V, fr.Body = link.Version, json.RawMessage(body)
+		b, _ := json.Marshal(fr)
+		if e := c.Write(ctx, websocket.MessageText, b); e != nil {
+			t.Fatal(e)
+		}
+	}
+	recv := func(c *websocket.Conn) link.Frame {
+		t.Helper()
+		for {
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, data, e := c.Read(rctx)
+			cancel()
+			if e != nil {
+				t.Fatalf("read: %v", e)
+			}
+			var fr link.Frame
+			_ = json.Unmarshal(data, &fr)
+			if fr.T != link.TypePing {
+				return fr
+			}
+		}
+	}
+	const versions = `"versions":{"min":1,"max":1}`
+
+	w := dial("/v1/link/worker", nil)
+	send(w, `{`+versions+`,"id":"`+wk.ID+`","secret":"the-secret"}`, link.Frame{T: link.TypeHello})
+	recv(w)
+	person := m.sign(t, map[string]any{"sub": "pat", "email": "pat@example.test", "azp": "ant-code", "groups": []string{"/llm-users"}})
+	c := dial("/v1/link/control?worker="+wk.ID, http.Header{"Authorization": {"Bearer " + person}})
+	send(c, `{`+versions+`}`, link.Frame{T: link.TypeHello})
+	recv(c)
+	send(c, `{}`, link.Frame{T: link.TypeOpen, ID: "o1"})
+	opened := recv(c)
+	if opened.T != link.TypeWelcome || opened.S == "" {
+		t.Fatalf("open: %s %s", opened.T, opened.Body)
+	}
+	sid := opened.S
+	var open struct{ Token string }
+	if e := json.Unmarshal(recv(w).Body, &open); e != nil || !strings.HasPrefix(open.Token, store.SessionTokenPrefix) {
+		t.Fatalf("the worker gets a session token: %q %v", open.Token, e)
+	}
+
+	// The session's Codex asks for its models with the token: the person's models.
+	status, b, hdr := f.call("GET", "/v1/models", open.Token, "", false)
+	if status != 200 || !strings.Contains(string(b), `"id":"fast"`) || strings.Contains(string(b), `"id":"quality"`) {
+		t.Fatalf("models for the session: %d %s", status, b)
+	}
+	var worker *string
+	if e := s.DB.QueryRow(ctx, `SELECT worker_id FROM requests WHERE id=$1`, hdr.Get("X-Request-ID")).Scan(&worker); e != nil {
+		t.Fatal(e)
+	}
+	if worker == nil || *worker != wk.ID {
+		t.Fatalf("the request log names the worker: %v", worker)
+	}
+
+	// The person closes the session: the token stops working.
+	send(c, `{"reason":"done"}`, link.Frame{T: link.TypeClose, S: sid, N: 1})
+	recv(w)
+	if status, b, _ := f.call("GET", "/v1/models", open.Token, "", false); status != 401 {
+		t.Fatalf("after the session ended: %d %s", status, b)
+	}
+}

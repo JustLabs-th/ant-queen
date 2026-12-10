@@ -138,3 +138,24 @@ layer. On a worker, Codex gets it as the last and most specific layer of its ins
 - Unattended work (scheduled tasks on a worker with nobody connected). That needs a token not tied to an open
   session, so it is a separate decision.
 - More than one queen instance (a shared store for the hub and the tokens).
+
+## 9. Records
+
+### Slice 1 (2026-12-10)
+
+`ant_codex::provider::queen` (queen as Codex's model provider and its connectors as an MCP server) and
+`ant_codex::catalog` (`ModelInfo`, `queen_catalog`, the base instructions) moved from ant-drones. A refactor: Drones'
+tests pass, with the catalog tests moved along.
+
+### Slice 2 (2026-12-10)
+
+- At `open`, the link issues a `ws_` token (256 random bits), sends it to the worker in `open` beside the policy,
+  and keeps only its hash with who opened the session and on which worker. It is bound to the session under the
+  hub's lock and forgotten in the hub's `Ended` hook, which now runs before either side is sent the close, so the
+  token is dead before anyone hears the session ended. An open that fails drops its token.
+- The gateway accepts a `ws_` bearer through `SessionKeys`; the router joins the link (who and which worker) with
+  identity (`KeyForPrincipal`, split out of `resolveKey`), so the call runs on the person's own key. `Request.By`
+  records the key, its owner and the worker; `requests.worker_id` is new (migration 00026).
+- Tests: the gateway routes `ws_` tokens and refuses them without the link; the link's token works only while its
+  session is open and a failed open leaves none; through the real router, a token lists the person's models,
+  the request log names the worker, and after the session closes the token gets 401.

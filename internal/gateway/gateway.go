@@ -29,8 +29,21 @@ type TokenKeys interface {
 	KeyForToken(ctx context.Context, raw string) (store.Key, error)
 }
 
-// findKey authenticates a bearer credential: an IdP token when SSO keys are enabled, else an API key.
+// SessionKeys resolves a worker session's token to the accounting key of the person who opened the session, with
+// the worker set (docs/worker-codex.md).
+type SessionKeys interface {
+	KeyForSession(ctx context.Context, token string) (store.Key, error)
+}
+
+// findKey authenticates a bearer credential: a worker session's token, an IdP token when SSO keys are enabled, else
+// an API key.
 func (g *Gateway) findKey(ctx context.Context, tok string) (store.Key, error) {
+	if strings.HasPrefix(tok, store.SessionTokenPrefix) {
+		if g.Sessions == nil {
+			return store.Key{}, store.ErrNotFound
+		}
+		return g.Sessions.KeyForSession(ctx, tok)
+	}
 	if g.Tokens != nil && ((strings.Count(tok, ".") == 2 && strings.HasPrefix(tok, "ey")) || strings.HasPrefix(tok, store.AccessTokenPrefix)) {
 		return g.Tokens.KeyForToken(ctx, tok)
 	}
@@ -50,6 +63,8 @@ type Gateway struct {
 	Config config.Config
 	Store  *store.Store
 	Quota  *quota.Limiter
+	// Sessions resolves worker session tokens; nil without the worker link.
+	Sessions SessionKeys
 	// Connector (MCP) state: the cached tool lists and the SSRF-checked HTTP client.
 	mcpTools      toolCache
 	oauthMeta     oauthMetaCache
@@ -107,8 +122,7 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 	record := store.Request{ID: rid, Model: "catalog", Operation: "model.list", State: "rejected", UsageStatus: "not_started"}
 	k, keyErr := g.findKey(ctx, token(r))
 	if keyErr == nil {
-		record.KeyID = &k.ID
-		record.Owner = k.Owner
+		record.By(k)
 	}
 	if e := g.Store.Start(ctx, record, nil, g.Config.Capture.RetentionDays); e != nil {
 		writeError(w, 503, "capture_unavailable", "Request logging is unavailable")
@@ -258,8 +272,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	request, parseErr := provider.Decode(raw)
 	k, keyErr := g.findKey(ctx, token(r))
 	if keyErr == nil {
-		record.KeyID = &k.ID
-		record.Owner = k.Owner
+		record.By(k)
 	}
 	if parseErr == nil {
 		record.Model = request.Model

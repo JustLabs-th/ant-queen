@@ -52,11 +52,20 @@ type Handler struct {
 	// rechecks holds, per open controller connection, how to check its person's access and Codex policy again
 	// (RecheckPolicies).
 	rechecks map[*conn]func(ctx context.Context)
+	// tokens holds, by the hash of each worker session's token, who opened the session and on which worker. A token
+	// lives as long as its session (docs/worker-codex.md).
+	tokens map[string]sessionToken
+}
+
+type sessionToken struct {
+	who     identity.Principal
+	worker  string
+	session string
 }
 
 // New makes a handler. Sessions it starts and ends are recorded and audited.
 func New(dir Directory, people People) *Handler {
-	h := &Handler{Dir: dir, People: people, rechecks: map[*conn]func(ctx context.Context){}}
+	h := &Handler{Dir: dir, People: people, rechecks: map[*conn]func(ctx context.Context){}, tokens: map[string]sessionToken{}}
 	h.Hub = NewHub(Hooks{
 		Started: func(id, workerID, personID string) {
 			h.background(func(ctx context.Context) {
@@ -67,6 +76,7 @@ func New(dir Directory, people People) *Handler {
 			})
 		},
 		Ended: func(id, workerID, personID, reason string, toWorker, toController int64) {
+			h.forgetToken(id)
 			h.background(func(ctx context.Context) {
 				if e := h.Dir.EndLinkSession(ctx, id, reason, toWorker, toController); e != nil {
 					slog.Error("link session end not recorded", "session", id, "error", e)
@@ -512,15 +522,20 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			terms := policyTerms(policy)
+			token := h.issueToken(who, wk.ID)
 			open := body(map[string]any{
 				"person": map[string]string{"id": who.ID, "email": who.Email},
 				"params": json.RawMessage(nonEmpty(f.Body)),
 				"codex":  policy,
+				"token":  token,
 			})
 			sid, e := h.Hub.OpenSession(wk.ID, who.ID, terms, c.peer, f.ID, open, func(sid string) Frame {
+				// Bound under the hub's lock, before the session can end, so Ended always finds the token.
+				h.bindToken(token, sid)
 				return Frame{V: version, T: TypeWelcome, S: sid, ID: f.ID, Body: body(map[string]any{"session": sid})}
 			})
 			if e != nil {
+				h.discardToken(token)
 				c.peer.Send(replyError(f, e))
 				continue
 			}
@@ -606,6 +621,55 @@ func (h *Handler) endSessionsUnderAnOldPolicy(ctx context.Context, who identity.
 	for _, sid := range h.Hub.CloseSessionsNotUnder(who.ID, wk.ID, terms, reason) {
 		_ = h.Dir.Audit(ctx, who.ID, "link.policy_changed", "worker:"+wk.ID+" session:"+sid, requestID)
 	}
+}
+
+// issueToken makes the token a worker session's Codex uses for its model and connector calls (docs/worker-codex.md).
+// Only its hash is kept; it works once bound to a session and until that session ends.
+func (h *Handler) issueToken(who identity.Principal, worker string) string {
+	token := store.SessionTokenPrefix + strings.ToLower(store.ID()+store.ID())
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tokens[store.Hash(token)] = sessionToken{who: who, worker: worker}
+	return token
+}
+
+func (h *Handler) bindToken(token, session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if t, ok := h.tokens[store.Hash(token)]; ok {
+		t.session = session
+		h.tokens[store.Hash(token)] = t
+	}
+}
+
+// forgetToken ends the token of a session that ended.
+func (h *Handler) forgetToken(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for hash, t := range h.tokens {
+		if t.session == session {
+			delete(h.tokens, hash)
+		}
+	}
+}
+
+// discardToken drops a token issued for an open that did not become a session.
+func (h *Handler) discardToken(token string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.tokens, store.Hash(token))
+}
+
+// SessionPrincipal says who opened the worker session a token belongs to, and on which worker. ok is false for a
+// token queen did not issue or whose session has ended.
+func (h *Handler) SessionPrincipal(token string) (who identity.Principal, worker string, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t, found := h.tokens[store.Hash(token)]
+	if !found || t.session == "" {
+		return identity.Principal{}, "", false
+	}
+	return t.who, t.worker, true
 }
 
 // policyTerms is a policy as the hub compares it: the JSON the worker was sent.
