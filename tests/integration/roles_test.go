@@ -24,19 +24,18 @@ func TestRolesSetupFlow(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `"tool_sets":[`) || !strings.Contains(body, `"name":"reader"`) || !strings.Contains(body, `"name":"developer"`) {
 		t.Fatalf("list: %d %s", code, body)
 	}
-	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x","spec":{}}`); code != 409 {
+	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x"}`); code != 409 {
 		t.Fatalf("a ready-made tool set must not change: %d", code)
 	}
 	if code, _ := call("PUT", "/admin/api/roles/reader", `{"console":"owner"}`); code != 409 {
 		t.Fatalf("a ready-made role must not change: %d", code)
 	}
 
-	// 1. A tool set. Bad input is refused.
-	if code, _ := call("PUT", "/admin/api/tool-sets/support", `{"description":"x","spec":{"rules":{"deny":["rm -rf"]}}}`); code != 400 {
-		t.Fatalf("a bad rule: %d", code)
+	// 1. A tool set. It has no document of its own any more: what Codex may do is the Drones policy.
+	if code, _ := call("PUT", "/admin/api/tool-sets/support", `{"description":"x","spec":{"rules":{"deny":["shell(rm *)"]}}}`); code != 400 {
+		t.Fatalf("a tool set's old document is refused: %d", code)
 	}
-	spec := `{"description":"Front desk","spec":{"tools":{"allow":["read_file","grep"],"deny":["shell"]},"mode":{"default":"plan","max":"default"},"limits":{"max_steps":20}}}`
-	if code, body := call("PUT", "/admin/api/tool-sets/support", spec); code != 200 || !strings.Contains(body, `"name":"support"`) {
+	if code, body := call("PUT", "/admin/api/tool-sets/support", `{"description":"Front desk"}`); code != 200 || !strings.Contains(body, `"name":"support"`) {
 		t.Fatalf("make a tool set: %d %s", code, body)
 	}
 
@@ -231,9 +230,9 @@ func TestConsoleAndToolAccessAreSeparate(t *testing.T) {
 	}
 }
 
-// The app asks /v1/client-config who it is working for: the answer carries the tool set of the person's roles,
-// narrowing what the company already says. A key with no person behind it gets the company settings alone.
-func TestClientConfigCarriesTheToolSet(t *testing.T) {
+// The app asks /v1/client-config who it is working for: the answer carries the published Drones policy of the
+// person's roles, under the company's. A key with no person behind it gets the company's policy.
+func TestClientConfigCarriesTheRolesPublishedPolicy(t *testing.T) {
 	m := newOIDCMock(t)
 	f := deviceFixture(t, m)
 	f.explicitRoles = true
@@ -244,15 +243,22 @@ func TestClientConfigCarriesTheToolSet(t *testing.T) {
 	m.setGroups("/org-owners")
 	owner, _ := oidcLogin(t, f, m)
 	for _, c := range []struct{ method, path, body string }{
-		{"PUT", "/admin/api/tool-sets/desk", `{"spec":{"tools":{"allow":["read_file","grep"],"deny":["shell"]},"rules":{"deny":["write(**/.env)"]},"mode":{"default":"plan","max":"default"},"limits":{"max_steps":20},"paths":["E:\\Projects\\services"],"network":{"hosts":["docs.internal.example"]},"instructions":"Be careful."}}`},
+		{"PUT", "/admin/api/tool-sets/desk", `{}`},
 		{"PUT", "/admin/api/roles/desk", `{"tool_set":"desk","policies":["engineering"]}`},
 		{"PUT", "/admin/api/role-groups", `{"name":"desk","roles":["desk"]}`},
-		{"PUT", "/admin/api/settings", `{"client":{"max_mode":"accept-edits","max_steps":50,"instructions":"Company rule."}}`},
 	} {
 		if code, body := ownerCall(t, f, owner, c.method, c.path, c.body); code != 200 {
 			t.Fatalf("%s %s: %d %s", c.method, c.path, code, body)
 		}
 	}
+	company := workspacePolicy()
+	company.WritableRoots = []string{`E:\Projects\services`}
+	company.Instructions = "Company rule."
+	desk := workspacePolicy()
+	desk.WritableRoots = []string{`E:\Projects\services`}
+	desk.Instructions = "Be careful."
+	publishDronesPolicies(t, f.rt.Store, company, map[string]store.CodexPolicy{"desk": desk})
+
 	token := func(subject, group string) string {
 		m.setSubject(subject)
 		m.setGroups(group)
@@ -268,44 +274,18 @@ func TestClientConfigCarriesTheToolSet(t *testing.T) {
 	}
 
 	code, body, _ := f.call("GET", "/v1/client-config", token("desk-person", "/desk"), "", false)
-	if code != 200 {
+	var got store.ClientConfig
+	if code != 200 || json.Unmarshal(body, &got) != nil || got.Codex == nil {
 		t.Fatalf("client-config: %d %s", code, body)
 	}
-	var got struct {
-		MaxMode   string   `json:"max_mode"`
-		Default   string   `json:"default_mode"`
-		MaxSteps  int      `json:"max_steps"`
-		DenyRules []string `json:"deny_rules"`
-		Text      string   `json:"instructions"`
-		Paths     []string `json:"paths"`
-		Hosts     []string `json:"network_hosts"`
-		Tools     struct {
-			Allow []string `json:"allow"`
-			Deny  []string `json:"deny"`
-		} `json:"tools"`
-	}
-	if e := json.Unmarshal(body, &got); e != nil {
-		t.Fatal(e)
-	}
-	if strings.Join(got.Tools.Allow, ",") != "read_file,grep" || strings.Join(got.Tools.Deny, ",") != "shell" {
-		t.Errorf("tools: %+v", got.Tools)
-	}
-	if len(got.Paths) != 1 || got.Paths[0] != `E:\Projects\services` {
-		t.Errorf("the tool set's folders reach the app: %v", got.Paths)
-	}
-	if len(got.Hosts) != 1 || got.Hosts[0] != "docs.internal.example" {
-		t.Errorf("the tool set's hosts reach the app: %v", got.Hosts)
-	}
-	if got.MaxMode != "default" || got.Default != "plan" || got.MaxSteps != 20 {
-		t.Errorf("the tool set narrows the company's modes and steps: %+v", got)
-	}
-	if len(got.DenyRules) != 1 || got.DenyRules[0] != "write(**/.env)" || !strings.Contains(got.Text, "Company rule.") || !strings.Contains(got.Text, "Be careful.") {
-		t.Errorf("rules and instructions add up: %+v", got)
+	if len(got.Codex.WritableRoots) != 1 || got.Codex.WritableRoots[0] != `E:\Projects\services` ||
+		got.Codex.Instructions != "Company rule.\n\nBe careful." || !got.Codex.Commands.Enabled {
+		t.Errorf("the role's published policy under the company's: %+v", got.Codex)
 	}
 
-	// An API key has no person: the company settings alone, and every tool.
+	// An API key has no person: the company's policy.
 	code, body, _ = f.call("GET", "/v1/client-config", f.token, "", false)
-	if code != 200 || !strings.Contains(string(body), `"tools":{"allow":[],"deny":[]}`) || !strings.Contains(string(body), `"max_mode":"accept-edits"`) {
+	if code != 200 || json.Unmarshal(body, &got) != nil || got.Codex == nil || got.Codex.Instructions != "Company rule." {
 		t.Fatalf("a key with no person: %d %s", code, body)
 	}
 }
@@ -332,7 +312,7 @@ func TestReadyMadeRolesAndToolSetsCanBeRemoved(t *testing.T) {
 		t.Fatalf("still listed: %s", body)
 	}
 	// Changing one is still refused.
-	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x","spec":{}}`); code != 409 {
+	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x"}`); code != 409 {
 		t.Fatalf("a ready-made tool set must not change: %d", code)
 	}
 }

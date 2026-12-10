@@ -103,6 +103,13 @@ func TestShippedMigrationsApplyToAnEmptyDatabase(t *testing.T) {
 	if e := conn.QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name IN ('granted_role','email_verified') AND table_schema=current_schema()`).Scan(&n); e != nil || n != 2 {
 		t.Fatalf("the latest migrations did not run: %d, %v", n, e)
 	}
+	if e := conn.QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_name='tool_sets' AND column_name='spec' AND table_schema=current_schema()`).Scan(&n); e != nil || n != 0 {
+		t.Fatalf("a tool set keeps no document: %d, %v", n, e)
+	}
+	var described string
+	if e := conn.QueryRow(`SELECT description FROM roles WHERE name='reader' AND builtin`).Scan(&described); e != nil || !strings.Contains(described, "Drones policy") {
+		t.Fatalf("the ready-made roles say what holds now: %q, %v", described, e)
+	}
 }
 
 // Roles replace the lists of groups kept as settings and the groups a policy named for itself. A server that

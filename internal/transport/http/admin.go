@@ -765,39 +765,16 @@ func clientView(c store.ClientSettings) store.ClientSettings {
 	return c
 }
 
-// permissionModes lists Ant Code's modes from most to least restrictive.
-var permissionModes = []string{"plan", "default", "accept-edits", "auto"}
+// connectorRule is the shape of a connector deny rule; mcpDenied in the gateway reads the pattern.
+var connectorRule = regexp.MustCompile(`^mcp\(.+\)$`)
 
-// clientRule is the shape of an Ant Code allow/deny rule; the app parses the pattern itself.
-var clientRule = regexp.MustCompile(`^(shell|read|write|fetch|mcp)\(.+\)$`)
-
-// cleanClient validates and tidies the Ant Code settings.
+// cleanClient validates and tidies the settings for apps.
 func (a *Admin) cleanClient(ctx context.Context, c store.ClientSettings) (store.ClientSettings, error) {
 	c.DefaultModel = strings.TrimSpace(c.DefaultModel)
 	if c.DefaultModel != "" {
 		if _, e := a.Store.Model(ctx, c.DefaultModel); e != nil {
 			return c, fmt.Errorf("client.default_model: no model alias %q", c.DefaultModel)
 		}
-	}
-	for _, m := range []*string{&c.DefaultMode, &c.MaxMode} {
-		*m = strings.TrimSpace(*m)
-		if *m != "" && !slices.Contains(permissionModes, *m) {
-			return c, fmt.Errorf("client: mode %q is not one of %s", *m, strings.Join(permissionModes, ", "))
-		}
-	}
-	if c.DefaultMode != "" && c.MaxMode != "" && slices.Index(permissionModes, c.DefaultMode) > slices.Index(permissionModes, c.MaxMode) {
-		return c, errors.New("client: the default mode is less restrictive than the most permissive mode allowed")
-	}
-	c.Sandbox = strings.TrimSpace(c.Sandbox)
-	if !slices.Contains([]string{"", "off", "low", "appcontainer"}, c.Sandbox) {
-		return c, fmt.Errorf("client.sandbox: %q is not one of off, low, appcontainer", c.Sandbox)
-	}
-	c.SandboxOutside = strings.TrimSpace(c.SandboxOutside)
-	if !store.IsSandboxOutsideChoice(c.SandboxOutside) {
-		return c, fmt.Errorf("client.sandbox_outside: %q is not one of ask, never", c.SandboxOutside)
-	}
-	if c.MaxSteps < 0 || c.MaxSteps > 1000 {
-		return c, errors.New("client.max_steps: 1 to 1000, or 0 for the app default")
 	}
 	if len(c.DenyRules) > 100 {
 		return c, errors.New("client.deny_rules: at most 100 rules")
@@ -808,18 +785,17 @@ func (a *Admin) cleanClient(ctx context.Context, c store.ClientSettings) (store.
 		if r == "" {
 			continue
 		}
-		if len(r) > 500 || !clientRule.MatchString(r) {
-			return c, fmt.Errorf("client.deny_rules: %q is not a rule like shell(curl *), read(**/.env), write(<glob>), fetch(<domain>) or mcp(<server>)", r)
+		if len(r) > 500 || !connectorRule.MatchString(r) {
+			return c, fmt.Errorf("client.deny_rules: %q is not a connector rule like mcp(<server>) or mcp(<server>__<tool>); what Codex may do is set on Drones Policy", r)
 		}
 		if !slices.Contains(rules, r) {
 			rules = append(rules, r)
 		}
 	}
 	c.DenyRules = rules
-	c.Instructions = strings.TrimSpace(c.Instructions)
 	c.Notice = strings.TrimSpace(c.Notice)
-	if len(c.Instructions) > 20000 || len(c.Notice) > 4000 {
-		return c, errors.New("client: instructions are at most 20000 characters and the notice at most 4000")
+	if len(c.Notice) > 4000 {
+		return c, errors.New("client.notice: at most 4000 characters")
 	}
 	return c, nil
 }
@@ -929,7 +905,7 @@ func (a *Admin) PutSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, e.Error(), 400)
 			return
 		}
-		changes = append(changes, change{store.ClientKey, "settings.client", "default_model:" + c.DefaultModel + " modes:" + c.DefaultMode + "/" + c.MaxMode + fmt.Sprintf(" max_steps:%d deny_rules:%d", c.MaxSteps, len(c.DenyRules)), c})
+		changes = append(changes, change{store.ClientKey, "settings.client", "default_model:" + c.DefaultModel + fmt.Sprintf(" deny_rules:%d", len(c.DenyRules)), c})
 	}
 	if len(changes) == 0 {
 		http.Error(w, "no settings given", 400)

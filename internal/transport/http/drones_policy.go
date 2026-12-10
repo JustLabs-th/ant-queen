@@ -11,12 +11,14 @@ import (
 	"ant-queen/internal/store"
 )
 
-type dronesPolicyPreviewRow struct {
-	Role    string                     `json:"role"`
-	ToolSet string                     `json:"tool_set"`
-	Preview store.CodexPolicyMigration `json:"preview"`
+type dronesPolicyRow struct {
+	Role    string            `json:"role"`
+	ToolSet string            `json:"tool_set"`
+	Policy  store.CodexPolicy `json:"policy"`
 }
 
+// DronesPolicyPreview serves the Drones Policy page: the policy each scope has now (the published release's, or
+// StarterCodexPolicy before any), the saved drafts, and the roles that give tools but are not in the release.
 func (a *Admin) DronesPolicyPreview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	settings, err := a.Store.Settings(ctx)
@@ -34,40 +36,40 @@ func (a *Admin) DronesPolicyPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "tool sets unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	specs := make(map[string]store.ToolSpec, len(toolSets))
-	for _, toolSet := range toolSets {
-		specs[toolSet.Name] = toolSet.Spec
+	release := settings.DronesPolicy
+	current := func(published *store.CodexPolicy) store.CodexPolicy {
+		if published == nil {
+			return store.StarterCodexPolicy()
+		}
+		return *published
 	}
-	preview := func(access *store.RoleAccess) store.CodexPolicyMigration {
-		return store.PreviewDronesPolicy(settings, access)
+	company := store.StarterCodexPolicy()
+	unpublished := []string{}
+	if release != nil {
+		company = release.Company
+		unpublished = release.Unpublished(toolRoleNames(roles, toolSets))
 	}
-	rows := make([]dronesPolicyPreviewRow, 0, len(roles))
+	rows := make([]dronesPolicyRow, 0, len(roles))
 	for _, role := range roles {
-		spec, found := specs[role.ToolSet]
-		rows = append(rows, dronesPolicyPreviewRow{
-			Role: role.Name, ToolSet: role.ToolSet,
-			Preview: preview(&store.RoleAccess{Tools: found, Spec: spec}),
-		})
+		var published *store.CodexPolicy
+		if release != nil {
+			published = release.Roles[role.Name]
+		}
+		rows = append(rows, dronesPolicyRow{Role: role.Name, ToolSet: role.ToolSet, Policy: current(published)})
 	}
 	drafts, err := a.Store.DronesPolicyDrafts(ctx)
 	if err != nil {
 		http.Error(w, "Drones policy drafts unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	// Roles that give tools but are not in the published release: their people get no Drones policy until an
-	// Owner publishes again.
-	unpublished := []string{}
-	if settings.DronesPolicy != nil {
-		unpublished = settings.DronesPolicy.Unpublished(toolRoleNames(roles, toolSets))
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	respond(w, struct {
-		Company     store.CodexPolicyMigration         `json:"company"`
+		Company     store.CodexPolicy                  `json:"company"`
 		Drafts      map[string]store.DronesPolicyDraft `json:"drafts"`
 		Active      bool                               `json:"active"`
 		Unpublished []string                           `json:"unpublished"`
-		Roles       []dronesPolicyPreviewRow           `json:"roles"`
-	}{Company: preview(nil), Roles: rows, Drafts: drafts, Active: settings.DronesPolicy != nil, Unpublished: unpublished})
+		Roles       []dronesPolicyRow                  `json:"roles"`
+	}{Company: company, Roles: rows, Drafts: drafts, Active: release != nil, Unpublished: unpublished})
 }
 
 // PutDronesPolicyDraft does not change active policy.

@@ -176,7 +176,7 @@ policy up leaves sessions alone.
 | 3. Apply it (done for v1) | ant-drones | Applies `codex` v1 directly; keeps the checked legacy fallback until Step 6; verifies effective thread sandbox, approval and network |
 | 4. Admin UI and migration (done) | queen | New tool set and company forms; migration with an Owner preview; audit entries |
 | 5. Export for IT (done) | queen | `requirements.toml` export; documented in `docs/codex-deployment.md` |
-| 6. Remove old fields (waiting for rollout evidence) | queen, ant-drones | Confirm supported Drones deployments read codex v1 and their Queen policies are published before removing legacy delivery and fallback. |
+| 6. Remove old fields (done) | queen, ant-drones | `/v1/client-config` carries `codex` only; Drones has no legacy fallback |
 | 7. Workers (done, unsigned) | queen, ant-worker | Policy in the `open` frame (signed session grants later), applied by ant-worker through the shared code |
 
 ### Step 0 QC record (2026-12-09)
@@ -271,11 +271,13 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 - **At publish:** publishing the Drones policy calls `link.Handler.RecheckPolicies`, which rechecks every open controller connection at once instead of at the person's next request. A person who is not connected (within the resume window) is rechecked when they come back and send a request. Test: a publish that leaves the policy as it was ends nothing; one that changes it ends the session before any request. 
 - **At any admin change (2026-12-10):** the router wraps the endpoints that decide access or policy (publish, settings, tool sets, roles, role groups, the default role, a person's roles, granting and revoking worker access) in `rechecking`, which calls `RecheckPolicies` after a successful change. Test over HTTP through the real router: an Owner's publish ends a session with "policy changed", and revoking the worker access ends the reopened one with "access withdrawn", both before the person sends anything; with the wrapper removed the test fails.
 
-### Step 6 rollout gate (2026-12-09)
+### Step 6 record (2026-12-10)
 
-The v1 parser and legacy fallback are both present in the current Drones worktree, and Queen still returns legacy response fields. QC has verified the v1 path in development and the publish flow in an isolated instance. This does not establish which Drones builds are installed or whether live roles all have compatible published policies.
+The rollout gate (record the minimum deployed Drones build, check live roles have published policies) was waived: the owner confirmed that no one uses Drones yet, so no older app depends on the legacy fields.
 
-Before removal, record the approved minimum deployed Drones build and verify a real Queen instance returns v1 for the roles in the rollout. If older clients remain, retain compatibility through the announced cutover. After removal, re-run the policy HTTP tests and a Drones session against the upgraded Queen.
+- **Queen:** `/v1/client-config` carries `default_model`, `notice`, `retention_days`, `capture_encryption` and `codex`, or `codex_error`. There is no conversion from the legacy settings any more: without a published release a caller gets `codex_error`. A person with no tool role gets the company's policy locked (read-only, no commands, no network, no web search), the rule ant-drones applied before. The migration preview is gone: Drones Policy shows each scope's published policy, or `store.StarterCodexPolicy` before any release, and the publish note is "What changed". The company settings keep only the default model, the notice and `deny_rules`, which accept connector rules (`mcp(...)`) only, because the gateway enforces those for every app.
+- **ant-drones:** `codex_policy.rs` (the legacy conversion) and `codex_rules.rs` are removed. Without `codex` the app does not start Codex. The shared-policy tests that used the legacy constructors moved to `ant_codex::policy` with a v1 policy, and the real-Codex v1 thread test with them.
+- **Tool sets:** a tool set's own document (tools, rules, modes, limits, folders, hosts, sandbox, skills) is removed from the store, the API and the admin UI, and migration 00025 drops its column. A tool set is now a name and a description: a role that names one gives people tools, and what Codex may then do is that role's Drones policy.
 
 ## 10. To decide
 

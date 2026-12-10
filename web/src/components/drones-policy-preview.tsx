@@ -14,24 +14,18 @@ import {
 } from "@/lib/drones-policy-form";
 import { ConfirmDialog, PanelHeading } from "./ui";
 
-type Preview = {
-  policy: CodexPolicy;
-  unmapped: string[];
-  dropped: string[];
-};
-
 type SavedDraft = { policy: CodexPolicy; reviewed: boolean };
 
 type PreviewResult = {
   active: boolean;
   unpublished: string[];
-  company: Preview;
+  /** The published policy of each scope, or the starter policy before any release. */
+  company: CodexPolicy;
   drafts: Record<string, SavedDraft>;
-  roles: { role: string; tool_set: string; preview: Preview }[];
+  roles: { role: string; tool_set: string; policy: CodexPolicy }[];
 };
 
-function Policy({ preview }: { preview: Preview }) {
-  const { policy, unmapped, dropped } = preview;
+function Policy({ policy }: { policy: CodexPolicy }) {
   return (
     <>
       <dl className="inspector-metrics">
@@ -67,28 +61,6 @@ function Policy({ preview }: { preview: Preview }) {
             </li>
           ))}
         </ul>
-      )}
-      {unmapped.length > 0 ? (
-        <>
-          <p>Needs review before migration</p>
-          <ul>
-            {unmapped.map((restriction, index) => (
-              <li key={index}>{restriction}</li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        <p>All checked settings can be converted.</p>
-      )}
-      {dropped.length > 0 && (
-        <>
-          <p>Dropped (Codex has no counterpart)</p>
-          <ul aria-label="Dropped settings">
-            {dropped.map((setting, index) => (
-              <li key={index}>{setting}</li>
-            ))}
-          </ul>
-        </>
       )}
     </>
   );
@@ -322,10 +294,7 @@ function DraftEditor({
             if (!saving) setConfirming(false);
           }}
         >
-          <p>
-            Confirm that you reviewed this saved draft and the settings that need migration review.
-            Active policy stays in place.
-          </p>
+          <p>Confirm that you reviewed this saved draft. Active policy stays in place.</p>
         </ConfirmDialog>
       )}
       {message && <p role="status">{message}</p>}
@@ -400,11 +369,11 @@ function PolicyRelease({ data, onPublished }: { data: PreviewResult; onPublished
           }}
         >
           <p>
-            New Drones sessions will receive these policies. Explain how you resolved the legacy
-            settings that could not be converted.
+            New Drones sessions receive these policies, and sessions on workers under the old ones
+            end. Say what changed and why; it is kept in the audit log.
           </p>
           <label className="option">
-            Migration decision
+            What changed
             <textarea
               rows={3}
               maxLength={1000}
@@ -500,20 +469,20 @@ export function DronesPolicyPreview({ generation }: { generation: number }) {
   return (
     <section className="panel">
       <PanelHeading
-        title="Drones Policy Preview"
-        description="Preview company defaults and each role on its own. Saved drafts do not change active policy."
+        title="Drones Policy"
+        description="What Codex may do, for the company and each role. Edit a draft, review it, then activate the reviewed drafts together. Saved drafts do not change the active policy."
       />
       <div className="settings-body">
         {error && <p role="alert">{error}</p>}
-        {!data && !error && <p role="status">Loading policy preview…</p>}
+        {!data && !error && <p role="status">Loading the Drones policy…</p>}
         {data && (
           <>
             <details open>
               <summary>Company defaults</summary>
-              <Policy preview={data.company} />
+              <Policy policy={data.company} />
               <DraftEditor
                 label="Company defaults"
-                initial={data.company.policy}
+                initial={data.company}
                 savedDraft={data.drafts.company}
                 onDraft={(draft) => updateDraft("company", draft)}
               />
@@ -525,17 +494,17 @@ export function DronesPolicyPreview({ generation }: { generation: number }) {
               }
             />
             {data.active && <RequirementsForIT />}
-            {data.roles.map(({ role, tool_set, preview }) => (
+            {data.roles.map(({ role, tool_set, policy }) => (
               <details key={role}>
                 <summary>
                   {role}
                   {tool_set ? ` · ${tool_set}` : ""}
                 </summary>
-                <Policy preview={preview} />
+                <Policy policy={policy} />
                 <DraftEditor
                   label={role}
                   role={role}
-                  initial={preview.policy}
+                  initial={policy}
                   savedDraft={data.drafts["role:" + role]}
                   onDraft={(draft) => updateDraft("role:" + role, draft)}
                 />

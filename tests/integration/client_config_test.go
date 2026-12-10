@@ -53,10 +53,8 @@ func TestClientConfigAndModelCapabilities(t *testing.T) {
 	// Client settings: validated, then served to the key's holder.
 	for _, bad := range []string{
 		`{"client":{"default_model":"nope"}}`,
-		`{"client":{"default_mode":"yolo"}}`,
-		`{"client":{"default_mode":"auto","max_mode":"default"}}`,
-		`{"client":{"max_steps":5000}}`,
-		`{"client":{"deny_rules":["rm -rf"]}}`,
+		`{"client":{"deny_rules":["shell(curl *)"]}}`,
+		`{"client":{"max_steps":40}}`,
 		`{"client":{"notice":"` + strings.Repeat("x", 4001) + `"}}`,
 	} {
 		if status, b, _ := f.call("PUT", "/admin/api/settings", "", bad, true); status != 400 {
@@ -66,34 +64,31 @@ func TestClientConfigAndModelCapabilities(t *testing.T) {
 	if status, b, _ = f.call("GET", "/v1/client-config", "", "", false); status != 401 {
 		t.Fatalf("anonymous client config: %d %s", status, b)
 	}
-	if status, b, _ = f.call("GET", "/v1/client-config", f.token, "", false); status != 200 || !strings.Contains(string(b), `"deny_rules":[]`) || !strings.Contains(string(b), `"retention_days":30`) || !strings.Contains(string(b), `"capture_encryption":true`) {
+	// Before an Owner publishes a Drones policy there is none to apply.
+	if status, b, _ = f.call("GET", "/v1/client-config", f.token, "", false); status != 200 ||
+		!strings.Contains(string(b), `"retention_days":30`) || !strings.Contains(string(b), `"capture_encryption":true`) ||
+		!strings.Contains(string(b), "No Drones policy is published") || strings.Contains(string(b), `"codex":`) {
 		t.Fatalf("defaults: %d %s", status, b)
 	}
-	var defaults store.ClientConfig
-	if err := json.Unmarshal(b, &defaults); err != nil {
-		t.Fatal(err)
-	}
-	if p := defaults.Codex; p == nil || p.Version != store.CodexPolicyVersion ||
-		p.Sandbox != "workspace-write" || p.Approvals != "never" || p.Network.Enabled ||
-		!p.Commands.Enabled || p.WebSearch != "disabled" {
-		t.Fatalf("default Codex policy: %+v", p)
-	}
 
-	settings := `{"client":{"default_model":"quality","default_mode":"default","max_mode":"accept-edits","max_steps":40,"deny_rules":[" read(**/.env) ","shell(curl *)","read(**/.env)",""],"instructions":" Follow the house style. ","notice":"Conversations are recorded."}}`
-	if status, b, _ = f.call("PUT", "/admin/api/settings", "", settings, true); status != 200 || !strings.Contains(string(b), `"deny_rules":["read(**/.env)","shell(curl *)"]`) {
+	settings := `{"client":{"default_model":"quality","deny_rules":[" mcp(github) ","mcp(github)",""],"notice":"Conversations are recorded."}}`
+	if status, b, _ = f.call("PUT", "/admin/api/settings", "", settings, true); status != 200 || !strings.Contains(string(b), `"deny_rules":["mcp(github)"]`) {
 		t.Fatalf("save client settings: %d %s", status, b)
 	}
-	var c map[string]any
+	publishDronesPolicy(t, f.rt.Store, workspacePolicy())
+	var c store.ClientConfig
 	status, b, _ = f.call("GET", "/v1/client-config", f.token, "", false)
 	if status != 200 || json.Unmarshal(b, &c) != nil {
 		t.Fatalf("%d %s", status, b)
 	}
-	if c["default_model"] != "quality" || c["default_mode"] != "default" || c["max_mode"] != "accept-edits" || c["max_steps"] != 40.0 || c["instructions"] != "Follow the house style." || c["notice"] != "Conversations are recorded." {
-		t.Fatalf("client config: %v", c)
+	if c.DefaultModel != "quality" || c.Notice != "Conversations are recorded." || c.CodexError != "" ||
+		c.Codex == nil || c.Codex.Sandbox != "workspace-write" || c.Codex.Approvals != "on-request" {
+		t.Fatalf("client config: %s", b)
 	}
-
-	if _, exists := c["codex"]; exists {
-		t.Fatalf("lossy policy preview was published: %v", c["codex"])
+	for _, legacy := range []string{"max_mode", "deny_rules", "tools", "sandbox_outside", "paths"} {
+		if strings.Contains(string(b), `"`+legacy+`"`) {
+			t.Errorf("%s is no longer sent: %s", legacy, b)
+		}
 	}
 
 	// A key that may not use the default model is not pointed at it.
@@ -110,18 +105,15 @@ func TestClientConfigAndModelCapabilities(t *testing.T) {
 	}
 }
 
-func TestDronesPolicyPreviewRequiresOwnerAndReportsRoleRestrictions(t *testing.T) {
+func TestDronesPolicyPageIsOwnerOnlyAndStartsFromTheStarterPolicy(t *testing.T) {
 	m := newOIDCMock(t)
 	f := ssoFixture(t, m)
 	const path = "/admin/api/settings/drones-policy-preview"
 	if status, _, _ := f.call("GET", path, "", "", false); status != 401 {
 		t.Fatalf("anonymous status = %d", status)
 	}
-
-	var spec store.ToolSpec
-	spec.Limits.ShellTimeoutSeconds = 30
 	ctx := context.Background()
-	if err := f.rt.Store.PutToolSet(ctx, store.ToolSet{Name: "preview-tools", Spec: spec}); err != nil {
+	if err := f.rt.Store.PutToolSet(ctx, store.ToolSet{Name: "preview-tools"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.rt.Store.PutRole(ctx, store.Role{Name: "preview-role", ToolSet: "preview-tools", Console: "none"}); err != nil {
@@ -136,32 +128,39 @@ func TestDronesPolicyPreviewRequiresOwnerAndReportsRoleRestrictions(t *testing.T
 	if login != 303 {
 		t.Fatalf("owner login = %d", login)
 	}
-	status, body := ownerCall(t, f, owner, "GET", path, "")
-	if status != 200 {
-		t.Fatalf("preview: %d %s", status, body)
+	read := func() (result struct {
+		Active      bool
+		Unpublished []string
+		Company     store.CodexPolicy
+		Roles       []struct {
+			Role   string
+			Policy store.CodexPolicy
+		}
+	}) {
+		t.Helper()
+		status, body := ownerCall(t, f, owner, "GET", path, "")
+		if status != 200 || json.Unmarshal([]byte(body), &result) != nil {
+			t.Fatalf("page: %d %s", status, body)
+		}
+		return result
 	}
-	var result struct {
-		Company store.CodexPolicyMigration
-		Roles   []struct {
-			Role    string
-			Preview store.CodexPolicyMigration
+	before := read()
+	if before.Active || before.Company.Approvals != store.StarterCodexPolicy().Approvals || len(before.Unpublished) != 0 {
+		t.Fatalf("before publishing: %+v", before)
+	}
+
+	published := workspacePolicy()
+	published.Instructions = "Published."
+	publishDronesPolicy(t, f.rt.Store, published)
+	after := read()
+	if !after.Active || after.Company.Instructions != "Published." {
+		t.Fatalf("after publishing: %+v", after)
+	}
+	for _, row := range after.Roles {
+		if row.Role == "preview-role" && row.Policy.Instructions != "Published." {
+			t.Fatalf("the role shows its published policy: %+v", row)
 		}
 	}
-	if err := json.Unmarshal([]byte(body), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Company.Policy.Version != store.CodexPolicyVersion {
-		t.Fatalf("company policy = %+v", result.Company)
-	}
-	for _, row := range result.Roles {
-		if row.Role == "preview-role" {
-			if !slices.Contains(row.Preview.Unmapped, "limits.shell_timeout_seconds") {
-				t.Fatalf("role preview = %+v", row.Preview)
-			}
-			return
-		}
-	}
-	t.Fatal("role missing from preview")
 }
 
 func TestCodexRequirementsExportIsOwnerOnlyAndFollowsThePublishedPolicy(t *testing.T) {
@@ -218,26 +217,36 @@ func TestCodexRequirementsExportIsOwnerOnlyAndFollowsThePublishedPolicy(t *testi
 // would on Drones Policy.
 func publishDronesPolicy(t *testing.T, s *store.Store, policy store.CodexPolicy) {
 	t.Helper()
+	publishDronesPolicies(t, s, policy, nil)
+}
+
+// publishDronesPolicies publishes `company` and, for each role that gives tools, its policy in `roles` or else
+// `company`.
+func publishDronesPolicies(t *testing.T, s *store.Store, company store.CodexPolicy, roles map[string]store.CodexPolicy) {
+	t.Helper()
 	ctx := context.Background()
-	scopes := []string{"company"}
-	roles, err := s.Roles(ctx)
+	published := map[string]store.CodexPolicy{"company": company}
+	all, err := s.Roles(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range roles {
-		if role.ToolSet != "" {
-			scopes = append(scopes, "role:"+role.Name)
+	for _, role := range all {
+		if role.ToolSet == "" {
+			continue
 		}
+		policy, ok := roles[role.Name]
+		if !ok {
+			policy = company
+		}
+		published["role:"+role.Name] = policy
 	}
-	published := map[string]store.CodexPolicy{}
-	for _, scope := range scopes {
+	for scope, policy := range published {
 		if err := s.SaveDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.ConfirmDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
 			t.Fatal(err)
 		}
-		published[scope] = policy
 	}
 	if err := s.PublishDronesPolicy(ctx, published, "Fixture", "qc", "qc"); err != nil {
 		t.Fatal(err)
