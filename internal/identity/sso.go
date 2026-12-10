@@ -220,6 +220,13 @@ func (a *Auth) resolveKey(ctx context.Context, raw string) (store.Key, time.Time
 	if e != nil {
 		return store.Key{}, time.Time{}, e
 	}
+	k, e := a.KeyForPrincipal(ctx, p)
+	return k, p.expires, e
+}
+
+// KeyForPrincipal is the accounting key of someone already authenticated: who they are, their roles and the policy
+// those give. A worker session's model calls use the key of the person who opened it.
+func (a *Auth) KeyForPrincipal(ctx context.Context, p Principal) (store.Key, error) {
 	// The models a person may call come from their roles; a service client has its own "client:<azp>" policy.
 	userID := ""
 	if !p.External && p.Client == "" {
@@ -227,7 +234,7 @@ func (a *Auth) resolveKey(ctx context.Context, raw string) (store.Key, time.Time
 	}
 	acc, e := a.Store.ResolveAccess(ctx, userID, p.Groups)
 	if e != nil {
-		return store.Key{}, time.Time{}, e
+		return store.Key{}, e
 	}
 	names := slices.Clone(acc.Policies)
 	if p.Client != "" {
@@ -235,7 +242,7 @@ func (a *Auth) resolveKey(ctx context.Context, raw string) (store.Key, time.Time
 	}
 	pol, e := a.Store.ResolvePolicy(ctx, names)
 	if e != nil {
-		return store.Key{}, time.Time{}, e
+		return store.Key{}, e
 	}
 	// Preserve accounting IDs used before bearer users were persisted in People.
 	accountingID := p.ID
@@ -250,8 +257,7 @@ func (a *Auth) resolveKey(ctx context.Context, raw string) (store.Key, time.Time
 	if p.Email != "" {
 		label = p.Email
 	}
-	k, e := a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Effective(ctx).Issuer + "|" + accountingID)[:24], "sso: "+label, owner, pol)
-	return k, p.expires, e
+	return a.Store.IdentityKey(ctx, "sso_"+store.Hash(a.Effective(ctx).Issuer + "|" + accountingID)[:24], "sso: "+label, owner, pol)
 }
 
 const backchannelEvent = "http://schemas.openid.net/event/backchannel-logout"
