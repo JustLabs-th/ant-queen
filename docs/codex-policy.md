@@ -97,7 +97,7 @@ stricter value:
 | Field | Stricter is |
 |---|---|
 | `sandbox` | `read-only` over `workspace-write` |
-| `approvals` | `untrusted` over `on-request` over `never`? **Open question:** `never` means no command may leave the sandbox, which is safer than asking; decide which way "stricter" runs |
+| `approvals` | Not combined: every role uses the company's approval policy (decision 2, section 10), and a thread whose approval policy differs from the one asked for stops |
 | `writable_roots` | Across a person's roles: union (each role grants folders). Against an agent role or the company: intersection |
 | `network.enabled`, `commands.enabled` | Off wins |
 | `commands.rules` | All rules kept; Codex already applies the most restrictive decision for a command |
@@ -285,14 +285,13 @@ Settled by the owner on 2026-12-10, as built:
 
 1. **Codex's words only.** Sections 3 and 4 are adopted: the policy uses only what Codex itself enforces, and
    values with no Codex counterpart were dropped (Step 6).
+2. **Approvals are company-wide.** Approval policies have no agreed strictness order (`never` keeps every command
+   inside the sandbox but asks nobody; `untrusted` asks more often), so they do not combine: every role must use the
+   company's approval policy to be published, and a thread whose approval policy differs from the one asked for
+   stops. A role that needs another one is a reason to revisit this, not to guess an order.
 3. **`default_mode` and `max_steps` are dropped outright.** They left with the legacy fields in Step 6. If Codex
    gains a step limit, it is added as a field in a new policy version.
 4. **The `requirements.toml` export is wanted.** An Owner exports it from Drones Policy and IT deploys it, merging it
    with any machine file they already manage (`docs/codex-deployment.md`).
 5. **`c15f72a` is superseded.** Its thread check and the refusal of config writes live on in `ant_codex::policy`;
    `CodexPolicy::checked` and the legacy conversion were replaced in Step 3 and removed in Step 6.
-
-Still open:
-
-2. Which way "stricter" runs for `approvals` (section 4). Until it is decided, every role must use the company's
-   approval policy, and a thread whose approval policy differs from the one asked for stops.
