@@ -6,10 +6,13 @@ import (
 )
 
 // CodexPolicyMigration previews a conversion of an effective legacy policy.
-// A preview with unmapped restrictions requires an Owner decision before use.
+// A preview with unmapped restrictions requires an Owner decision before use. Dropped settings have no Codex
+// counterpart and restrict nothing Codex does (Codex has no modes or step limit), so they are shown to the Owner but
+// do not hold the conversion back.
 type CodexPolicyMigration struct {
 	Policy   CodexPolicy `json:"policy"`
 	Unmapped []string    `json:"unmapped"`
+	Dropped  []string    `json:"dropped"`
 }
 
 // PreviewCodexPolicyMigration does not mutate or activate the legacy policy. companyDenyRules are the company's
@@ -24,6 +27,7 @@ func PreviewCodexPolicyMigration(legacy ClientConfig, companyDenyRules []string)
 			WebSearch:     "disabled", Instructions: legacy.Instructions,
 		},
 		Unmapped: []string{},
+		Dropped:  []string{},
 	}
 	p := &result.Policy
 	switch legacy.MaxMode {
@@ -31,6 +35,8 @@ func PreviewCodexPolicyMigration(legacy ClientConfig, companyDenyRules []string)
 		p.Sandbox = "read-only"
 		p.WritableRoots = []string{}
 	case "", "default", "auto":
+	case "accept-edits":
+		result.Dropped = append(result.Dropped, "max_mode: accept-edits")
 	default:
 		result.Unmapped = append(result.Unmapped, "max_mode: "+legacy.MaxMode)
 	}
@@ -47,10 +53,10 @@ func PreviewCodexPolicyMigration(legacy ClientConfig, companyDenyRules []string)
 		result.Unmapped = append(result.Unmapped, "sandbox_outside: "+legacy.SandboxOutside)
 	}
 	if legacy.DefaultMode != "" {
-		result.Unmapped = append(result.Unmapped, "default_mode")
+		result.Dropped = append(result.Dropped, "default_mode")
 	}
 	if legacy.MaxSteps != 0 {
-		result.Unmapped = append(result.Unmapped, "max_steps")
+		result.Dropped = append(result.Dropped, "max_steps")
 	}
 	if legacy.Sandbox != "" && legacy.Sandbox != "off" {
 		result.Unmapped = append(result.Unmapped, "sandbox: "+legacy.Sandbox)

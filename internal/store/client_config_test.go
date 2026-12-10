@@ -184,3 +184,15 @@ func TestClientConfigSandboxStartsFromTheCompanyAndOnlyGetsStricter(t *testing.T
 		t.Errorf("a person with no tool set still gets the company's: %q", got)
 	}
 }
+
+func TestClientConfigCarriesCodexPolicyWhenOnlyModesAndStepLimitCannotConvert(t *testing.T) {
+	s := companySettings()
+	s.Client.DenyRules = nil
+	got := BuildClientConfig(s, 30, []string{"fast"}, nil)
+	if got.Codex == nil || got.CodexError != "" {
+		t.Fatalf("codex = %+v, error = %q", got.Codex, got.CodexError)
+	}
+	if got.MaxSteps != 50 || got.DefaultMode != "accept-edits" {
+		t.Errorf("legacy fields stay for older apps: %+v", got)
+	}
+}

@@ -32,7 +32,7 @@ func (p DronesPolicyRelease) resolve(access *RoleAccess) (CodexPolicy, error) {
 	for _, name := range access.ToolRoles {
 		grants = append(grants, *p.Roles[name])
 	}
-	return ResolveCodexPolicy(p.Company, grants, nil)
+	return ResolveCodexPolicy(p.Company, grants)
 }
 
 // Unpublished lists the roles that give tools now but had no tool set, or did not exist, when the release was

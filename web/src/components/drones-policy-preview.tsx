@@ -1,22 +1,26 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import {
+  approvalPolicies,
+  commandDecisions,
+  formPolicy,
+  policyForm,
+  sandboxes,
+  webSearchModes,
+  type CodexPolicy,
+  type PolicyForm,
+} from "@/lib/drones-policy-form";
 import { ConfirmDialog, PanelHeading } from "./ui";
 
 type Preview = {
-  policy: {
-    sandbox: string;
-    approvals: string;
-    web_search: string;
-    writable_roots: string[];
-    network: { enabled: boolean };
-    commands: { enabled: boolean; rules: { prefix: string[]; decision: string }[] };
-  };
+  policy: CodexPolicy;
   unmapped: string[];
+  dropped: string[];
 };
 
-type SavedDraft = { policy: Preview["policy"]; reviewed: boolean };
+type SavedDraft = { policy: CodexPolicy; reviewed: boolean };
 
 type PreviewResult = {
   active: boolean;
@@ -27,7 +31,7 @@ type PreviewResult = {
 };
 
 function Policy({ preview }: { preview: Preview }) {
-  const { policy, unmapped } = preview;
+  const { policy, unmapped, dropped } = preview;
   return (
     <>
       <dl className="inspector-metrics">
@@ -76,7 +80,147 @@ function Policy({ preview }: { preview: Preview }) {
       ) : (
         <p>All checked settings can be converted.</p>
       )}
+      {dropped.length > 0 && (
+        <>
+          <p>Dropped (Codex has no counterpart)</p>
+          <ul aria-label="Dropped settings">
+            {dropped.map((setting, index) => (
+              <li key={index}>{setting}</li>
+            ))}
+          </ul>
+        </>
+      )}
     </>
+  );
+}
+
+function PolicyFields({
+  form,
+  disabled,
+  onChange,
+}: {
+  form: PolicyForm;
+  disabled: boolean;
+  onChange: (form: PolicyForm) => void;
+}) {
+  const set = (change: Partial<PolicyForm>) => onChange({ ...form, ...change });
+  const setRule = (index: number, change: Partial<PolicyForm["rules"][number]>) =>
+    set({ rules: form.rules.map((rule, i) => (i === index ? { ...rule, ...change } : rule)) });
+  const readOnly = form.sandbox === "read-only";
+  return (
+    <fieldset className="stack" disabled={disabled}>
+      <label className="field">
+        Sandbox
+        <select value={form.sandbox} onChange={(event) => set({ sandbox: event.target.value })}>
+          {sandboxes.map((value) => (
+            <option key={value}>{value}</option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        Approvals
+        <select value={form.approvals} onChange={(event) => set({ approvals: event.target.value })}>
+          {approvalPolicies.map((value) => (
+            <option key={value}>{value}</option>
+          ))}
+        </select>
+        <small>Every role must use the company&apos;s value.</small>
+      </label>
+      <label className="field">
+        Additional writable folders
+        <textarea
+          rows={3}
+          value={form.writableRoots}
+          disabled={readOnly}
+          onChange={(event) => set({ writableRoots: event.target.value })}
+        />
+        <small>One folder per line. A read-only sandbox writes nowhere.</small>
+      </label>
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={form.network && !readOnly}
+          disabled={readOnly}
+          onChange={(event) => set({ network: event.target.checked })}
+        />
+        Network for commands
+      </label>
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={form.commands}
+          onChange={(event) => set({ commands: event.target.checked })}
+        />
+        Commands
+      </label>
+      <fieldset className="field">
+        <legend>Command rules</legend>
+        {form.rules.map((rule, index) => (
+          <div className="form-pair" key={index}>
+            <label className="field">
+              Command starts with
+              <input
+                value={rule.prefix}
+                placeholder="git push"
+                onChange={(event) => setRule(index, { prefix: event.target.value })}
+              />
+            </label>
+            <label className="field">
+              Decision
+              <select
+                value={rule.decision}
+                onChange={(event) => setRule(index, { decision: event.target.value })}
+              >
+                {commandDecisions.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Reason shown
+              <input
+                value={rule.justification}
+                onChange={(event) => setRule(index, { justification: event.target.value })}
+              />
+            </label>
+            <button
+              type="button"
+              className="button"
+              onClick={() => set({ rules: form.rules.filter((_, i) => i !== index) })}
+            >
+              Remove rule
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="button"
+          onClick={() =>
+            set({
+              rules: [...form.rules, { prefix: "", decision: "forbidden", justification: "" }],
+            })
+          }
+        >
+          Add rule
+        </button>
+      </fieldset>
+      <label className="field">
+        Web search
+        <select value={form.webSearch} onChange={(event) => set({ webSearch: event.target.value })}>
+          {webSearchModes.map((value) => (
+            <option key={value}>{value}</option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        Instructions
+        <textarea
+          rows={4}
+          value={form.instructions}
+          onChange={(event) => set({ instructions: event.target.value })}
+        />
+      </label>
+    </fieldset>
   );
 }
 
@@ -89,12 +233,11 @@ function DraftEditor({
 }: {
   label: string;
   role?: string;
-  initial: Preview["policy"];
+  initial: CodexPolicy;
   savedDraft?: SavedDraft;
   onDraft: (draft: SavedDraft) => void;
 }) {
-  const id = useId();
-  const [text, setText] = useState(() => JSON.stringify(savedDraft?.policy ?? initial, null, 2));
+  const [form, setForm] = useState(() => policyForm(savedDraft?.policy ?? initial));
   const [saved, setSaved] = useState(savedDraft);
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -106,12 +249,11 @@ function DraftEditor({
     setMessage("");
     setError("");
     try {
-      const policy: unknown = JSON.parse(text);
-      const saved = await api<Preview["policy"]>("/settings/drones-policy-draft", {
+      const saved = await api<CodexPolicy>("/settings/drones-policy-draft", {
         method: "PUT",
-        body: JSON.stringify({ role, policy }),
+        body: JSON.stringify({ role, policy: formPolicy(form) }),
       });
-      setText(JSON.stringify(saved, null, 2));
+      setForm(policyForm(saved));
       const draft = { policy: saved, reviewed: false };
       setSaved(draft);
       onDraft(draft);
@@ -146,20 +288,14 @@ function DraftEditor({
     }
   }
 
-  const savedVersionIsOpen = !!saved && text === JSON.stringify(saved.policy, null, 2);
+  const savedVersionIsOpen =
+    !!saved &&
+    JSON.stringify(formPolicy(form)) === JSON.stringify(formPolicy(policyForm(saved.policy)));
   return (
     <details>
       <summary>Edit draft</summary>
-      <label className="option" htmlFor={id}>
-        {label} draft
-      </label>
-      <textarea
-        id={id}
-        rows={12}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        disabled={saving}
-      />
+      <p className="option">{label} draft</p>
+      <PolicyFields form={form} disabled={saving} onChange={setForm} />
       <button type="button" className="button" disabled={saving} onClick={() => void save()}>
         {saving ? "Saving…" : "Save draft"}
       </button>

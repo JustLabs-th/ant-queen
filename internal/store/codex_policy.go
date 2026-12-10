@@ -35,8 +35,9 @@ type CodexCommandRule struct {
 	Justification string   `json:"justification,omitempty"`
 }
 
-// ResolveCodexPolicy combines role grants in their supplied order and applies the company and optional worker ceilings.
-func ResolveCodexPolicy(company CodexPolicy, roles []CodexPolicy, worker *CodexPolicy) (CodexPolicy, error) {
+// ResolveCodexPolicy combines role grants in their supplied order and applies the company ceiling. A worker's own
+// ceiling (Step 7) is one more RestrictCodexPolicy on the result.
+func ResolveCodexPolicy(company CodexPolicy, roles []CodexPolicy) (CodexPolicy, error) {
 	if len(roles) == 0 {
 		return CodexPolicy{}, fmt.Errorf("no Codex policy grants for this account")
 	}
@@ -57,13 +58,6 @@ func ResolveCodexPolicy(company CodexPolicy, roles []CodexPolicy, worker *CodexP
 	effective, err := RestrictCodexPolicy(company, grant)
 	if err != nil {
 		return CodexPolicy{}, fmt.Errorf("company Codex policy: %w", err)
-	}
-	if worker == nil {
-		return effective, nil
-	}
-	effective, err = RestrictCodexPolicy(effective, *worker)
-	if err != nil {
-		return CodexPolicy{}, fmt.Errorf("worker Codex policy: %w", err)
 	}
 	return effective, nil
 }
