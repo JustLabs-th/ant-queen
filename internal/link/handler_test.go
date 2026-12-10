@@ -613,6 +613,33 @@ func TestASessionEndsWhenThePersonsPolicyChanges(t *testing.T) {
 	}
 }
 
+func TestPublishingEndsSessionsUnderTheOldPolicyAtOnce(t *testing.T) {
+	e := newEnv(t)
+	c, w, sid := openedUnder(t, e, readOnlyPolicy())
+
+	// A publish that leaves the person's policy as it was ends nothing.
+	e.h.RecheckPolicies()
+	e.h.Wait()
+	c.send(Frame{T: TypeRequest, S: sid, N: 1, ID: "r1", Body: json.RawMessage(`{"method":"model/list"}`)})
+	if got := w.recv(); got.T != TypeRequest || got.ID != "r1" {
+		t.Fatalf("the session still runs: %+v %s", got.T, got.Body)
+	}
+
+	// One that changes it ends the session at once, before the person sends anything or AccessRecheck passes.
+	changed := readOnlyPolicy()
+	changed.Instructions = "Published again."
+	e.dir.mu.Lock()
+	e.dir.codex = changed
+	e.dir.mu.Unlock()
+	e.h.RecheckPolicies()
+	if f := c.recv(); f.T != TypeClose || f.S != sid || !strings.Contains(string(f.Body), "policy changed") {
+		t.Fatalf("got %s %s", f.T, f.Body)
+	}
+	if got := w.recv(); got.T != TypeClose || !strings.Contains(string(got.Body), "policy changed") {
+		t.Fatalf("the worker is told the session ended: %+v %s", got.T, got.Body)
+	}
+}
+
 func TestASessionEndsWhenThePersonNoLongerHasAPolicyButNotWhenTheLookupFails(t *testing.T) {
 	e := newEnv(t)
 	c, w, sid := openedUnder(t, e, readOnlyPolicy())
