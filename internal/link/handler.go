@@ -472,25 +472,17 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 		c.finish("connection ended")
 	}()
 
+	requestID := r.Header.Get("X-Request-ID")
 	checked, allowed := time.Now(), grant
-	// stillAllowed rechecks access at most every AccessRecheck; it ends the person's sessions on this
-	// worker when access was withdrawn.
+	// stillAllowed rechecks at most every AccessRecheck; a person whose access was withdrawn may not ask any more.
 	stillAllowed := func() bool {
 		if time.Since(checked) < AccessRecheck {
 			return allowed.Allowed
 		}
-		g, e := h.Dir.MayDrive(ctx, subject(who), wk)
-		if e != nil {
-			return allowed.Allowed
+		if g, ok := h.recheck(ctx, who, wk, requestID); ok {
+			checked, allowed = time.Now(), g
 		}
-		checked, allowed = time.Now(), g
-		if !g.Allowed {
-			h.Hub.CloseSessionsOf(who.ID, wk.ID, "access withdrawn")
-			_ = h.Dir.Audit(ctx, who.ID, "link.refused", "worker:"+wk.ID+" access withdrawn", r.Header.Get("X-Request-ID"))
-			return false
-		}
-		h.endSessionsUnderAnOldPolicy(ctx, who, g, wk, r.Header.Get("X-Request-ID"))
-		return true
+		return allowed.Allowed
 	}
 	for {
 		f, e := c.read(DeadAfter)
@@ -541,6 +533,23 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 			c.peer.Send(errorFrame(f.S, f.ID, CodeBadFrame, "a controller cannot send "+f.T))
 		}
 	}
+}
+
+// recheck asks again whether `who` may drive `wk` and under which Codex policy, and ends their sessions there that
+// may no longer run as they are: all of them when access was withdrawn, those under an old policy otherwise. ok is
+// false when access could not be checked; nothing is ended then.
+func (h *Handler) recheck(ctx context.Context, who identity.Principal, wk store.Worker, requestID string) (grant store.DriveGrant, ok bool) {
+	g, e := h.Dir.MayDrive(ctx, subject(who), wk)
+	if e != nil {
+		return store.DriveGrant{}, false
+	}
+	if !g.Allowed {
+		h.Hub.CloseSessionsOf(who.ID, wk.ID, "access withdrawn")
+		_ = h.Dir.Audit(ctx, who.ID, "link.refused", "worker:"+wk.ID+" access withdrawn", requestID)
+		return g, true
+	}
+	h.endSessionsUnderAnOldPolicy(ctx, who, g, wk, requestID)
+	return g, true
 }
 
 // endSessionsUnderAnOldPolicy ends the person's sessions on a worker that run under a Codex policy that is no
