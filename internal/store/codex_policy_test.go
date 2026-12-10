@@ -54,21 +54,19 @@ func TestResolveCodexPolicyCombinesRolesBeforeApplyingCeilings(t *testing.T) {
 		WebSearch: "cached", Network: CodexNetworkPolicy{Enabled: true},
 		Commands: CodexCommandPolicy{Enabled: true},
 	}
-	company, first, second, worker := base, base, base, base
+	company, first, second := base, base, base
 	company.WritableRoots = []string{"/first", "/second", "/ungranted"}
 	first.WritableRoots = []string{"/first", "/outside-company"}
 	second.WritableRoots = []string{"/second", "/first"}
-	worker.WritableRoots = []string{"/second", "/outside-company"}
 	company.Instructions = "Company"
 	first.Instructions = "First"
 	second.Instructions = "Second"
-	worker.Instructions = "Worker"
 	second.Network.Enabled = false
 	first.Commands.Rules = []CodexCommandRule{{Prefix: []string{"git", "push"}, Decision: "forbidden"}}
 	second.Commands.Rules = []CodexCommandRule{{Prefix: []string{"npm", "install"}, Decision: "prompt"}}
 	roles := []CodexPolicy{first, second}
 
-	got, err := ResolveCodexPolicy(company, roles, nil)
+	got, err := ResolveCodexPolicy(company, roles)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,27 +74,17 @@ func TestResolveCodexPolicyCombinesRolesBeforeApplyingCeilings(t *testing.T) {
 		got.Instructions != "Company\n\nFirst\n\nSecond" || len(got.Commands.Rules) != 2 {
 		t.Fatalf("combined policy = %+v", got)
 	}
-	got, err = ResolveCodexPolicy(company, roles, &worker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got.WritableRoots, []string{"/second"}) || got.Instructions != "Company\n\nFirst\n\nSecond\n\nWorker" {
-		t.Fatalf("worker policy = %+v", got)
-	}
 }
 
 func TestResolveCodexPolicyRejectsMissingOrConflictingGrants(t *testing.T) {
 	base := CodexPolicy{Version: CodexPolicyVersion, Sandbox: "workspace-write", Approvals: "never", WebSearch: "disabled"}
 	other := base
 	other.Approvals = "on-request"
-	if _, err := ResolveCodexPolicy(base, nil, nil); err == nil {
+	if _, err := ResolveCodexPolicy(base, nil); err == nil {
 		t.Fatal("expected missing role policy to be rejected")
 	}
-	if _, err := ResolveCodexPolicy(base, []CodexPolicy{base, other}, nil); err == nil {
+	if _, err := ResolveCodexPolicy(base, []CodexPolicy{base, other}); err == nil {
 		t.Fatal("expected conflicting role approvals to be rejected")
-	}
-	if _, err := ResolveCodexPolicy(base, []CodexPolicy{base}, &other); err == nil {
-		t.Fatal("expected conflicting worker approvals to be rejected")
 	}
 }
 
