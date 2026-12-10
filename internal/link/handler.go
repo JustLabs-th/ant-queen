@@ -47,11 +47,16 @@ type Handler struct {
 	// when it is set. It is shown to Admins as "last seen from" and is not used for any decision.
 	TrustForwarded bool
 	wg             sync.WaitGroup
+
+	mu sync.Mutex
+	// rechecks holds, per open controller connection, how to check its person's access and Codex policy again
+	// (RecheckPolicies).
+	rechecks map[*conn]func(ctx context.Context)
 }
 
 // New makes a handler. Sessions it starts and ends are recorded and audited.
 func New(dir Directory, people People) *Handler {
-	h := &Handler{Dir: dir, People: people}
+	h := &Handler{Dir: dir, People: people, rechecks: map[*conn]func(ctx context.Context){}}
 	h.Hub = NewHub(Hooks{
 		Started: func(id, workerID, personID string) {
 			h.background(func(ctx context.Context) {
@@ -473,6 +478,8 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	requestID := r.Header.Get("X-Request-ID")
+	h.watch(c, func(ctx context.Context) { h.recheck(ctx, who, wk, requestID) })
+	defer h.unwatch(c)
 	checked, allowed := time.Now(), grant
 	// stillAllowed rechecks at most every AccessRecheck; a person whose access was withdrawn may not ask any more.
 	stillAllowed := func() bool {
@@ -550,6 +557,33 @@ func (h *Handler) recheck(ctx context.Context, who identity.Principal, wk store.
 	}
 	h.endSessionsUnderAnOldPolicy(ctx, who, g, wk, requestID)
 	return g, true
+}
+
+// RecheckPolicies checks every connected person's access and Codex policy now, without waiting for their next
+// request. An Owner publishing the Drones policy calls it, so the new release ends sessions under the old one at
+// once. A session whose person is not connected (within the resume window) is rechecked at their next request.
+func (h *Handler) RecheckPolicies() {
+	h.mu.Lock()
+	checks := make([]func(ctx context.Context), 0, len(h.rechecks))
+	for _, check := range h.rechecks {
+		checks = append(checks, check)
+	}
+	h.mu.Unlock()
+	for _, check := range checks {
+		h.background(check)
+	}
+}
+
+func (h *Handler) watch(c *conn, check func(ctx context.Context)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rechecks[c] = check
+}
+
+func (h *Handler) unwatch(c *conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.rechecks, c)
 }
 
 // endSessionsUnderAnOldPolicy ends the person's sessions on a worker that run under a Codex policy that is no
