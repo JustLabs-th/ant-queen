@@ -157,10 +157,6 @@ func (a *Admin) PublishDronesPolicy(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		http.Error(w, "could not activate Drones policy", http.StatusServiceUnavailable)
 	default:
-		if a.Link != nil {
-			// Sessions on workers run under the policy they were opened with; end those the release changed.
-			a.Link.RecheckPolicies()
-		}
 		respond(w, map[string]bool{"active": true})
 	}
 }

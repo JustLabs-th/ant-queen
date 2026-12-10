@@ -560,8 +560,9 @@ func (h *Handler) recheck(ctx context.Context, who identity.Principal, wk store.
 }
 
 // RecheckPolicies checks every connected person's access and Codex policy now, without waiting for their next
-// request. An Owner publishing the Drones policy calls it, so the new release ends sessions under the old one at
-// once. A session whose person is not connected (within the resume window) is rechecked at their next request.
+// request. The admin changes that decide them (publishing the Drones policy, roles, tool sets, role bindings,
+// worker access) call it, so sessions they affect end at once. A session whose person is not connected (within the
+// resume window) is rechecked at their next request.
 func (h *Handler) RecheckPolicies() {
 	h.mu.Lock()
 	checks := make([]func(ctx context.Context), 0, len(h.rechecks))
