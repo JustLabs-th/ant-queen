@@ -29,6 +29,10 @@ func TestMain(m *testing.M) {
 }
 
 func runTestAppServer() {
+	// A worker's Codex calls queen with its session's token; without one it has nothing to call queen with.
+	if !strings.HasPrefix(os.Getenv("ANT_SESSION_TOKEN"), "ws_") {
+		return
+	}
 	// This listener lives as long as the fake Codex process does.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -104,6 +108,16 @@ func TestTheRealWorkerEnrollsConnectsAndAnswers(t *testing.T) {
 	mux.HandleFunc("POST /v1/link/enroll", lk.Enroll)
 	mux.HandleFunc("GET /v1/link/worker", lk.Worker)
 	mux.HandleFunc("GET /v1/link/control", lk.Control)
+	// The worker asks for the person's models with the session's token; this stands in for the gateway, which
+	// accepts only a token of a session still open (tests TestAWorkerSessionCallsQueenAsThePerson).
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
+		who, _, ok := lk.SessionPrincipal(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if !ok || who.ID != "u_alice" {
+			http.Error(w, "not a session token", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"fast","object":"model"}]}`))
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -126,7 +140,11 @@ func TestTheRealWorkerEnrollsConnectsAndAnswers(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	run := exec.Command(bin, "--home", home, "--codex", fakeCodex, "run")
+	catalog := filepath.Join(home, "models.json")
+	if e := os.WriteFile(catalog, []byte(`{"models":[{"slug":"base","apply_patch_tool_type":"freeform"}]}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	run := exec.Command(bin, "--home", home, "--codex", fakeCodex, "--catalog", catalog, "run")
 	codexAddrFile := filepath.Join(home, "test-codex-address")
 	run.Env = append(os.Environ(), "ANT_TEST_CODEX_ADDR_FILE="+codexAddrFile)
 	if e := run.Start(); e != nil {

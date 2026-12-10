@@ -15,8 +15,8 @@ the engine before Codex (`ant-engine`, `/v1/chat/completions`, an Ed25519 grant)
 | One Codex per session, a Codex home per person | Built (`ant-worker` `sessions`, `homes`) |
 | The person's Codex policy capped by the agent role, sent in `open`, applied and checked by `ant_codex::policy` | Built (`codex-policy.md`, Step 7) |
 | A session ends when its policy changes, at once on an admin change | Built |
-| **Model calls and connectors for the person** | **Missing.** The session's Codex uses whatever provider the worker's own `config.toml` names, with that machine's credentials. Queen cannot tell who a call is for, so the person's models, rate limit, budget and connectors do not apply, and the request log names nobody |
-| **Model catalog** | **Missing.** The worker does not know which models the person may use |
+| Model calls and connectors for the person | Built (slices 2 and 3). Before: the session's Codex used whatever provider the worker's own `config.toml` named, with that machine's credentials, so the person's models, rate limit, budget and connectors did not apply and the request log named nobody |
+| Model catalog | Built (slice 3). Before: the worker did not know which models the person may use |
 | **What this worker is for** | **Missing.** Instructions come from the company, the person's roles and the worker's agent role, which every worker with that role shares. Nothing says what one machine is there to do |
 
 The first two are what `worker-link.md` called slice 4 ("grants"). The third is new (section 4).
@@ -159,3 +159,17 @@ tests pass, with the catalog tests moved along.
 - Tests: the gateway routes `ws_` tokens and refuses them without the link; the link's token works only while its
   session is open and a failed open leaves none; through the real router, a token lists the person's models,
   the request log names the worker, and after the session closes the token gets 401.
+
+### Slice 3 (2026-12-10)
+
+- ant-worker reads the token from `open` (a session without one does not start) and starts the session's Codex
+  through `launch`: the policy's overrides, `ant_codex::provider::queen` at the enrolled server with the token in
+  `ANT_SESSION_TOKEN`, the person's models from `/v1/models` as `model_catalog_json` (written to
+  `queen-models.json` in their Codex home) and the first of them as `model`, bundled skills off.
+- Where Codex's own `models.json` comes from (the open question): `--catalog` / `ANT_CODEX_CATALOG`, by default
+  `codex/models.json` in the worker's home, the file `scripts/fetch-codex.ps1` stages for Drones. A worker without
+  it starts no session and says where to put it.
+- `homes::prepare` no longer copies the worker's `config.toml`: queen is the only provider.
+- Tests: the session config (policy kept, provider and MCP on the token, model and catalog), a missing catalog,
+  a missing token, the token reaching the start; the real-worker integration test now runs with a fake Codex that
+  will not start without a `ws_` token and a `/v1/models` that accepts only the live session's token.
