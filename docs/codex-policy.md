@@ -279,13 +279,20 @@ The rollout gate (record the minimum deployed Drones build, check live roles hav
 - **ant-drones:** `codex_policy.rs` (the legacy conversion) and `codex_rules.rs` are removed. Without `codex` the app does not start Codex. The shared-policy tests that used the legacy constructors moved to `ant_codex::policy` with a v1 policy, and the real-Codex v1 thread test with them.
 - **Tool sets:** a tool set's own document (tools, rules, modes, limits, folders, hosts, sandbox, skills) is removed from the store, the API and the admin UI, and migration 00025 drops its column. A tool set is now a name and a description: a role that names one gives people tools, and what Codex may then do is that role's Drones policy.
 
-## 10. To decide
+## 10. Decisions
 
-1. Adopt sections 3 and 4 (Codex's words only, values with no Codex counterpart dropped)?
-2. Which way "stricter" runs for `approvals` (section 4).
-3. Whether to drop `default_mode` and `max_steps` outright, or keep `max_steps` for a possible future Codex setting.
-4. Whether the `requirements.toml` export (tier 2) is wanted, given that the review machine already has a
-   company-managed one, and who owns it (queen's Owner or IT).
-5. What to do with commit `c15f72a` meanwhile. Recommended: keep `verify_thread`, the refusal of config writes and
-   the Local-mode features. Do not merge `CodexPolicy::checked` as it is, because it refuses valid settings
-   (`accept-edits`, `mcp(...)`) and machine-made stricter threads. Step 3 replaces it.
+Settled by the owner on 2026-12-10, as built:
+
+1. **Codex's words only.** Sections 3 and 4 are adopted: the policy uses only what Codex itself enforces, and
+   values with no Codex counterpart were dropped (Step 6).
+3. **`default_mode` and `max_steps` are dropped outright.** They left with the legacy fields in Step 6. If Codex
+   gains a step limit, it is added as a field in a new policy version.
+4. **The `requirements.toml` export is wanted.** An Owner exports it from Drones Policy and IT deploys it, merging it
+   with any machine file they already manage (`docs/codex-deployment.md`).
+5. **`c15f72a` is superseded.** Its thread check and the refusal of config writes live on in `ant_codex::policy`;
+   `CodexPolicy::checked` and the legacy conversion were replaced in Step 3 and removed in Step 6.
+
+Still open:
+
+2. Which way "stricter" runs for `approvals` (section 4). Until it is decided, every role must use the company's
+   approval policy, and a thread whose approval policy differs from the one asked for stops.
