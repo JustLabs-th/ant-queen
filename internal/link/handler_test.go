@@ -560,6 +560,82 @@ func TestWithdrawingAccessEndsTheSessionsAtTheNextRequest(t *testing.T) {
 	}
 }
 
+// openedUnder opens a session with the fake directory giving `policy`, and returns the connections and its id.
+func openedUnder(t *testing.T, e *env, policy store.CodexPolicy) (c, w *client, sid string) {
+	t.Helper()
+	w = e.workerOnline(t)
+	e.dir.mu.Lock()
+	e.dir.codex = policy
+	e.dir.mu.Unlock()
+	c, _, _ = e.dial(t, "/v1/link/control?worker=wk_test", bearerHeader("tok-alice"))
+	c.send(hello("", ""))
+	c.recv()
+	c.send(Frame{T: TypeOpen, ID: "o1"})
+	sid = c.recv().S
+	w.recv()
+	return c, w, sid
+}
+
+func readOnlyPolicy() store.CodexPolicy {
+	return store.CodexPolicy{Version: store.CodexPolicyVersion, Sandbox: "read-only", Approvals: "on-request", WebSearch: "disabled"}
+}
+
+func TestASessionEndsWhenThePersonsPolicyChanges(t *testing.T) {
+	e := newEnv(t)
+	c, w, sid := openedUnder(t, e, readOnlyPolicy())
+
+	changed := readOnlyPolicy()
+	changed.Instructions = "Published again."
+	e.dir.mu.Lock()
+	e.dir.codex = changed
+	e.dir.mu.Unlock()
+	time.Sleep(AccessRecheck + 100*time.Millisecond)
+	c.send(Frame{T: TypeRequest, S: sid, N: 1, ID: "r1"})
+	if f := c.recv(); f.T != TypeClose || !strings.Contains(string(f.Body), "policy changed") {
+		t.Fatalf("got %s %s", f.T, f.Body)
+	}
+	if f := c.recv(); f.T != TypeError || !strings.Contains(string(f.Body), CodeNoSession) {
+		t.Fatalf("the request is not delivered: %s %s", f.T, f.Body)
+	}
+	if got := w.recv(); got.T != TypeClose || !strings.Contains(string(got.Body), "policy changed") {
+		t.Fatalf("the worker is told the session ended: %+v %s", got.T, got.Body)
+	}
+	if !e.dir.auditHas("u_alice link.policy_changed worker:wk_test session:" + sid) {
+		t.Fatal("the end is audited")
+	}
+	// Opening again works, under the new policy.
+	c.send(Frame{T: TypeOpen, ID: "o2"})
+	if f := c.recv(); f.T != TypeWelcome || f.S == "" {
+		t.Fatalf("reopen: %s %s", f.T, f.Body)
+	}
+	if open := w.recv(); !strings.Contains(string(open.Body), "Published again.") {
+		t.Fatalf("the worker is told the new policy: %s", open.Body)
+	}
+}
+
+func TestASessionEndsWhenThePersonNoLongerHasAPolicyButNotWhenTheLookupFails(t *testing.T) {
+	e := newEnv(t)
+	c, w, sid := openedUnder(t, e, readOnlyPolicy())
+
+	e.dir.mu.Lock()
+	e.dir.codexErr = errors.New("database unavailable")
+	e.dir.mu.Unlock()
+	time.Sleep(AccessRecheck + 100*time.Millisecond)
+	c.send(Frame{T: TypeRequest, S: sid, N: 1, ID: "r1", Body: json.RawMessage(`{"method":"model/list"}`)})
+	if got := w.recv(); got.T != TypeRequest || got.ID != "r1" {
+		t.Fatalf("a failed lookup leaves the session running: %+v %s", got.T, got.Body)
+	}
+
+	e.dir.mu.Lock()
+	e.dir.codexErr = store.NoCodexPolicy{Reason: "Ask your Queen administrator to publish the Drones Policy."}
+	e.dir.mu.Unlock()
+	time.Sleep(AccessRecheck + 100*time.Millisecond)
+	c.send(Frame{T: TypeRequest, S: sid, N: 2, ID: "r2"})
+	if f := c.recv(); f.T != TypeClose || !strings.Contains(string(f.Body), "no longer have a Drones policy") {
+		t.Fatalf("got %s %s", f.T, f.Body)
+	}
+}
+
 func TestAWorkerThatReconnectsKeepsItsSessions(t *testing.T) {
 	e := newEnv(t)
 	w := e.workerOnline(t)
