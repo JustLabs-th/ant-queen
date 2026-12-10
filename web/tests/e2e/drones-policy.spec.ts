@@ -28,18 +28,31 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
         .getByRole("list", { name: "Dropped settings" })
         .getByText("max_steps", { exact: true }),
     ).toBeVisible();
-    await expect(company.getByText("workspace-write", { exact: true })).toBeVisible();
+    await expect(
+      company.getByRole("definition").filter({ hasText: "workspace-write" }),
+    ).toBeVisible();
     await expect(page.getByRole("button", { name: /apply migration/i })).toHaveCount(0);
     await company.getByText("Edit draft", { exact: true }).click();
-    const draft = company.getByLabel("Company defaults draft");
-    const value = JSON.parse(await draft.inputValue());
-    value.instructions = "Browser QC draft";
-    await draft.fill(JSON.stringify(value));
+    const draft = company.getByLabel("Instructions");
+    await draft.fill("Browser QC draft");
+    await company.getByRole("button", { name: "Add rule" }).click();
+    await company.getByLabel("Command starts with").fill("git  push");
+    await company.getByLabel("Reason shown").fill("Push through a pull request.");
     await company.getByRole("button", { name: "Save draft" }).click();
     await expect(company.getByText("Draft saved.")).toBeVisible();
     await page.reload();
     await company.getByText("Edit draft", { exact: true }).click();
-    await expect(draft).toHaveValue(/Browser QC draft/);
+    await expect(draft).toHaveValue("Browser QC draft");
+    await expect(company.getByLabel("Command starts with")).toHaveValue("git push");
+    const saved = await (await request.get("/admin/api/settings/drones-policy-preview")).json();
+    const value = saved.drafts.company.policy;
+    expect(value.commands.rules).toEqual([
+      {
+        prefix: ["git", "push"],
+        decision: "forbidden",
+        justification: "Push through a pull request.",
+      },
+    ]);
     await company.getByRole("button", { name: "Review draft" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Confirm review" }).click();
     await expect(company.getByText("Draft review confirmed.")).toBeVisible();
