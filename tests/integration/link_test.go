@@ -350,6 +350,8 @@ func TestDrivingAWorkerEndToEnd(t *testing.T) {
 	t.Cleanup(srv.Close)
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 
+	// Sessions on a worker run under the person's Drones policy.
+	publishDronesPolicy(t, s, workspacePolicy())
 	tok, _, _ := s.CreateEnrollment(ctx, "build", nil, "", 0)
 	wk, e := s.Enroll(ctx, tok, secretHash("the-secret"), "")
 	if e != nil {
@@ -424,7 +426,8 @@ func TestDrivingAWorkerEndToEnd(t *testing.T) {
 	}
 	send(c, link.Frame{T: link.TypeOpen, ID: "o1"})
 	sid := recv(c).S
-	if open := recv(w); open.T != link.TypeOpen || open.S != sid {
+	// The worker has no agent role, so it is told the person's policy locked: read-only.
+	if open := recv(w); open.T != link.TypeOpen || open.S != sid || !strings.Contains(string(open.Body), `"sandbox":"read-only"`) {
 		t.Fatalf("worker: %+v", open)
 	}
 	send(c, link.Frame{T: link.TypeRequest, S: sid, N: 1, ID: "r1", Body: json.RawMessage(`{"method":"model/list"}`)})

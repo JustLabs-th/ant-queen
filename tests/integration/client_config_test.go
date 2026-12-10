@@ -183,7 +183,6 @@ func TestCodexRequirementsExportIsOwnerOnlyAndFollowsThePublishedPolicy(t *testi
 		t.Fatalf("before publishing: %d %s", status, body)
 	}
 
-	ctx := context.Background()
 	policy := store.CodexPolicy{
 		Version: store.CodexPolicyVersion, Sandbox: "workspace-write", Approvals: "on-request", WebSearch: "cached",
 		WritableRoots: []string{}, Commands: store.CodexCommandPolicy{Enabled: true, Rules: []store.CodexCommandRule{
@@ -191,29 +190,7 @@ func TestCodexRequirementsExportIsOwnerOnlyAndFollowsThePublishedPolicy(t *testi
 			{Prefix: []string{"git", "status"}, Decision: "allow"},
 		}},
 	}
-	scopes := []string{"company"}
-	roles, err := f.rt.Store.Roles(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, role := range roles {
-		if role.ToolSet != "" {
-			scopes = append(scopes, "role:"+role.Name)
-		}
-	}
-	published := map[string]store.CodexPolicy{}
-	for _, scope := range scopes {
-		if err := f.rt.Store.SaveDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.rt.Store.ConfirmDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
-			t.Fatal(err)
-		}
-		published[scope] = policy
-	}
-	if err := f.rt.Store.PublishDronesPolicy(ctx, published, "Requirements export fixture", "qc", "qc"); err != nil {
-		t.Fatal(err)
-	}
+	publishDronesPolicy(t, f.rt.Store, policy)
 
 	status, body := ownerCall(t, f, owner, "GET", path, "")
 	if status != 200 {
@@ -234,5 +211,43 @@ func TestCodexRequirementsExportIsOwnerOnlyAndFollowsThePublishedPolicy(t *testi
 	if !strings.Contains(result.TOML, `{ pattern = [{ token = "git" }, { token = "push" }], decision = "forbidden"`) ||
 		strings.Contains(result.TOML, `token = "status"`) || strings.Contains(result.TOML, `command rules: they bind`) {
 		t.Fatalf("toml:\n%s", result.TOML)
+	}
+}
+
+// publishDronesPolicy reviews and publishes `policy` for the company and every role that gives tools, as an Owner
+// would on Drones Policy.
+func publishDronesPolicy(t *testing.T, s *store.Store, policy store.CodexPolicy) {
+	t.Helper()
+	ctx := context.Background()
+	scopes := []string{"company"}
+	roles, err := s.Roles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range roles {
+		if role.ToolSet != "" {
+			scopes = append(scopes, "role:"+role.Name)
+		}
+	}
+	published := map[string]store.CodexPolicy{}
+	for _, scope := range scopes {
+		if err := s.SaveDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ConfirmDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
+			t.Fatal(err)
+		}
+		published[scope] = policy
+	}
+	if err := s.PublishDronesPolicy(ctx, published, "Fixture", "qc", "qc"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// workspacePolicy is a plain Drones policy that lets people work in their project and asks before leaving the sandbox.
+func workspacePolicy() store.CodexPolicy {
+	return store.CodexPolicy{
+		Version: store.CodexPolicyVersion, Sandbox: "workspace-write", Approvals: "on-request", WebSearch: "disabled",
+		WritableRoots: []string{}, Commands: store.CodexCommandPolicy{Enabled: true, Rules: []store.CodexCommandRule{}},
 	}
 }

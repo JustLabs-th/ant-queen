@@ -24,6 +24,8 @@ type fakeDir struct {
 	secrets  map[string]string // worker id -> hash of its secret
 	token    string
 	drive    map[string]bool // person id -> may drive
+	codex    store.CodexPolicy
+	codexErr error
 	audits   []string
 	sessions map[string]string // session -> end reason ("" while open)
 }
@@ -83,6 +85,12 @@ func (d *fakeDir) MayDrive(_ context.Context, who store.Subject, _ store.Worker)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return store.DriveGrant{Allowed: d.drive[who.UserID]}, nil
+}
+
+func (d *fakeDir) WorkerCodexPolicyFor(context.Context, store.Subject, store.DriveGrant, store.Worker) (store.CodexPolicy, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.codex, d.codexErr
 }
 
 func (d *fakeDir) StartLinkSession(_ context.Context, id, _, _ string) error {
@@ -356,6 +364,9 @@ func TestAPersonSeesOnlyTheWorkersTheyMayDrive(t *testing.T) {
 func TestAPersonDrivesAWorkerThroughTheRelay(t *testing.T) {
 	e := newEnv(t)
 	w := e.workerOnline(t)
+	e.dir.mu.Lock()
+	e.dir.codex = store.CodexPolicy{Version: store.CodexPolicyVersion, Sandbox: "read-only", Approvals: "on-request", WebSearch: "disabled"}
+	e.dir.mu.Unlock()
 	c, _, err := e.dial(t, "/v1/link/control?worker=wk_test", bearerHeader("tok-alice"))
 	if err != nil {
 		t.Fatal(err)
@@ -380,9 +391,11 @@ func TestAPersonDrivesAWorkerThroughTheRelay(t *testing.T) {
 	var ob struct {
 		Person struct{ ID, Email string }
 		Params struct{ Cwd string }
+		Codex  store.CodexPolicy
 	}
 	_ = json.Unmarshal(open.Body, &ob)
-	if ob.Person.ID != "u_alice" || ob.Person.Email != "alice@example.test" || ob.Params.Cwd != "/srv/build" {
+	if ob.Person.ID != "u_alice" || ob.Person.Email != "alice@example.test" || ob.Params.Cwd != "/srv/build" ||
+		ob.Codex.Sandbox != "read-only" || ob.Codex.Approvals != "on-request" {
 		t.Fatalf("open body: %s", open.Body)
 	}
 	w.send(Frame{T: TypeResponse, S: sid, N: 1, ID: "o1", Body: json.RawMessage(`{"result":{"connectionId":1}}`)})
@@ -429,6 +442,29 @@ func TestAPersonDrivesAWorkerThroughTheRelay(t *testing.T) {
 	}
 	if !e.dir.auditHas("u_alice link.open") || !e.dir.auditHas("u_alice link.close") {
 		t.Fatalf("audits: %v", e.dir.audits)
+	}
+}
+
+func TestASessionWithoutACodexPolicyIsNotOpened(t *testing.T) {
+	e := newEnv(t)
+	w := e.workerOnline(t)
+	e.dir.mu.Lock()
+	e.dir.codexErr = errors.New("Ask your Queen administrator to publish the Drones Policy.")
+	e.dir.mu.Unlock()
+	c, _, err := e.dial(t, "/v1/link/control?worker=wk_test", bearerHeader("tok-alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(hello("", ""))
+	c.recv()
+	c.send(Frame{T: TypeOpen, ID: "o1"})
+	if f := c.recv(); f.T != TypeError || f.ID != "o1" || !strings.Contains(string(f.Body), "publish the Drones Policy") {
+		t.Fatalf("got %s %s", f.T, f.Body)
+	}
+	// The worker is never asked to open it: the next thing it hears is the ping it asks for.
+	w.send(Frame{T: TypePing})
+	if f := w.recv(); f.T != TypePong {
+		t.Fatalf("the worker heard %s %s", f.T, f.Body)
 	}
 }
 

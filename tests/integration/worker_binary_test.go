@@ -20,7 +20,8 @@ import (
 
 // TestMain also serves as the Worker test's Codex app-server subprocess.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 3 && os.Args[1] == "app-server" && os.Args[2] == "--stdio" && os.Getenv("ANT_TEST_CODEX_ADDR_FILE") != "" {
+	// The worker starts Codex as `app-server --stdio`, followed by the policy's `-c key=value` overrides.
+	if len(os.Args) >= 3 && os.Args[1] == "app-server" && os.Args[2] == "--stdio" && os.Getenv("ANT_TEST_CODEX_ADDR_FILE") != "" {
 		runTestAppServer()
 		return
 	}
@@ -43,6 +44,10 @@ func runTestAppServer() {
 		var request struct {
 			ID     json.RawMessage
 			Method string
+			Params struct {
+				Sandbox        string
+				ApprovalPolicy string
+			}
 		}
 		if decoder.Decode(&request) != nil {
 			return
@@ -51,8 +56,16 @@ func runTestAppServer() {
 		switch request.Method {
 		case "initialize":
 			result = json.RawMessage(`{"userAgent":"test-app-server/1"}`)
+		case "configRequirements/read":
+			result = json.RawMessage(`{"requirements":null}`)
 		case "thread/start":
-			result = json.RawMessage(`{"thread":{"id":"test-thread"}}`)
+			// Opens the thread under what the worker told it, as Codex does, and says so.
+			sandbox := map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite"}[request.Params.Sandbox]
+			result, _ = json.Marshal(map[string]any{
+				"thread":         map[string]string{"id": "test-thread"},
+				"sandbox":        map[string]any{"type": sandbox, "networkAccess": false},
+				"approvalPolicy": request.Params.ApprovalPolicy,
+			})
 		case "turn/start":
 			result = json.RawMessage(`{"turn":{"id":"test-turn","status":"inProgress"}}`)
 		default:
@@ -94,6 +107,8 @@ func TestTheRealWorkerEnrollsConnectsAndAnswers(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
+	// Sessions on a worker run under the person's Drones policy.
+	publishDronesPolicy(t, s, workspacePolicy())
 	token, _, e := s.CreateEnrollment(ctx, "build", nil, "", 0)
 	if e != nil {
 		t.Fatal(e)
@@ -189,7 +204,9 @@ func TestTheRealWorkerEnrollsConnectsAndAnswers(t *testing.T) {
 	send(link.Frame{T: link.TypeRequest, S: sid, N: 1, ID: "r1",
 		Body: json.RawMessage(`{"method":"thread/start","params":{}}`)})
 	thread := recv()
-	if thread.T != link.TypeResponse || thread.ID != "r1" || !strings.Contains(string(thread.Body), `"id":"test-thread"`) {
+	// The worker has no agent role, so the person's policy is locked on it: Codex is told read-only.
+	if thread.T != link.TypeResponse || thread.ID != "r1" || !strings.Contains(string(thread.Body), `"id":"test-thread"`) ||
+		!strings.Contains(string(thread.Body), `"type":"readOnly"`) {
 		t.Fatalf("thread/start: %+v %s", thread, thread.Body)
 	}
 	send(link.Frame{T: link.TypeRequest, S: sid, N: 2, ID: "r2",
