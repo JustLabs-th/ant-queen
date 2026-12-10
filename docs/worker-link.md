@@ -164,6 +164,10 @@ names; it then runs the request **as the person**: their inference policy, rate 
 allow-list and request log, with the worker recorded as the client. The same applies to `/v1/mcp` and the
 company connectors.
 
+**Today (before grants):** queen already resolves the person's Codex policy capped by the worker's agent role
+(`docs/codex-policy.md`, section 8) and sends it, unsigned, as `codex` in the `open` frame; ant-worker applies it to
+the session's Codex and refuses a session without one. A grant will carry the same policy, signed.
+
 The grant lasts 15 minutes and is renewed over the link (`grant` frame) while the session is open and the
 person is still allowed. Closing the session, revoking the worker or the person, or changing a role takes
 effect when the current grant expires, or at once if queen pushes a `grant` with the new document or a

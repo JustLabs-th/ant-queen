@@ -26,6 +26,8 @@ type Directory interface {
 	Worker(ctx context.Context, id string) (store.Worker, error)
 	Workers(ctx context.Context) ([]store.Worker, error)
 	MayDrive(ctx context.Context, who store.Subject, w store.Worker) (store.DriveGrant, error)
+	// WorkerCodexPolicyFor is the Codex policy a session `who` opens on `w` runs under.
+	WorkerCodexPolicyFor(ctx context.Context, who store.Subject, grant store.DriveGrant, w store.Worker) (store.CodexPolicy, error)
 	StartLinkSession(ctx context.Context, id, workerID, personID string) error
 	EndLinkSession(ctx context.Context, id, reason string, toWorker, toController int64) error
 	Audit(ctx context.Context, actor, action, target, rid string) error
@@ -502,7 +504,17 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 				c.peer.Send(errorFrame("", f.ID, CodeForbidden, "you may no longer drive this worker"))
 				return
 			}
-			open := body(map[string]any{"person": map[string]string{"id": who.ID, "email": who.Email}, "params": json.RawMessage(nonEmpty(f.Body))})
+			// The worker applies this to the session's Codex; a session without one is not opened.
+			policy, e := h.Dir.WorkerCodexPolicyFor(ctx, subject(who), allowed, wk)
+			if e != nil {
+				c.peer.Send(errorFrame("", f.ID, CodeForbidden, e.Error()))
+				continue
+			}
+			open := body(map[string]any{
+				"person": map[string]string{"id": who.ID, "email": who.Email},
+				"params": json.RawMessage(nonEmpty(f.Body)),
+				"codex":  policy,
+			})
 			sid, e := h.Hub.OpenSession(wk.ID, who.ID, c.peer, f.ID, open, func(sid string) Frame {
 				return Frame{V: version, T: TypeWelcome, S: sid, ID: f.ID, Body: body(map[string]any{"session": sid})}
 			})

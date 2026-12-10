@@ -143,10 +143,22 @@ adds or renames a setting, the schema version goes up in queen and the apps toge
 
 ## 8. ant-worker
 
-ant-worker runs Codex too and today applies no policy at all. With this design it receives the same `codex`
-object, the person's policy intersected with the worker's agent role, in the session grant
-(`docs/worker-link.md`, section 6), and applies it the same way as ant-drones. Its code for that should be shared
-with ant-drones, for example in `ant-codex`, rather than written twice.
+ant-worker runs Codex too. Each session runs under a v1 `codex` policy that queen sends with the `open` frame: the
+person's own policy (what ant-drones gets on their computer; for someone without a tool set, the company's,
+locked) capped by the worker's agent role, whose policy comes from the published release. A worker without an agent
+role, or whose agent role is not in the release, is **locked**: read-only, no commands, no network, no web search
+(`docs/worker-roles.md`). A role named on the person's worker access is used instead of their own roles. Queen
+refuses to open a session it has no policy for.
+
+The worker applies the policy with the code ant-drones uses (`ant_codex::policy`): config overrides at launch, the
+machine's requirements checked before any thread, overrides from the window removed, and each thread told the
+sandbox, approvals and instructions and checked when it opens. Every person gets a Codex home of their own on the
+worker (`people/<hash>`, with a copy of the worker's `config.toml`), because Codex reads every rules file in its
+home: one shared home would apply one person's command rules to everyone, and would list everyone's chats.
+
+Until signed session grants exist (`docs/worker-link.md`, section 6), the policy is not signed: the worker trusts
+it because it arrives over its own authenticated link to queen. The policy is fixed when the session opens; a change
+to roles or the release reaches a worker at its next session.
 
 ## 9. Plan
 
@@ -159,7 +171,7 @@ with ant-drones, for example in `ant-codex`, rather than written twice.
 | 4. Admin UI and migration (done) | queen | New tool set and company forms; migration with an Owner preview; audit entries |
 | 5. Export for IT (done) | queen | `requirements.toml` export; documented in `docs/codex-deployment.md` |
 | 6. Remove old fields (waiting for rollout evidence) | queen, ant-drones | Confirm supported Drones deployments read codex v1 and their Queen policies are published before removing legacy delivery and fallback. |
-| 7. Workers | queen, ant-worker | Policy in session grants, applied by ant-worker through the shared code |
+| 7. Workers (done, unsigned) | queen, ant-worker | Policy in the `open` frame (signed session grants later), applied by ant-worker through the shared code |
 
 ### Step 0 QC record (2026-12-09)
 
@@ -242,6 +254,13 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 - **Format:** keys and the `prefix_rules` shape (`pattern = [{ token = ... }]`, `decision`, `justification`) match the company `requirements.toml` that Codex 0.175 accepts on the review machine. The Codex binary refuses `allow` in requirements and an empty `prefix_rules`, so neither is written.
 - **Not verified:** loading an exported file in Codex. Codex reads machine requirements only from `%ProgramData%` (or the policy registry key) and the review machine's file is company-managed, so it was not replaced. The exported file parses as TOML and has the same shape as the accepted one.
 - **Decision 4** (section 10) is answered for queen's side: the Owner exports, IT deploys and merges with any existing machine file.
+
+### Step 7 QC record (2026-12-10)
+
+- **Done:** `store.WorkerCodexPolicy` caps a person's policy with the worker's agent role, or locks it; `WorkerCodexPolicyFor` resolves it per session (worker access role, no-tools case, release). The link handler puts it in the `open` frame and refuses an open without one.
+- **Done:** applying a policy moved from ant-drones to `ant_codex::policy` (a refactor: the same tests pass, and both real-Codex thread tests pass after the move). ant-worker decodes the policy from `open`, prepares the person's Codex home, launches under the overrides, checks the machine's requirements, and sends every request through `ant_codex::policy::request`.
+- **Verified:** queen unit and link tests; ant-worker tests for a missing policy, a thread opened under the policy whatever the request asks, and a looser thread stopping Codex; per-person homes keep rules apart. The real ant-worker binary against queen and a fake Codex opens a session on a locked worker and the thread is told `read-only`.
+- **Not done:** signed grants, model calls attributed to the person (slice 4 of `docs/worker-link.md`), and pushing a changed policy into an open session.
 
 ### Step 6 rollout gate (2026-12-09)
 

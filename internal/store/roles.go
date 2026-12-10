@@ -197,7 +197,7 @@ func (s *Store) SetBindings(ctx context.Context, kind, subject string, roles []s
 // Where a person's role came from.
 type RoleSource struct {
 	Role string `json:"role"`
-	From string `json:"from"` // "person", "group:<name>" or "default"
+	From string `json:"from"` // "person", "group:<name>", "default" or "worker access"
 }
 
 // RoleAccess is what a person's roles add up to.
@@ -259,6 +259,18 @@ func (s *Store) ResolveAccess(ctx context.Context, userID string, groups []strin
 			add(cfg.DefaultRole, "default")
 		}
 	}
+	return s.addRoleAccess(ctx, out)
+}
+
+// AccessOfRole is what one role gives, whoever it is bound to: a worker access grant that names a role uses it on
+// that worker instead of the person's own roles.
+func (s *Store) AccessOfRole(ctx context.Context, role string) (RoleAccess, error) {
+	out := RoleAccess{Roles: []string{role}, Sources: []RoleSource{{role, "worker access"}}, Console: ConsoleNone, Policies: []string{}, ToolRoles: []string{}}
+	return s.addRoleAccess(ctx, out)
+}
+
+// addRoleAccess fills in what out.Roles give: console, policies and tool sets.
+func (s *Store) addRoleAccess(ctx context.Context, out RoleAccess) (RoleAccess, error) {
 	if len(out.Roles) == 0 {
 		out.Spec = MergeSpecs(nil)
 		return out, nil
