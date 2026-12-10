@@ -42,12 +42,8 @@ func (a *Admin) DronesPolicyPreview(w http.ResponseWriter, r *http.Request) {
 		return store.PreviewDronesPolicy(settings, access)
 	}
 	rows := make([]dronesPolicyPreviewRow, 0, len(roles))
-	toolRoles := []string{}
 	for _, role := range roles {
 		spec, found := specs[role.ToolSet]
-		if found {
-			toolRoles = append(toolRoles, role.Name)
-		}
 		rows = append(rows, dronesPolicyPreviewRow{
 			Role: role.Name, ToolSet: role.ToolSet,
 			Preview: preview(&store.RoleAccess{Tools: found, Spec: spec}),
@@ -62,7 +58,7 @@ func (a *Admin) DronesPolicyPreview(w http.ResponseWriter, r *http.Request) {
 	// Owner publishes again.
 	unpublished := []string{}
 	if settings.DronesPolicy != nil {
-		unpublished = settings.DronesPolicy.Unpublished(toolRoles)
+		unpublished = settings.DronesPolicy.Unpublished(toolRoleNames(roles, toolSets))
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	respond(w, struct {

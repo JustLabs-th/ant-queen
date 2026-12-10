@@ -163,3 +163,76 @@ func TestDronesPolicyPreviewRequiresOwnerAndReportsRoleRestrictions(t *testing.T
 	}
 	t.Fatal("role missing from preview")
 }
+
+func TestCodexRequirementsExportIsOwnerOnlyAndFollowsThePublishedPolicy(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	const path = "/admin/api/settings/codex-requirements"
+	if status, _, _ := f.call("GET", path, "", "", false); status != 401 {
+		t.Fatalf("anonymous status = %d", status)
+	}
+	if code, _, _ := f.call("GET", path, m.sign(t, map[string]any{"sub": "requirements-admin", "azp": "ai-service"}), "", false); code != 403 {
+		t.Fatalf("non-owner status = %d", code)
+	}
+	m.setGroups("/org-owners")
+	owner, login := oidcLogin(t, f, m)
+	if login != 303 {
+		t.Fatalf("owner login = %d", login)
+	}
+	if status, body := ownerCall(t, f, owner, "GET", path, ""); status != 409 || !strings.Contains(body, "Publish one on Drones Policy") {
+		t.Fatalf("before publishing: %d %s", status, body)
+	}
+
+	ctx := context.Background()
+	policy := store.CodexPolicy{
+		Version: store.CodexPolicyVersion, Sandbox: "workspace-write", Approvals: "on-request", WebSearch: "cached",
+		WritableRoots: []string{}, Commands: store.CodexCommandPolicy{Enabled: true, Rules: []store.CodexCommandRule{
+			{Prefix: []string{"git", "push"}, Decision: "forbidden", Justification: "Push through a pull request."},
+			{Prefix: []string{"git", "status"}, Decision: "allow"},
+		}},
+	}
+	scopes := []string{"company"}
+	roles, err := f.rt.Store.Roles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range roles {
+		if role.ToolSet != "" {
+			scopes = append(scopes, "role:"+role.Name)
+		}
+	}
+	published := map[string]store.CodexPolicy{}
+	for _, scope := range scopes {
+		if err := f.rt.Store.SaveDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.rt.Store.ConfirmDronesPolicyDraft(ctx, scope, policy, "qc", "qc"); err != nil {
+			t.Fatal(err)
+		}
+		published[scope] = policy
+	}
+	if err := f.rt.Store.PublishDronesPolicy(ctx, published, "Requirements export fixture", "qc", "qc"); err != nil {
+		t.Fatal(err)
+	}
+
+	status, body := ownerCall(t, f, owner, "GET", path, "")
+	if status != 200 {
+		t.Fatalf("export: %d %s", status, body)
+	}
+	var result struct {
+		Requirements store.CodexRequirements
+		TOML         string
+	}
+	if err := json.Unmarshal([]byte(body), &result); err != nil {
+		t.Fatal(err)
+	}
+	r := result.Requirements
+	if !slices.Equal(r.SandboxModes, []string{"read-only", "workspace-write"}) || !slices.Equal(r.ApprovalPolicies, []string{"on-request"}) ||
+		!slices.Equal(r.WebSearchModes, []string{"disabled", "cached"}) || len(r.PrefixRules) != 1 {
+		t.Fatalf("requirements = %+v", r)
+	}
+	if !strings.Contains(result.TOML, `{ pattern = [{ token = "git" }, { token = "push" }], decision = "forbidden"`) ||
+		strings.Contains(result.TOML, `token = "status"`) || strings.Contains(result.TOML, `command rules: they bind`) {
+		t.Fatalf("toml:\n%s", result.TOML)
+	}
+}
