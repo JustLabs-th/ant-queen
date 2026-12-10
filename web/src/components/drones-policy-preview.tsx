@@ -420,6 +420,59 @@ function PolicyRelease({ data, onPublished }: { data: PreviewResult; onPublished
   );
 }
 
+type RequirementsExport = { toml: string };
+
+// The machine-level requirements.toml for IT (docs/codex-deployment.md). Read from the published release, so it is
+// fetched when asked for, after a publish.
+function RequirementsForIT() {
+  const [result, setResult] = useState<RequirementsExport>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function load() {
+    setBusy(true);
+    setError("");
+    try {
+      setResult(await api<RequirementsExport>("/settings/codex-requirements"));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function download(toml: string) {
+    const url = URL.createObjectURL(new Blob([toml], { type: "application/toml" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "requirements.toml";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <details>
+      <summary>Export for IT</summary>
+      <p>
+        A requirements.toml makes Codex itself refuse anything looser than the published policy on a
+        machine, whoever starts it. IT deploys it with their device management.
+      </p>
+      <button type="button" className="button" disabled={busy} onClick={() => void load()}>
+        {busy ? "Building…" : "Build requirements.toml"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+      {result && (
+        <>
+          <pre aria-label="requirements.toml">{result.toml}</pre>
+          <button type="button" className="button" onClick={() => download(result.toml)}>
+            Download requirements.toml
+          </button>
+        </>
+      )}
+    </details>
+  );
+}
+
 export function DronesPolicyPreview({ generation }: { generation: number }) {
   const [data, setData] = useState<PreviewResult>();
   const [error, setError] = useState("");
@@ -471,6 +524,7 @@ export function DronesPolicyPreview({ generation }: { generation: number }) {
                 setData((current) => (current ? { ...current, active: true } : current))
               }
             />
+            {data.active && <RequirementsForIT />}
             {data.roles.map(({ role, tool_set, preview }) => (
               <details key={role}>
                 <summary>

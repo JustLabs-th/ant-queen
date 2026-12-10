@@ -162,6 +162,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 				r.Put("/settings/drones-policy-draft", a.PutDronesPolicyDraft)
 				r.Post("/settings/drones-policy-draft/review", a.ConfirmDronesPolicyDraft)
 				r.Post("/settings/drones-policy-release", a.PublishDronesPolicy)
+				r.Get("/settings/codex-requirements", a.CodexRequirements)
 				r.Put("/settings", a.PutSettings)
 				r.Put("/tool-sets/{name}", a.PutToolSet)
 				r.Delete("/tool-sets/{name}", a.DeleteToolSet)

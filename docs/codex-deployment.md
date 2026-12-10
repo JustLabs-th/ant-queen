@@ -1,0 +1,48 @@
+# Deploying the Drones policy to machines (for IT)
+
+Drones applies the published Drones policy each time it starts Codex. Someone who runs Codex by hand on the same
+machine bypasses Drones. A machine-level `requirements.toml` closes that gap: Codex itself refuses any sandbox,
+approval policy, web search mode or command that the file does not allow, whoever starts it. It is tier 2 in
+`docs/codex-policy.md`, section 6.
+
+## Get the file
+
+An Owner opens **Settings → Drones Policy → Export for IT** and selects **Build requirements.toml**. The section
+appears once a Drones policy is published. The same file is served at `GET /admin/api/settings/codex-requirements`
+(Owner only, JSON with `toml` and `requirements`). Export again after every publish: the file is built from the
+release that is active now.
+
+What it holds:
+
+| Key | Value |
+|---|---|
+| `allowed_sandbox_modes` | `read-only`, plus `workspace-write` when the company or a role that gives tools uses it |
+| `allowed_approval_policies` | The release's approval policy (in v1 every role uses the company's) |
+| `allowed_web_search_modes` | Every mode up to the loosest that anyone's effective policy uses |
+| `[rules] prefix_rules` | The company's `forbidden` and `prompt` command rules |
+
+What it cannot hold is listed in the file's comments: writable folders, the network switch, whether commands are
+on, instructions, `allow` rules (Codex refuses `allow` in requirements), and a role's own command rules (they bind
+only that role's people). Drones keeps setting those at launch.
+
+## Deploy it
+
+| System | Path |
+|---|---|
+| Windows | `%ProgramData%\OpenAI\Codex\requirements.toml` |
+| Linux, macOS | `/etc/codex/requirements.toml` |
+
+Codex reads one machine file. If the machine already has one (for example with company hooks), merge the exported
+keys into it instead of replacing it, so its hooks stay. Where both files set a key, keep the stricter value and
+check it still allows the Drones policy (next section).
+
+Deploy it with your device management, writable only by administrators. A `requirements.toml` in a person's own
+Codex home is not enforced (`docs/codex-policy.md`, Step 0 QC record).
+
+## Check it
+
+Before any thread, Drones reads the machine's requirements. If they do not allow the policy's approval policy,
+Drones refuses to start and names the allowed values. If the machine makes a thread stricter than Queen asked (a
+read-only sandbox, no network), Drones proceeds and says so in the chat. If it makes it looser, Drones stops. So a
+machine file that is stricter than the export is safe; one that does not allow the published approval policy stops
+Drones on that machine until IT or the Owner changes one of them.

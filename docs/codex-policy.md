@@ -132,7 +132,7 @@ is recorded in the audit log. The old fields stay readable for one release, for 
 | Tier | How | Strength |
 |---|---|---|
 | 1. ant-drones at launch (now) | Config overrides, a rules file in its own `CODEX_HOME`, `codex` features; window requests cannot change them; `verify_thread` checks each thread | Holds against the person through the app. Not against someone who runs Codex by hand, but the gateway still enforces models, budgets and connectors |
-| 2. The machine's `requirements.toml` (IT) | queen exports the enforced part (`allowed_sandbox_modes`, `allowed_approval_policies`, `rules.prefix_rules`, `allowed_web_search_modes`) as a `requirements.toml` for IT to deploy with their device management. A new Owner-only endpoint, for example `GET /admin/api/codex-requirements` | Codex itself refuses anything looser, whoever starts it |
+| 2. The machine's `requirements.toml` (IT) | queen exports the enforced part (`allowed_sandbox_modes`, `allowed_approval_policies`, `rules.prefix_rules`, `allowed_web_search_modes`) as a `requirements.toml` for IT to deploy with their device management. Owner-only, at `GET /admin/api/settings/codex-requirements` and Drones Policy → Export for IT (`docs/codex-deployment.md`) | Codex itself refuses anything looser, whoever starts it |
 | 3. Codex's `config_server` | Codex would fetch signed requirements from queen itself | Not built: undocumented, signed payloads, and settable only in machine-level requirements. Revisit if OpenAI documents it |
 
 ## 7. Versions
@@ -157,7 +157,7 @@ with ant-drones, for example in `ant-codex`, rather than written twice.
 | 2. Serve it (done) | queen | `codex` object in `/v1/client-config` beside the old fields; integration test |
 | 3. Apply it (done for v1) | ant-drones | Applies `codex` v1 directly; keeps the checked legacy fallback until Step 6; verifies effective thread sandbox, approval and network |
 | 4. Admin UI and migration (done) | queen | New tool set and company forms; migration with an Owner preview; audit entries |
-| 5. Export for IT | queen | `requirements.toml` export; documented in `docs/sso-setup.md` or a new deployment doc |
+| 5. Export for IT (done) | queen | `requirements.toml` export; documented in `docs/codex-deployment.md` |
 | 6. Remove old fields (waiting for rollout evidence) | queen, ant-drones | Confirm supported Drones deployments read codex v1 and their Queen policies are published before removing legacy delivery and fallback. |
 | 7. Workers | queen, ant-worker | Policy in session grants, applied by ant-worker through the shared code |
 
@@ -235,6 +235,13 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 - **No speculative worker ceiling:** `ResolveCodexPolicy` takes the company ceiling only. A worker's ceiling (Step 7) is one more `RestrictCodexPolicy` on the result.
 - **One thread check in Drones:** the legacy path launches Codex with network off, so it now verifies network like the native path, and a stricter read-only sandbox proceeds with a notice on both. The legacy path has its real-Codex thread test back beside the v1 one.
 - **Policy notice:** Drones keeps the notice when a `thread/started` notification, a `thread/list` page or a `thread/read` replaces a thread.
+
+### Step 5 QC record (2026-12-10)
+
+- **Done:** `store.CodexRequirementsFor` builds the machine requirements from the active release and the roles that give tools now: sandbox modes and web search modes up to the loosest effective policy (company ceiling applied to each role), the release's approval policy, and the company's `forbidden` and `prompt` command rules. `allow` rules and a role's own rules are listed as omitted. The handler renders it as `requirements.toml`; Drones Policy shows it and downloads it after a publish.
+- **Format:** keys and the `prefix_rules` shape (`pattern = [{ token = ... }]`, `decision`, `justification`) match the company `requirements.toml` that Codex 0.175 accepts on the review machine. The Codex binary refuses `allow` in requirements and an empty `prefix_rules`, so neither is written.
+- **Not verified:** loading an exported file in Codex. Codex reads machine requirements only from `%ProgramData%` (or the policy registry key) and the review machine's file is company-managed, so it was not replaced. The exported file parses as TOML and has the same shape as the accepted one.
+- **Decision 4** (section 10) is answered for queen's side: the Owner exports, IT deploys and merges with any existing machine file.
 
 ### Step 6 rollout gate (2026-12-09)
 

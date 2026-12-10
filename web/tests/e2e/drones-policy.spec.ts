@@ -114,6 +114,18 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
       .fill("QC reviewed the unsupported legacy read deny.");
     await dialog.getByRole("button", { name: "Activate policies", exact: true }).click();
     await expect(page.getByText("A Drones policy release is active.")).toBeVisible();
+    await page.getByText("Export for IT", { exact: true }).click();
+    await page.getByRole("button", { name: "Build requirements.toml" }).click();
+    const requirements = page.getByLabel("requirements.toml");
+    await expect(requirements).toContainText(
+      'allowed_sandbox_modes = ["read-only", "workspace-write"]',
+    );
+    await expect(requirements).toContainText(
+      '{ pattern = [{ token = "git" }, { token = "push" }], decision = "forbidden"',
+    );
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download requirements.toml" }).click();
+    expect((await download).suggestedFilename()).toBe("requirements.toml");
     const published = await (await getConfig()).json();
     expect(published.codex.instructions).toBe("Browser QC draft");
     expect(published.max_steps).toBe(35);
