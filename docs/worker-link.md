@@ -166,7 +166,8 @@ company connectors.
 
 **Today (before grants):** queen already resolves the person's Codex policy capped by the worker's agent role
 (`docs/codex-policy.md`, section 8) and sends it, unsigned, as `codex` in the `open` frame; ant-worker applies it to
-the session's Codex and refuses a session without one. A grant will carry the same policy, signed.
+the session's Codex and refuses a session without one. When the person's policy changes, queen ends their sessions
+on that worker at its next access recheck, with the reason. A grant will carry the same policy, signed.
 
 The grant lasts 15 minutes and is renewed over the link (`grant` frame) while the session is open and the
 person is still allowed. Closing the session, revoking the worker or the person, or changing a role takes

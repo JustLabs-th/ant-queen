@@ -157,8 +157,11 @@ worker (`people/<hash>`, with a copy of the worker's `config.toml`), because Cod
 home: one shared home would apply one person's command rules to everyone, and would list everyone's chats.
 
 Until signed session grants exist (`docs/worker-link.md`, section 6), the policy is not signed: the worker trusts
-it because it arrives over its own authenticated link to queen. The policy is fixed when the session opens; a change
-to roles or the release reaches a worker at its next session.
+it because it arrives over its own authenticated link to queen. The worker's Codex is started under the policy, so
+the policy cannot change inside a session. Instead, when queen rechecks a person's access (at most every 5 seconds,
+on their next request) it also resolves their policy again; if it changed (an Owner published again, their roles or
+the worker's agent role changed) or they no longer have one, queen ends their sessions on that worker with the
+reason, and they open the worker again under the new policy. A failure to look the policy up leaves sessions alone.
 
 ## 9. Plan
 
@@ -260,7 +263,8 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 - **Done:** `store.WorkerCodexPolicy` caps a person's policy with the worker's agent role, or locks it; `WorkerCodexPolicyFor` resolves it per session (worker access role, no-tools case, release). The link handler puts it in the `open` frame and refuses an open without one.
 - **Done:** applying a policy moved from ant-drones to `ant_codex::policy` (a refactor: the same tests pass, and both real-Codex thread tests pass after the move). ant-worker decodes the policy from `open`, prepares the person's Codex home, launches under the overrides, checks the machine's requirements, and sends every request through `ant_codex::policy::request`.
 - **Verified:** queen unit and link tests; ant-worker tests for a missing policy, a thread opened under the policy whatever the request asks, and a looser thread stopping Codex; per-person homes keep rules apart. The real ant-worker binary against queen and a fake Codex opens a session on a locked worker and the thread is told `read-only`.
-- **Not done:** signed grants, model calls attributed to the person (slice 4 of `docs/worker-link.md`), and pushing a changed policy into an open session.
+- **Not done:** signed grants and model calls attributed to the person (slice 4 of `docs/worker-link.md`).
+- **Changed policy (2026-12-10):** the hub keeps the policy each session was opened under; at each access recheck the handler resolves it again and ends the person's sessions on the worker whose policy differs, or all of them when `store.NoCodexPolicy` says they have none, with the reason and a `link.policy_changed` audit entry. A lookup failure (database) leaves them running. Tests: hub (only other terms close), handler (a changed policy ends the session, the worker is told, reopening gets the new policy; no policy ends it; a failed lookup does not).
 
 ### Step 6 rollout gate (2026-12-09)
 

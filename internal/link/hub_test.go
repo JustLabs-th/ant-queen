@@ -2,6 +2,7 @@ package link
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func newRig(t *testing.T) *rig {
 	if f := next(t, r.worker); f.T != TypeWelcome {
 		t.Fatalf("worker got %s first, want welcome", f.T)
 	}
-	sid, err := h.OpenSession("wk_1", "u1", r.ctl, "o1", json.RawMessage(`{}`), welcomeFrame)
+	sid, err := h.OpenSession("wk_1", "u1", "terms", r.ctl, "o1", json.RawMessage(`{}`), welcomeFrame)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +100,7 @@ func newRig(t *testing.T) *rig {
 
 func TestOpeningOnAnOfflineWorkerIsRefused(t *testing.T) {
 	h := NewHub(Hooks{})
-	_, err := h.OpenSession("wk_x", "u1", NewPeer(), "o1", nil, welcomeFrame)
+	_, err := h.OpenSession("wk_x", "u1", "terms", NewPeer(), "o1", nil, welcomeFrame)
 	if !isCode(err, CodeOffline) {
 		t.Fatalf("got %v, want worker_offline", err)
 	}
@@ -353,11 +354,11 @@ func TestRequestsAreRateLimitedPerSession(t *testing.T) {
 func TestAWorkerHasALimitOnOpenSessions(t *testing.T) {
 	r := newRig(t)
 	for i := 1; i < MaxSessionsPerWork; i++ {
-		if _, e := r.hub.OpenSession("wk_1", "u1", NewPeer(), "o", nil, welcomeFrame); e != nil {
+		if _, e := r.hub.OpenSession("wk_1", "u1", "terms", NewPeer(), "o", nil, welcomeFrame); e != nil {
 			t.Fatalf("session %d: %v", i+1, e)
 		}
 	}
-	if _, e := r.hub.OpenSession("wk_1", "u1", NewPeer(), "o", nil, welcomeFrame); !isCode(e, CodeBusy) {
+	if _, e := r.hub.OpenSession("wk_1", "u1", "terms", NewPeer(), "o", nil, welcomeFrame); !isCode(e, CodeBusy) {
 		t.Fatalf("got %v", e)
 	}
 }
@@ -421,5 +422,21 @@ func TestVersionsAreNegotiatedToTheHighestInCommon(t *testing.T) {
 	}
 	if _, e := negotiate(Hello{}); e == nil {
 		t.Fatal("a hello with no versions is refused")
+	}
+}
+
+func TestOnlySessionsOpenedUnderOtherTermsAreClosed(t *testing.T) {
+	r := newRig(t)
+	if ended := r.hub.CloseSessionsNotUnder("u1", "wk_1", "terms", "policy changed"); len(ended) != 0 {
+		t.Fatalf("a session under the same terms stays: %v", ended)
+	}
+	if ended := r.hub.CloseSessionsNotUnder("u2", "wk_1", "other", "policy changed"); len(ended) != 0 {
+		t.Fatalf("another person's sessions stay: %v", ended)
+	}
+	if ended := r.hub.CloseSessionsNotUnder("u1", "wk_1", "other", "policy changed"); len(ended) != 1 || ended[0] != r.sid {
+		t.Fatalf("ended = %v", ended)
+	}
+	if f := next(t, r.ctl); f.T != TypeClose || !strings.Contains(string(f.Body), "policy changed") {
+		t.Fatalf("controller got %s %s", f.T, f.Body)
 	}
 }

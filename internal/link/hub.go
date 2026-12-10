@@ -132,12 +132,15 @@ func (r *ring) lost(a uint64) bool {
 
 type session struct {
 	id, worker, person string
-	ctl                *Peer
-	ctlGone, wkGone    time.Time
-	toWorker, toCtl    ring
-	fromCtl, fromWk    uint64
-	nToWorker, nToCtl  int64
-	recent             []time.Time // controller requests in the last minute
+	// terms is the Codex policy the worker was told at `open`, as JSON: a session whose person's policy has
+	// changed since ends (CloseSessionsNotUnder).
+	terms             string
+	ctl               *Peer
+	ctlGone, wkGone   time.Time
+	toWorker, toCtl   ring
+	fromCtl, fromWk   uint64
+	nToWorker, nToCtl int64
+	recent            []time.Time // controller requests in the last minute
 }
 
 // Hub is the registry of live workers and open sessions.
@@ -268,7 +271,7 @@ func (h *Hub) DisconnectWorker(id, reason string) {
 
 // OpenSession starts a session for a person on a worker and sends the worker the `open` frame. Frames
 // the controller sends afterwards are numbered from 1.
-func (h *Hub) OpenSession(workerID, personID string, ctl *Peer, openID string, body json.RawMessage, welcome func(sid string) Frame) (string, error) {
+func (h *Hub) OpenSession(workerID, personID, terms string, ctl *Peer, openID string, body json.RawMessage, welcome func(sid string) Frame) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	wp := h.workers[workerID]
@@ -284,7 +287,7 @@ func (h *Hub) OpenSession(workerID, personID string, ctl *Peer, openID string, b
 	if n >= MaxSessionsPerWork {
 		return "", refuse(CodeBusy, "the worker has too many open sessions")
 	}
-	s := &session{id: newSessionID(), worker: workerID, person: personID, ctl: ctl}
+	s := &session{id: newSessionID(), worker: workerID, person: personID, terms: terms, ctl: ctl}
 	h.sessions[s.id] = s
 	ctl.Send(welcome(s.id))
 	if !wp.Send(Frame{V: Version, T: TypeOpen, S: s.id, ID: openID, Body: body}) {
@@ -455,6 +458,21 @@ func (h *Hub) CloseSessionsOf(personID, workerID, reason string) {
 			h.end(s, reason)
 		}
 	}
+}
+
+// CloseSessionsNotUnder ends the person's sessions on a worker that were opened under other terms than `terms`,
+// and returns them. An empty `terms` (no policy any more) ends them all.
+func (h *Hub) CloseSessionsNotUnder(personID, workerID, terms, reason string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var ended []string
+	for _, s := range h.sessions {
+		if s.person == personID && s.worker == workerID && (terms == "" || s.terms != terms) {
+			ended = append(ended, s.id)
+			h.end(s, reason)
+		}
+	}
+	return ended
 }
 
 // Sweep ends sessions that have waited too long for the side that left.

@@ -487,8 +487,10 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 		if !g.Allowed {
 			h.Hub.CloseSessionsOf(who.ID, wk.ID, "access withdrawn")
 			_ = h.Dir.Audit(ctx, who.ID, "link.refused", "worker:"+wk.ID+" access withdrawn", r.Header.Get("X-Request-ID"))
+			return false
 		}
-		return g.Allowed
+		h.endSessionsUnderAnOldPolicy(ctx, who, g, wk, r.Header.Get("X-Request-ID"))
+		return true
 	}
 	for {
 		f, e := c.read(DeadAfter)
@@ -510,12 +512,13 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 				c.peer.Send(errorFrame("", f.ID, CodeForbidden, e.Error()))
 				continue
 			}
+			terms := policyTerms(policy)
 			open := body(map[string]any{
 				"person": map[string]string{"id": who.ID, "email": who.Email},
 				"params": json.RawMessage(nonEmpty(f.Body)),
 				"codex":  policy,
 			})
-			sid, e := h.Hub.OpenSession(wk.ID, who.ID, c.peer, f.ID, open, func(sid string) Frame {
+			sid, e := h.Hub.OpenSession(wk.ID, who.ID, terms, c.peer, f.ID, open, func(sid string) Frame {
 				return Frame{V: version, T: TypeWelcome, S: sid, ID: f.ID, Body: body(map[string]any{"session": sid})}
 			})
 			if e != nil {
@@ -538,6 +541,33 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 			c.peer.Send(errorFrame(f.S, f.ID, CodeBadFrame, "a controller cannot send "+f.T))
 		}
 	}
+}
+
+// endSessionsUnderAnOldPolicy ends the person's sessions on a worker that run under a Codex policy that is no
+// longer theirs (an Owner published again, their roles or the worker's agent role changed). The worker's Codex
+// was started under the old one; the person opens the worker again to work under the new one. A failure to look
+// the policy up leaves the sessions alone.
+func (h *Handler) endSessionsUnderAnOldPolicy(ctx context.Context, who identity.Principal, grant store.DriveGrant, wk store.Worker, requestID string) {
+	terms, reason := "", ""
+	policy, e := h.Dir.WorkerCodexPolicyFor(ctx, subject(who), grant, wk)
+	var none store.NoCodexPolicy
+	switch {
+	case errors.As(e, &none):
+		reason = "you no longer have a Drones policy on this worker: " + none.Reason
+	case e != nil:
+		return
+	default:
+		terms, reason = policyTerms(policy), "your Drones policy changed: open the worker again to work under the new one"
+	}
+	for _, sid := range h.Hub.CloseSessionsNotUnder(who.ID, wk.ID, terms, reason) {
+		_ = h.Dir.Audit(ctx, who.ID, "link.policy_changed", "worker:"+wk.ID+" session:"+sid, requestID)
+	}
+}
+
+// policyTerms is a policy as the hub compares it: the JSON the worker was sent.
+func policyTerms(policy store.CodexPolicy) string {
+	b, _ := json.Marshal(policy) // a plain struct always encodes
+	return string(b)
 }
 
 func nonEmpty(b json.RawMessage) []byte {
