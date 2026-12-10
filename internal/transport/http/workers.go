@@ -157,7 +157,7 @@ func (a *Admin) GrantWorkerAccess(w http.ResponseWriter, r *http.Request) {
 	respond(w, acc)
 }
 
-// RevokeWorkerAccess removes one grant (Admin). Sessions already open end at the next access check.
+// RevokeWorkerAccess removes one grant (Admin). Sessions it allowed end at once (rechecking in the router).
 func (a *Admin) RevokeWorkerAccess(w http.ResponseWriter, r *http.Request) {
 	id, e := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if e != nil {

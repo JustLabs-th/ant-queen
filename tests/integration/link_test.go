@@ -477,3 +477,117 @@ func TestDrivingAWorkerEndToEnd(t *testing.T) {
 		t.Fatal("the worker's connection should have been closed")
 	}
 }
+
+// Through the real router: an Owner's publish and an Admin's change to worker access end the sessions they affect
+// at once, before the person sends anything.
+func TestAdminChangesEndWorkerSessionsAtOnce(t *testing.T) {
+	m := newOIDCMock(t)
+	f := ssoFixture(t, m)
+	ctx := context.Background()
+	s := f.rt.Store
+	publishDronesPolicy(t, s, workspacePolicy())
+	tok, _, _ := s.CreateEnrollment(ctx, "build", nil, "", 0)
+	wk, e := s.Enroll(ctx, tok, secretHash("the-secret"), "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	access, e := s.GrantAccess(ctx, "client", "ai-service", &wk.ID, nil, nil, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(f.server.URL, "http")
+	dial := func(path string, h http.Header) *websocket.Conn {
+		t.Helper()
+		c, _, e := websocket.Dial(ctx, wsURL+path, &websocket.DialOptions{HTTPHeader: h})
+		if e != nil {
+			t.Fatalf("dial %s: %v", path, e)
+		}
+		t.Cleanup(func() { _ = c.CloseNow() })
+		return c
+	}
+	send := func(c *websocket.Conn, body string, fr link.Frame) {
+		t.Helper()
+		fr.V, fr.Body = link.Version, json.RawMessage(body)
+		b, _ := json.Marshal(fr)
+		if e := c.Write(ctx, websocket.MessageText, b); e != nil {
+			t.Fatal(e)
+		}
+	}
+	recv := func(c *websocket.Conn) link.Frame {
+		t.Helper()
+		for {
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, data, e := c.Read(rctx)
+			cancel()
+			if e != nil {
+				t.Fatalf("read: %v", e)
+			}
+			var fr link.Frame
+			_ = json.Unmarshal(data, &fr)
+			if fr.T != link.TypePing {
+				return fr
+			}
+		}
+	}
+	const versions = `"versions":{"min":1,"max":1}`
+
+	w := dial("/v1/link/worker", nil)
+	send(w, `{`+versions+`,"id":"`+wk.ID+`","secret":"the-secret"}`, link.Frame{T: link.TypeHello})
+	recv(w)
+	c := dial("/v1/link/control?worker="+wk.ID, http.Header{"Authorization": {"Bearer " + m.sign(t, map[string]any{"sub": "svc-build", "azp": "ai-service"})}})
+	send(c, `{`+versions+`}`, link.Frame{T: link.TypeHello})
+	recv(c)
+	open := func(id string) {
+		t.Helper()
+		send(c, `{}`, link.Frame{T: link.TypeOpen, ID: id})
+		if fr := recv(c); fr.T != link.TypeWelcome || fr.S == "" {
+			t.Fatalf("open: %s %s", fr.T, fr.Body)
+		}
+		recv(w)
+	}
+	open("o1")
+
+	m.setGroups("/org-owners")
+	owner, login := oidcLogin(t, f, m)
+	if login != 303 {
+		t.Fatalf("owner login = %d", login)
+	}
+	// The Owner publishes a release that changes the company policy.
+	changed := workspacePolicy()
+	changed.Instructions = "Published again."
+	published := map[string]store.CodexPolicy{}
+	scopes := []string{"company"}
+	roles, _ := s.Roles(ctx)
+	for _, role := range roles {
+		if role.ToolSet != "" {
+			scopes = append(scopes, "role:"+role.Name)
+		}
+	}
+	for _, scope := range scopes {
+		if e := s.SaveDronesPolicyDraft(ctx, scope, changed, "qc", "qc"); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := s.ConfirmDronesPolicyDraft(ctx, scope, changed, "qc", "qc"); e != nil {
+			t.Fatal(e)
+		}
+		published[scope] = changed
+	}
+	release, _ := json.Marshal(map[string]any{"policies": published, "decision": "Publish again"})
+	if status, body := ownerCall(t, f, owner, "POST", "/admin/api/settings/drones-policy-release", string(release)); status != 200 {
+		t.Fatalf("publish: %d %s", status, body)
+	}
+	if fr := recv(c); fr.T != link.TypeClose || !strings.Contains(string(fr.Body), "policy changed") {
+		t.Fatalf("after publishing: %s %s", fr.T, fr.Body)
+	}
+	recv(w)
+
+	// Under the new policy again; then the access that allowed it is revoked.
+	open("o2")
+	if status, body := ownerCall(t, f, owner, "DELETE", "/admin/api/worker-access/"+itoa(access.ID), ""); status != 204 {
+		t.Fatalf("revoke: %d %s", status, body)
+	}
+	if fr := recv(c); fr.T != link.TypeClose || !strings.Contains(string(fr.Body), "access withdrawn") {
+		t.Fatalf("after revoking: %s %s", fr.T, fr.Body)
+	}
+}

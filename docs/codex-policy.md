@@ -161,8 +161,10 @@ it because it arrives over its own authenticated link to queen. The worker's Cod
 the policy cannot change inside a session. Instead, when queen rechecks a person's access it also resolves their
 policy again; if it changed (an Owner published again, their roles or the worker's agent role changed) or they no
 longer have one, queen ends their sessions on that worker with the reason, and they open the worker again under the
-new policy. Publishing rechecks every connected person at once; any other change is caught at the person's next
-request (at most every 5 seconds). A failure to look the policy up leaves sessions alone.
+new policy. Publishing the Drones policy and changing roles, tool sets, role bindings, the default role, the
+company settings or worker access recheck every connected person at once; anything else (an identity provider
+moving someone between groups) is caught at the person's next request, at most every 5 seconds. A failure to look the
+policy up leaves sessions alone.
 
 ## 9. Plan
 
@@ -266,7 +268,8 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 - **Verified:** queen unit and link tests; ant-worker tests for a missing policy, a thread opened under the policy whatever the request asks, and a looser thread stopping Codex; per-person homes keep rules apart. The real ant-worker binary against queen and a fake Codex opens a session on a locked worker and the thread is told `read-only`.
 - **Not done:** signed grants and model calls attributed to the person (slice 4 of `docs/worker-link.md`).
 - **Changed policy (2026-12-10):** the hub keeps the policy each session was opened under; at each access recheck the handler resolves it again and ends the person's sessions on the worker whose policy differs, or all of them when `store.NoCodexPolicy` says they have none, with the reason and a `link.policy_changed` audit entry. A lookup failure (database) leaves them running. Tests: hub (only other terms close), handler (a changed policy ends the session, the worker is told, reopening gets the new policy; no policy ends it; a failed lookup does not).
-- **At publish:** publishing the Drones policy calls `link.Handler.RecheckPolicies`, which rechecks every open controller connection at once instead of at the person's next request. A person who is not connected (within the resume window) is rechecked when they come back and send a request. Test: a publish that leaves the policy as it was ends nothing; one that changes it ends the session before any request. The call from the publish endpoint itself is not tested over HTTP.
+- **At publish:** publishing the Drones policy calls `link.Handler.RecheckPolicies`, which rechecks every open controller connection at once instead of at the person's next request. A person who is not connected (within the resume window) is rechecked when they come back and send a request. Test: a publish that leaves the policy as it was ends nothing; one that changes it ends the session before any request. 
+- **At any admin change (2026-12-10):** the router wraps the endpoints that decide access or policy (publish, settings, tool sets, roles, role groups, the default role, a person's roles, granting and revoking worker access) in `rechecking`, which calls `RecheckPolicies` after a successful change. Test over HTTP through the real router: an Owner's publish ends a session with "policy changed", and revoking the worker access ends the reopened one with "access withdrawn", both before the person sends anything; with the wrapper removed the test fails.
 
 ### Step 6 rollout gate (2026-12-09)
 
