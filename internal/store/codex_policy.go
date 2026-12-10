@@ -108,6 +108,12 @@ func combineCodexPolicy(ceiling, grant CodexPolicy, unionRoleRoots bool) (CodexP
 	out.Commands.Enabled = ceiling.Commands.Enabled && grant.Commands.Enabled
 	out.Commands.Rules = []CodexCommandRule{}
 	for _, rule := range slices.Concat(ceiling.Commands.Rules, grant.Commands.Rules) {
+		// The same rule from the company and a role is written once; Codex would apply it once anyway.
+		if slices.ContainsFunc(out.Commands.Rules, func(kept CodexCommandRule) bool {
+			return slices.Equal(kept.Prefix, rule.Prefix) && kept.Decision == rule.Decision && kept.Justification == rule.Justification
+		}) {
+			continue
+		}
 		rule.Prefix = slices.Clone(rule.Prefix)
 		out.Commands.Rules = append(out.Commands.Rules, rule)
 	}

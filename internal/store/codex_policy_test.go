@@ -136,3 +136,18 @@ func TestPublishedDronesPolicyIgnoresRolesThatNoLongerGiveTools(t *testing.T) {
 		t.Fatalf("unpublished = %v", missing)
 	}
 }
+
+func TestTheSameCommandRuleFromTheCompanyAndARoleIsKeptOnce(t *testing.T) {
+	push := CodexCommandRule{Prefix: []string{"git", "push"}, Decision: "forbidden", Justification: "Use a pull request."}
+	company := StarterCodexPolicy()
+	company.Commands.Rules = []CodexCommandRule{push}
+	role := StarterCodexPolicy()
+	role.Commands.Rules = []CodexCommandRule{push, {Prefix: []string{"git", "push"}, Decision: "prompt"}}
+	got, err := RestrictCodexPolicy(company, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Commands.Rules) != 2 || got.Commands.Rules[1].Decision != "prompt" {
+		t.Fatalf("rules = %+v", got.Commands.Rules)
+	}
+}
