@@ -100,11 +100,12 @@ stricter value:
 | `approvals` | `untrusted` over `on-request` over `never`? **Open question:** `never` means no command may leave the sandbox, which is safer than asking; decide which way "stricter" runs |
 | `writable_roots` | Across a person's roles: union (each role grants folders). Against an agent role or the company: intersection |
 | `network.enabled`, `commands.enabled` | Off wins |
-| `network.allowed_domains` | Intersection when both name some |
-| `deny_read` | Union |
 | `commands.rules` | All rules kept; Codex already applies the most restrictive decision for a command |
 | `web_search` | `disabled` wins |
 | `instructions` | Concatenated, company first |
+
+Per-domain network (`network.allowed_domains`) and file-read denies (`deny_read`) are not in v1: the Step 0 QC record in section 9 says why.
+They would be added as a new policy version, not as optional v1 fields.
 
 ## 5. What goes away, and migration
 
@@ -227,6 +228,13 @@ Replacing `never` with `on-request` can allow approved commands outside the sand
 
 - **Dropped, not blocking:** `default_mode`, `max_steps` and `max_mode: accept-edits` are now listed under `dropped` in the migration preview, as section 5 says, instead of under `unmapped`. A company or role whose only unconvertible settings are these gets its Codex v1 policy automatically. Drones Policy shows them in a "Dropped" list. The legacy `max_steps` and `default_mode` fields are still served for older apps until Step 6, so decision 3 in section 10 can still keep `max_steps` for a future Codex setting.
 - **Network was not stricter:** a legacy policy with no `network_hosts` converts to `network.enabled: false`. The legacy Drones path already gave commands no network (`sandbox_workspace_write.network_access = false`) whatever the hosts, so this conversion keeps the behaviour people have today. No change.
+
+### Remaining review fixes (2026-12-10)
+
+- **Policy form:** Drones Policy edits a draft in a form (sandbox, approvals, writable folders, network, commands, command rules, web search, instructions) instead of raw JSON. `web/src/lib/drones-policy-form.ts` converts between the form and the policy; its option lists are kept by hand in step with `validate`.
+- **No speculative worker ceiling:** `ResolveCodexPolicy` takes the company ceiling only. A worker's ceiling (Step 7) is one more `RestrictCodexPolicy` on the result.
+- **One thread check in Drones:** the legacy path launches Codex with network off, so it now verifies network like the native path, and a stricter read-only sandbox proceeds with a notice on both. The legacy path has its real-Codex thread test back beside the v1 one.
+- **Policy notice:** Drones keeps the notice when a `thread/started` notification, a `thread/list` page or a `thread/read` replaces a thread.
 
 ### Step 6 rollout gate (2026-12-09)
 

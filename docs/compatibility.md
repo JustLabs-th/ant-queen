@@ -21,9 +21,15 @@ Each `/v1/models` entry also carries gateway extensions that OpenAI clients igno
 
 `GET /v1/client-config` (same authentication as `/v1/models`, not captured) returns the company settings for Ant Code set on the Settings page: `default_model` (empty unless the caller may use it), `default_mode`, `max_mode`, `max_steps`, `deny_rules`, `instructions`, `notice`, plus `retention_days` and `capture_encryption` so the app can tell people how conversations are kept, and the person's tool set: `tools` (allow, deny), `paths`, `network_hosts`, `sandbox`, `sandbox_readable` and `sandbox_outside`. `GET /.well-known/ant-queen` (no authentication) gives the issuer, sign-in client and API base.
 
-### What ant-drones applies
+### The Codex policy (`codex`)
 
-ant-drones runs Codex, which enforces its own sandbox and approvals, so it applies the settings Codex can express and reports the rest in its log. The admin UI's "ant-drones:" notes say the same per field; both are kept in step with ant-drones' `codex_policy.rs` and `codex_rules.rs`.
+The same response carries `codex`, the person's Drones policy in Codex's own terms (`docs/codex-policy.md`, section 4): `version`, `sandbox`, `approvals`, `writable_roots`, `network.enabled`, `commands` (`enabled` and prefix `rules`), `web_search` and `instructions`. It comes from the release an Owner published on Settings → Drones Policy, combined over the roles that give the person a tool set. Before any release is published, queen derives it from the legacy fields when every one of them converts; otherwise `codex` is absent.
+
+When a published release cannot be resolved for the person (a role that gives tools is not in the release, or two grants conflict), `codex` is absent and `codex_error` says why and what to do. The response is still 200 with the legacy fields. ant-drones does not start Codex on `codex_error` and does not fall back to the legacy fields; it refuses an unknown `version` or field the same way.
+
+### What ant-drones applies from the legacy fields
+
+When `codex` and `codex_error` are both absent, ant-drones falls back to the legacy fields below until Step 6 of `docs/codex-policy.md` removes them. Codex enforces its own sandbox and approvals, so ant-drones applies the settings Codex can express and reports the rest in its log. The admin UI's "ant-drones:" notes say the same per field; both are kept in step with ant-drones' `codex_policy.rs` and `codex_rules.rs`.
 
 | Setting | In ant-drones |
 |---|---|
