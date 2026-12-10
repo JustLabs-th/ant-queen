@@ -8,6 +8,9 @@ import (
 
 const CodexPolicyVersion = 1
 
+// Codex's web search modes from the strictest to the loosest; Codex's WebSearchMode::restrict_to uses this order.
+var codexWebSearchModes = []string{"disabled", "cached", "indexed", "live"}
+
 // CodexPolicy represents the effective limits expressed in Codex terminology.
 type CodexPolicy struct {
 	Version       int                `json:"version"`
@@ -99,9 +102,7 @@ func combineCodexPolicy(ceiling, grant CodexPolicy, unionRoleRoots bool) (CodexP
 		rule.Prefix = slices.Clone(rule.Prefix)
 		out.Commands.Rules = append(out.Commands.Rules, rule)
 	}
-	// Codex WebSearchMode::restrict_to uses this order.
-	searchModes := []string{"disabled", "cached", "indexed", "live"}
-	out.WebSearch = searchModes[min(slices.Index(searchModes, ceiling.WebSearch), slices.Index(searchModes, grant.WebSearch))]
+	out.WebSearch = codexWebSearchModes[min(slices.Index(codexWebSearchModes, ceiling.WebSearch), slices.Index(codexWebSearchModes, grant.WebSearch))]
 	out.Instructions = strings.TrimSpace(strings.TrimSpace(ceiling.Instructions) + "\n\n" + strings.TrimSpace(grant.Instructions))
 	return out, nil
 }
