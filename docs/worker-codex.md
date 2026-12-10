@@ -1,8 +1,9 @@
 # Workers on Codex: model calls as the person
 
-Status: **concept for discussion**, nothing built. It replaces the parts of `worker-link.md` that were written for
-the engine before Codex (`ant-engine`, `/v1/chat/completions`, an Ed25519 grant). Terms: **ant-drones** is the GUI,
-**ant-worker** runs Codex on an edge machine, **ant-queen** is this gateway.
+Status: **built** (slices 1 to 5, 2026-12-10; slice 6, a run with a real Codex, is still to do). It replaced the
+parts of `worker-link.md` that were written for the engine before Codex (`ant-engine`, `/v1/chat/completions`, an
+Ed25519 grant). Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an edge machine, **ant-queen** is
+this gateway.
 
 ## 1. Where things stand
 
