@@ -24,19 +24,18 @@ func TestRolesSetupFlow(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `"tool_sets":[`) || !strings.Contains(body, `"name":"reader"`) || !strings.Contains(body, `"name":"developer"`) {
 		t.Fatalf("list: %d %s", code, body)
 	}
-	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x","spec":{}}`); code != 409 {
+	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x"}`); code != 409 {
 		t.Fatalf("a ready-made tool set must not change: %d", code)
 	}
 	if code, _ := call("PUT", "/admin/api/roles/reader", `{"console":"owner"}`); code != 409 {
 		t.Fatalf("a ready-made role must not change: %d", code)
 	}
 
-	// 1. A tool set. Bad input is refused.
-	if code, _ := call("PUT", "/admin/api/tool-sets/support", `{"description":"x","spec":{"rules":{"deny":["rm -rf"]}}}`); code != 400 {
-		t.Fatalf("a bad rule: %d", code)
+	// 1. A tool set. It has no document of its own any more: what Codex may do is the Drones policy.
+	if code, _ := call("PUT", "/admin/api/tool-sets/support", `{"description":"x","spec":{"rules":{"deny":["shell(rm *)"]}}}`); code != 400 {
+		t.Fatalf("a tool set's old document is refused: %d", code)
 	}
-	spec := `{"description":"Front desk","spec":{"tools":{"allow":["read_file","grep"],"deny":["shell"]},"mode":{"default":"plan","max":"default"},"limits":{"max_steps":20}}}`
-	if code, body := call("PUT", "/admin/api/tool-sets/support", spec); code != 200 || !strings.Contains(body, `"name":"support"`) {
+	if code, body := call("PUT", "/admin/api/tool-sets/support", `{"description":"Front desk"}`); code != 200 || !strings.Contains(body, `"name":"support"`) {
 		t.Fatalf("make a tool set: %d %s", code, body)
 	}
 
@@ -244,7 +243,7 @@ func TestClientConfigCarriesTheRolesPublishedPolicy(t *testing.T) {
 	m.setGroups("/org-owners")
 	owner, _ := oidcLogin(t, f, m)
 	for _, c := range []struct{ method, path, body string }{
-		{"PUT", "/admin/api/tool-sets/desk", `{"spec":{}}`},
+		{"PUT", "/admin/api/tool-sets/desk", `{}`},
 		{"PUT", "/admin/api/roles/desk", `{"tool_set":"desk","policies":["engineering"]}`},
 		{"PUT", "/admin/api/role-groups", `{"name":"desk","roles":["desk"]}`},
 	} {
@@ -313,7 +312,7 @@ func TestReadyMadeRolesAndToolSetsCanBeRemoved(t *testing.T) {
 		t.Fatalf("still listed: %s", body)
 	}
 	// Changing one is still refused.
-	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x","spec":{}}`); code != 409 {
+	if code, _ := call("PUT", "/admin/api/tool-sets/reader", `{"description":"x"}`); code != 409 {
 		t.Fatalf("a ready-made tool set must not change: %d", code)
 	}
 }

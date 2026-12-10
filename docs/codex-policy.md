@@ -277,7 +277,7 @@ The rollout gate (record the minimum deployed Drones build, check live roles hav
 
 - **Queen:** `/v1/client-config` carries `default_model`, `notice`, `retention_days`, `capture_encryption` and `codex`, or `codex_error`. There is no conversion from the legacy settings any more: without a published release a caller gets `codex_error`. A person with no tool role gets the company's policy locked (read-only, no commands, no network, no web search), the rule ant-drones applied before. The migration preview is gone: Drones Policy shows each scope's published policy, or `store.StarterCodexPolicy` before any release, and the publish note is "What changed". The company settings keep only the default model, the notice and `deny_rules`, which accept connector rules (`mcp(...)`) only, because the gateway enforces those for every app.
 - **ant-drones:** `codex_policy.rs` (the legacy conversion) and `codex_rules.rs` are removed. Without `codex` the app does not start Codex. The shared-policy tests that used the legacy constructors moved to `ant_codex::policy` with a v1 policy, and the real-Codex v1 thread test with them.
-- **Not changed yet:** a tool set's own fields (tools, rules, modes, limits, folders, hosts, sandbox, skills) still exist in the admin UI and the database but decide nothing: a tool set only marks that a role gives tools. What to do with them is an open question for the owner.
+- **Tool sets:** a tool set's own document (tools, rules, modes, limits, folders, hosts, sandbox, skills) is removed from the store, the API and the admin UI, and migration 00025 drops its column. A tool set is now a name and a description: a role that names one gives people tools, and what Codex may then do is that role's Drones policy.
 
 ## 10. To decide
 

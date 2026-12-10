@@ -82,7 +82,7 @@ const sections = [
   { id: "overview", name: "In force", hint: "What applies right now" },
   { id: "conversations", name: "Conversation logs", hint: "What is recorded, and for how long" },
   { id: "roles", name: "Roles", hint: "What a group or person gets" },
-  { id: "tool-sets", name: "Tool sets", hint: "What an agent may do" },
+  { id: "tool-sets", name: "Tool sets", hint: "Which roles give tools" },
   { id: "sso", name: "Single sign-on", hint: "The connection to your identity provider" },
   {
     id: "ant-code",

@@ -213,8 +213,6 @@ type RoleAccess struct {
 	// ToolRoles are the roles that give a tool set now, in the order of Roles. A published Drones policy is
 	// resolved from these, so a role whose tool set was removed after publishing grants nothing.
 	ToolRoles []string `json:"tool_roles"`
-	// Spec is the tool sets of the roles, merged.
-	Spec ToolSpec `json:"spec"`
 	// Policies are the policy names the roles give, sorted.
 	Policies []string `json:"policies"`
 }
@@ -272,14 +270,12 @@ func (s *Store) AccessOfRole(ctx context.Context, role string) (RoleAccess, erro
 // addRoleAccess fills in what out.Roles give: console, policies and tool sets.
 func (s *Store) addRoleAccess(ctx context.Context, out RoleAccess) (RoleAccess, error) {
 	if len(out.Roles) == 0 {
-		out.Spec = MergeSpecs(nil)
 		return out, nil
 	}
 	sets, e := s.ToolSets(ctx)
 	if e != nil {
 		return out, e
 	}
-	var specs []ToolSpec
 	for _, name := range out.Roles {
 		r, e := s.Role(ctx, name)
 		if errors.Is(e, ErrNotFound) {
@@ -302,12 +298,10 @@ func (s *Store) addRoleAccess(ctx context.Context, out RoleAccess) (RoleAccess, 
 			if t.Name == r.ToolSet {
 				out.Tools = true
 				out.ToolRoles = append(out.ToolRoles, name)
-				specs = append(specs, t.Spec)
 			}
 		}
 	}
 	slices.Sort(out.Policies)
-	out.Spec = MergeSpecs(specs)
 	return out, nil
 }
 

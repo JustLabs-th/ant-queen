@@ -107,11 +107,6 @@ func (a *Admin) PutToolSet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a name is letters, digits, dot, dash and underscore; the description is at most 500 characters", 400)
 		return
 	}
-	in.Spec.Normalize()
-	if e := in.Spec.Validate(); e != nil {
-		http.Error(w, e.Error(), 400)
-		return
-	}
 	if !a.audit(w, r, "tool_set.put", name) {
 		return
 	}
