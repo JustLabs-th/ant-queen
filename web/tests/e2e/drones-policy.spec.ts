@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("Owner previews Drones policy and sees unmapped restrictions", async ({
+test("Owner edits, reviews and activates the Drones policy", async ({
   page,
   request,
 }, testInfo) => {
@@ -10,24 +10,13 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
   expect(original.ok()).toBe(true);
   const { client } = await original.json();
   try {
-    const update = await request.put(settings, {
-      headers,
-      data: { client: { ...client, max_steps: 35, deny_rules: ["read(**/.env)"] } },
-    });
-    expect(update.ok()).toBe(true);
     await page.goto("/admin?view=settings&section=drones-policy");
     await expect(page.getByRole("link", { name: /Drones Policy/ })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Drones Policy Preview" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Drones Policy", exact: true })).toBeVisible();
     const company = page
       .locator("details")
       .filter({ has: page.getByText("Company defaults", { exact: true }) });
-    await expect(company.getByText("Needs review before migration")).toBeVisible();
-    await expect(company.getByText("deny: read(**/.env)", { exact: true })).toBeVisible();
-    await expect(
-      company
-        .getByRole("list", { name: "Dropped settings" })
-        .getByText("max_steps", { exact: true }),
-    ).toBeVisible();
+    // Before any release, the company starts from the starter policy.
     await expect(
       company.getByRole("definition").filter({ hasText: "workspace-write" }),
     ).toBeVisible();
@@ -69,7 +58,7 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
     expect(events).toContain("settings.drones_policy_draft");
     expect(events).toContain("settings.drones_policy_review");
     const settingsAfterDraft = await request.get(settings);
-    expect((await settingsAfterDraft.json()).client.instructions).toBe(client.instructions);
+    expect((await settingsAfterDraft.json()).client).toEqual(client);
     const activation = page.getByRole("button", { name: "Activate reviewed policies" });
     await expect(activation).toBeDisabled();
     const releaseURL = "/admin/api/settings/drones-policy-release";
@@ -109,9 +98,7 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
     await page.reload();
     await activation.click();
     const dialog = page.getByRole("dialog");
-    await dialog
-      .getByLabel("Migration decision")
-      .fill("QC reviewed the unsupported legacy read deny.");
+    await dialog.getByLabel("What changed").fill("QC: first Drones policy.");
     await dialog.getByRole("button", { name: "Activate policies", exact: true }).click();
     await expect(page.getByText("A Drones policy release is active.")).toBeVisible();
     await page.getByText("Export for IT", { exact: true }).click();
@@ -128,7 +115,6 @@ test("Owner previews Drones policy and sees unmapped restrictions", async ({
     expect((await download).suggestedFilename()).toBe("requirements.toml");
     const published = await (await getConfig()).json();
     expect(published.codex.instructions).toBe("Browser QC draft");
-    expect(published.max_steps).toBe(35);
     expect(await (await request.get("/admin/api/audit")).text()).toContain(
       "settings.drones_policy_activate",
     );

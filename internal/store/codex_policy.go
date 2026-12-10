@@ -23,6 +23,15 @@ type CodexPolicy struct {
 	Instructions  string             `json:"instructions"`
 }
 
+// StarterCodexPolicy is where an Owner's first draft starts, before any release: work in the project, ask before
+// a command leaves the sandbox, no network for commands, no web search.
+func StarterCodexPolicy() CodexPolicy {
+	return CodexPolicy{
+		Version: CodexPolicyVersion, Sandbox: "workspace-write", Approvals: "on-request", WritableRoots: []string{},
+		Commands: CodexCommandPolicy{Enabled: true, Rules: []CodexCommandRule{}}, WebSearch: "disabled",
+	}
+}
+
 type CodexNetworkPolicy struct {
 	Enabled bool `json:"enabled"`
 }

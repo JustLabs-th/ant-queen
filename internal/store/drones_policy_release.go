@@ -25,6 +25,10 @@ func (p DronesPolicyRelease) resolve(access *RoleAccess) (CodexPolicy, error) {
 	if access == nil {
 		return p.Company, p.Company.validate()
 	}
+	if len(access.ToolRoles) == 0 {
+		// Without a tool set a person may read and talk, nothing more.
+		return RestrictCodexPolicy(p.Company, lockedCodexPolicy(p.Company.Approvals))
+	}
 	if missing := p.Unpublished(access.ToolRoles); len(missing) > 0 {
 		return CodexPolicy{}, fmt.Errorf("role %q gives tools but has no published Drones policy", missing[0])
 	}

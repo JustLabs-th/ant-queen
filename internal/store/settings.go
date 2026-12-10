@@ -25,25 +25,11 @@ const (
 type ClientSettings struct {
 	// DefaultModel is the alias new chats start with, when the person may use it.
 	DefaultModel string `json:"default_model"`
-	// DefaultMode is the permission mode new chats start in; MaxMode the least restrictive one
-	// a person may switch to. Modes from most to least restrictive: plan, default, accept-edits, auto.
-	DefaultMode string `json:"default_mode"`
-	MaxMode     string `json:"max_mode"`
-	// MaxSteps caps the agent's steps per turn; 0 leaves the app default.
-	MaxSteps int `json:"max_steps"`
-	// DenyRules are added to every person's deny rules, e.g. "read(**/.env)" or "shell(curl *)".
+	// DenyRules are the company's connector rules, mcp(<server>) or mcp(<server>__<tool>), which queen enforces on
+	// /v1/mcp and the email tool for every app. What Codex may do is the Drones policy (docs/codex-policy.md).
 	DenyRules []string `json:"deny_rules"`
-	// Instructions are appended to the system prompt of every chat.
-	Instructions string `json:"instructions"`
 	// Notice is shown to people when they sign in, e.g. what is recorded and who can read it.
 	Notice string `json:"notice"`
-	// Sandbox is the boundary shell commands run inside on everyone's computer: "" or "off" (none), "low" or
-	// "appcontainer" (see ToolSpec.Sandbox). A tool set can ask for a stricter one, never a weaker one. The app
-	// has no setting of its own for this: only the company decides.
-	Sandbox string `json:"sandbox"`
-	// SandboxOutside is whether a command may leave the sandbox: "ask" lets the person approve each one (to
-	// install a program, say); "" or "never" refuses it. A tool set can refuse it where the company allows it.
-	SandboxOutside string `json:"sandbox_outside"`
 }
 
 // Settings are the values set in the Admin UI. Lists add to the operator config rather than

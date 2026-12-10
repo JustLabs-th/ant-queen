@@ -2,23 +2,24 @@ package httptransport
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"ant-queen/internal/store"
 )
 
-func TestCompanySettingsAcceptOnlyKnownChoicesForLeavingTheSandbox(t *testing.T) {
+func TestCompanyDenyRulesAreConnectorRulesOnly(t *testing.T) {
 	a := &Admin{} // no default model is set, so the store is not consulted
-	for _, choice := range []string{"", "ask", "never", " ask "} {
-		got, err := a.cleanClient(context.Background(), store.ClientSettings{SandboxOutside: choice})
-		if err != nil {
-			t.Errorf("%q: %v", choice, err)
-		}
-		if choice == " ask " && got.SandboxOutside != "ask" {
-			t.Errorf("spaces are trimmed: %q", got.SandboxOutside)
-		}
+	got, err := a.cleanClient(context.Background(), store.ClientSettings{DenyRules: []string{" mcp(github) ", "mcp(github)", "", "mcp(mail__send)"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := a.cleanClient(context.Background(), store.ClientSettings{SandboxOutside: "always"}); err == nil {
-		t.Error("an unknown choice is refused")
+	if !slices.Equal(got.DenyRules, []string{"mcp(github)", "mcp(mail__send)"}) {
+		t.Errorf("rules are trimmed and deduplicated: %v", got.DenyRules)
+	}
+	for _, rule := range []string{"shell(curl *)", "read(**/.env)", "rm -rf"} {
+		if _, err := a.cleanClient(context.Background(), store.ClientSettings{DenyRules: []string{rule}}); err == nil {
+			t.Errorf("%q is refused: the Drones policy decides what Codex may do", rule)
+		}
 	}
 }

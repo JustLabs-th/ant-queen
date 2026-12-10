@@ -17,19 +17,12 @@ type ConfigLists = Lists & {
   admin_groups: string[];
   payload_groups: string[];
 };
-/** What Ant Code reads from /v1/client-config. Empty values leave the app's own defaults. */
+/** The company's settings for apps. What Codex may do is the Drones policy, set on Drones Policy. */
 type Client = {
   default_model: string;
-  default_mode: string;
-  max_mode: string;
-  max_steps: number;
+  /** Connector rules, mcp(<server>) or mcp(<server>__<tool>), enforced by the gateway for every app. */
   deny_rules: string[];
-  instructions: string;
   notice: string;
-  /** The boundary shell commands run inside on everyone's computer. */
-  sandbox: string;
-  /** "ask": a person may approve a command that leaves the sandbox; "" or "never": refused. */
-  sandbox_outside: string;
 };
 type SsoField =
   | "issuer"
@@ -94,9 +87,9 @@ const sections = [
   {
     id: "ant-code",
     name: "Company defaults",
-    hint: "What Ant Code starts with, and the limits for everyone",
+    hint: "Model, connector rules and notice for apps",
   },
-  { id: "drones-policy", name: "Drones Policy", hint: "Preview policy migration" },
+  { id: "drones-policy", name: "Drones Policy", hint: "What Codex may do" },
   { id: "email", name: "Email", hint: "Sender and mail server" },
 ] as const;
 type SectionID = (typeof sections)[number]["id"];
@@ -1147,14 +1140,7 @@ function FromConfig({ names }: { names: string[] }): ReactNode {
   return <>From the config file: {names.join(", ")}.</>;
 }
 
-const modes: { value: string; label: string }[] = [
-  { value: "plan", label: "Plan (read-only)" },
-  { value: "default", label: "Ask before changes" },
-  { value: "accept-edits", label: "Accept edits" },
-  { value: "auto", label: "Auto" },
-];
-
-/** Company settings Ant Code reads at sign-in and whenever its window regains focus. */
+/** Company settings apps read at sign-in and whenever their window regains focus. */
 function ClientSettingsCard({
   settings,
   models,
@@ -1165,36 +1151,23 @@ function ClientSettingsCard({
   const c = settings.client;
   const [draft, setDraft] = useState({ ...c, deny_rules: c.deny_rules.join("\n") });
   const set = (patch: Partial<typeof draft>) => setDraft({ ...draft, ...patch });
-  const next: Client = {
-    ...draft,
-    max_steps: Number(draft.max_steps) || 0,
-    deny_rules: lines(draft.deny_rules),
-  };
+  const next: Client = { ...draft, deny_rules: lines(draft.deny_rules) };
   const changed = JSON.stringify(next) !== JSON.stringify(c);
-  const modeIndex = (m: string) => modes.findIndex((x) => x.value === m);
-  const modesValid =
-    !next.default_mode ||
-    !next.max_mode ||
-    modeIndex(next.default_mode) <= modeIndex(next.max_mode);
   const days = settings.retention_days || settings.config.retention_days;
   return (
     <section className="panel">
       <PanelHeading
         title="Company defaults"
-        description="What Ant Code starts with for everyone, and the limits nobody can go past. A tool set can make the limits stricter for a role, never looser. Ant Code reads them when someone signs in and whenever its window regains focus. Leave a value empty to keep the app's own default."
+        description="What apps start with for everyone. What Codex may do (sandbox, approvals, folders, network, commands, instructions) is the Drones policy, set on Drones Policy."
       />
       <div className="settings-body">
         <form
           className="stack"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (changed && modesValid) await save({ client: next });
+            if (changed) await save({ client: next });
           }}
         >
-          {/* The "ant-drones:" notes below say what ant-drones (Codex) does with each value. They are kept by hand
-              in step with ant-drones' codex_rules.rs and codex_policy.rs; change them together. */}
-          <h3 className="group-title">Starting point</h3>
-          <p className="hint">What a new chat begins with.</p>
           <label className="field">
             Model new chats start with
             <select
@@ -1210,141 +1183,19 @@ function ClientSettingsCard({
             <small>Ignored for anyone whose policy does not allow this model.</small>
           </label>
           <label className="field">
-            Permission mode new chats start in
-            <select
-              value={draft.default_mode}
-              disabled={!canEdit || busy}
-              onChange={(e) => set({ default_mode: e.target.value })}
-            >
-              <option value="">App default (ask before changes)</option>
-              {modes.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <small>ant-drones: not applied; Codex has no starting mode.</small>
-          </label>
-          {!modesValid ? (
-            <p className="warn-text">
-              The starting mode must not be more permissive than the most permissive mode allowed.
-            </p>
-          ) : null}
-
-          <h3 className="group-title">Limits for everyone</h3>
-          <p className="hint">
-            These apply to every person. A tool set can add to them for a role (stricter modes, more
-            deny rules, a stricter sandbox); it cannot take them away.
-          </p>
-          <label className="field">
-            Most permissive mode allowed
-            <select
-              value={draft.max_mode}
-              disabled={!canEdit || busy}
-              onChange={(e) => set({ max_mode: e.target.value })}
-            >
-              <option value="">Any mode</option>
-              {modes.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <small>
-              ant-drones: Plan makes Codex read-only; any other mode gives Codex&apos;s workspace
-              sandbox.
-            </small>
-          </label>
-          <label className="field">
-            Shell sandbox
-            <select
-              value={draft.sandbox ?? ""}
-              disabled={!canEdit || busy}
-              onChange={(e) => set({ sandbox: e.target.value })}
-            >
-              <option value="">Off</option>
-              <option value="low">Low integrity</option>
-              <option value="appcontainer">AppContainer</option>
-            </select>
-            <small>
-              Windows only. Low integrity lets shell commands read files but not write outside the
-              project; AppContainer reaches only the project, with no network. People cannot change
-              this in Ant Code. Where a sandbox cannot run, the shell is turned off.
-            </small>
-            <small>
-              ant-drones: not applied. Codex always runs commands in its own sandbox, writing only
-              in the project and the tool set&apos;s folders, with no network; reads are not
-              limited.
-            </small>
-          </label>
-          <label className="field">
-            Commands outside the sandbox
-            <select
-              value={draft.sandbox_outside ?? ""}
-              disabled={!canEdit || busy}
-              onChange={(e) => set({ sandbox_outside: e.target.value })}
-            >
-              <option value="">Never</option>
-              <option value="ask">Ask the person each time</option>
-            </select>
-            <small>
-              Some work cannot be done inside a sandbox: installing a program (winget, msiexec),
-              Store apps, administrator rights. With &quot;Ask&quot;, the agent can run such a
-              command with the person&apos;s full rights once they approve it; it is asked every
-              time, in every mode. A tool set can still refuse it. Has no effect while the sandbox
-              is off.
-            </small>
-            <small>
-              ant-drones: with &quot;Ask&quot;, Codex may ask the person to run a command outside
-              its sandbox.
-            </small>
-          </label>
-          <label className="field">
-            Most steps per turn
-            <input
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={1000}
-              placeholder="App default"
-              value={draft.max_steps || ""}
-              disabled={!canEdit || busy}
-              onChange={(e) => set({ max_steps: Number(e.target.value) || 0 })}
-            />
-            <small>ant-drones: not applied.</small>
-          </label>
-          <label className="field">
-            Deny rules
+            Connector rules
             <textarea
               rows={4}
               spellCheck={false}
-              placeholder={"read(**/.env)\nshell(curl *)"}
+              placeholder={"mcp(github)\nmcp(mail__send)"}
               value={draft.deny_rules}
               disabled={!canEdit || busy}
               onChange={(e) => set({ deny_rules: e.target.value })}
             />
             <small>
-              One per line: shell(command), read(glob), write(glob), fetch(domain) or mcp(server).
-              They add to each person's own rules.
+              One per line: mcp(server) or mcp(server__tool). The gateway refuses these connectors
+              and tools for every app.
             </small>
-            <small>
-              ant-drones: shell(command) and shell(command:*) refuse every command that starts with
-              those words; mcp(...) is enforced by ant-queen for every app. read, write and fetch
-              rules, and a wildcard inside a word such as shell(cargo test*), are not applied.
-            </small>
-          </label>
-
-          <h3 className="group-title">What people are told</h3>
-          <p className="hint">Added to every chat, and shown when someone signs in.</p>
-          <label className="field">
-            Company instructions
-            <textarea
-              rows={5}
-              placeholder="Added to every chat, for example coding standards or what must not be sent to the model."
-              value={draft.instructions}
-              disabled={!canEdit || busy}
-              onChange={(e) => set({ instructions: e.target.value })}
-            />
           </label>
           <label className="field">
             Notice shown in the app
@@ -1358,15 +1209,14 @@ function ClientSettingsCard({
           </label>
           {canEdit ? (
             <div className="actions">
-              <button className="primary" disabled={busy || !changed || !modesValid}>
+              <button className="primary" disabled={busy || !changed}>
                 Save company defaults
               </button>
             </div>
           ) : null}
         </form>
         <p className="hint">
-          The app applies these itself, so they guide people using the company build; they are not a
-          security boundary. Models, rate limits, budgets and logging are enforced by the gateway.
+          Models, rate limits, budgets, connectors and logging are enforced by the gateway.
         </p>
       </div>
     </section>
