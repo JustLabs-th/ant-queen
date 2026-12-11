@@ -521,21 +521,8 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 				c.peer.Send(errorFrame("", f.ID, CodeForbidden, e.Error()))
 				continue
 			}
-			terms := policyTerms(policy)
-			token := h.issueToken(who, wk.ID)
-			open := body(map[string]any{
-				"person": map[string]string{"id": who.ID, "email": who.Email},
-				"params": json.RawMessage(nonEmpty(f.Body)),
-				"codex":  policy,
-				"token":  token,
-			})
-			sid, e := h.Hub.OpenSession(wk.ID, who.ID, terms, c.peer, f.ID, open, func(sid string) Frame {
-				// Bound under the hub's lock, before the session can end, so Ended always finds the token.
-				h.bindToken(token, sid)
-				return Frame{V: version, T: TypeWelcome, S: sid, ID: f.ID, Body: body(map[string]any{"session": sid})}
-			})
+			sid, e := h.openSession(who, wk.ID, policy, c.peer, f.ID, json.RawMessage(nonEmpty(f.Body)), version)
 			if e != nil {
-				h.discardToken(token)
 				c.peer.Send(replyError(f, e))
 				continue
 			}
@@ -555,6 +542,51 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 			c.peer.Send(errorFrame(f.S, f.ID, CodeBadFrame, "a controller cannot send "+f.T))
 		}
 	}
+}
+
+// OpenRun opens a session on `workerID` for `who` that queen itself controls through `ctl`: a worker job's run
+// (docs/worker-jobs.md). The access check and the policy are a person's own, made to run unattended
+// (store.JobCodexPolicy); the worker sees an ordinary session.
+func (h *Handler) OpenRun(ctx context.Context, who identity.Principal, workerID string, ctl *Peer, openID string) (string, error) {
+	wk, e := h.Dir.Worker(ctx, workerID)
+	if e != nil || wk.RevokedAt != nil {
+		return "", refuse(CodeNoSuchWorker, "the job's worker no longer exists")
+	}
+	grant, e := h.Dir.MayDrive(ctx, subject(who), wk)
+	if e != nil {
+		return "", e
+	}
+	if !grant.Allowed {
+		return "", refuse(CodeForbidden, "the job's owner may no longer drive this worker")
+	}
+	policy, e := h.Dir.WorkerCodexPolicyFor(ctx, subject(who), grant, wk)
+	if e != nil {
+		return "", refuse(CodeForbidden, e.Error())
+	}
+	return h.openSession(who, wk.ID, store.JobCodexPolicy(policy), ctl, openID, json.RawMessage(`{}`), Version)
+}
+
+// openSession opens a session for `who` on `workerID` under `policy`, controlled through `ctl`: it issues the
+// session's token, sends the worker `open` with the person, the policy and the token, and binds the token to the
+// session. Callers decide `policy` after checking `who` may drive the worker.
+func (h *Handler) openSession(who identity.Principal, workerID string, policy store.CodexPolicy, ctl *Peer, openID string, params json.RawMessage, version int) (string, error) {
+	token := h.issueToken(who, workerID)
+	open := body(map[string]any{
+		"person": map[string]string{"id": who.ID, "email": who.Email},
+		"params": params,
+		"codex":  policy,
+		"token":  token,
+	})
+	sid, e := h.Hub.OpenSession(workerID, who.ID, policyTerms(policy), ctl, openID, open, func(sid string) Frame {
+		// Bound under the hub's lock, before the session can end, so Ended always finds the token.
+		h.bindToken(token, sid)
+		return Frame{V: version, T: TypeWelcome, S: sid, ID: openID, Body: body(map[string]any{"session": sid})}
+	})
+	if e != nil {
+		h.discardToken(token)
+		return "", e
+	}
+	return sid, nil
 }
 
 // recheck asks again whether `who` may drive `wk` and under which Codex policy, and ends their sessions there that
@@ -607,7 +639,8 @@ func (h *Handler) unwatch(c *conn) {
 // was started under the old one; the person opens the worker again to work under the new one. A failure to look
 // the policy up leaves the sessions alone.
 func (h *Handler) endSessionsUnderAnOldPolicy(ctx context.Context, who identity.Principal, grant store.DriveGrant, wk store.Worker, requestID string) {
-	terms, reason := "", ""
+	var terms []string
+	reason := ""
 	policy, e := h.Dir.WorkerCodexPolicyFor(ctx, subject(who), grant, wk)
 	var none store.NoCodexPolicy
 	switch {
@@ -616,9 +649,11 @@ func (h *Handler) endSessionsUnderAnOldPolicy(ctx context.Context, who identity.
 	case e != nil:
 		return
 	default:
-		terms, reason = policyTerms(policy), "your Drones policy changed: open the worker again to work under the new one"
+		// A job's run on the worker is under the same policy made to run unattended; it stays while that is current.
+		terms = []string{policyTerms(policy), policyTerms(store.JobCodexPolicy(policy))}
+		reason = "your Drones policy changed: open the worker again to work under the new one"
 	}
-	for _, sid := range h.Hub.CloseSessionsNotUnder(who.ID, wk.ID, terms, reason) {
+	for _, sid := range h.Hub.CloseSessionsNotUnder(who.ID, wk.ID, reason, terms...) {
 		_ = h.Dir.Audit(ctx, who.ID, "link.policy_changed", "worker:"+wk.ID+" session:"+sid, requestID)
 	}
 }

@@ -3,6 +3,7 @@ package link
 import (
 	"crypto/rand"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -402,11 +403,16 @@ func (h *Hub) FromController(sid string, ctl *Peer, f Frame) error {
 	}
 	s.toWorker.push(f, now)
 	s.nToWorker++
-	if wp := h.workers[s.worker]; wp != nil && s.wkGone.IsZero() {
-		wp.Send(f)
+	wp := h.workers[s.worker]
+	if wp != nil && !s.wkGone.IsZero() {
+		wp = nil
 	}
 	if f.T == TypeClose {
+		// Ended first, so the session's token is gone before the worker hears the person closed it.
 		h.end(s, "closed by the person", ctl, h.workers[s.worker])
+	}
+	if wp != nil {
+		wp.Send(f)
 	}
 	return nil
 }
@@ -460,14 +466,14 @@ func (h *Hub) CloseSessionsOf(personID, workerID, reason string) {
 	}
 }
 
-// CloseSessionsNotUnder ends the person's sessions on a worker that were opened under other terms than `terms`,
-// and returns them. An empty `terms` (no policy any more) ends them all.
-func (h *Hub) CloseSessionsNotUnder(personID, workerID, terms, reason string) []string {
+// CloseSessionsNotUnder ends the person's sessions on a worker that were opened under none of `terms`, and returns
+// them. No terms (no policy any more) ends them all.
+func (h *Hub) CloseSessionsNotUnder(personID, workerID, reason string, terms ...string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var ended []string
 	for _, s := range h.sessions {
-		if s.person == personID && s.worker == workerID && (terms == "" || s.terms != terms) {
+		if s.person == personID && s.worker == workerID && !slices.Contains(terms, s.terms) {
 			ended = append(ended, s.id)
 			h.end(s, reason)
 		}

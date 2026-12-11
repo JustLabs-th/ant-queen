@@ -2,6 +2,7 @@ package httptransport
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -19,13 +20,18 @@ import (
 	"ant-queen/internal/config"
 	"ant-queen/internal/gateway"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/jobs"
 	"ant-queen/internal/link"
+	"ant-queen/internal/mailer"
 	"ant-queen/internal/quota"
 	"ant-queen/internal/store"
 )
 
-func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Auth, archive capture.Archive) http.Handler {
+// Router serves queen, and returns the runner of worker jobs (nil without a database or sign-in), which the gateway
+// gives to its scheduler (docs/worker-jobs.md).
+func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Auth, archive capture.Archive) (http.Handler, *jobs.Runner) {
 	r := chi.NewRouter()
+	var runner *jobs.Runner
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	g := gateway.New(c, s, q, reg)
@@ -112,6 +118,20 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		r.Get("/v1/link/worker", lk.Worker)
 		r.Get("/v1/link/control", lk.Control)
 		r.Get("/v1/link/workers", lk.Drivable)
+		if auth != nil {
+			runner = &jobs.Runner{Store: s, Auth: auth, Link: lk, Mail: mailWith(g.Mail)}
+			api := jobsAPI{store: s, auth: auth, runner: runner}
+			r.Get("/v1/jobs", api.List)
+			r.Post("/v1/jobs", api.Create)
+			r.Delete("/v1/jobs/{id}", api.Delete)
+			r.Post("/v1/jobs/{id}/pause", api.Pause)
+			r.Post("/v1/jobs/{id}/resume", api.Resume)
+			r.Get("/v1/jobs/{id}/runs", api.Runs)
+			r.Post("/v1/jobs/{id}/run", api.RunNow)
+			r.Post("/v1/jobs/{id}/webhook-secret", api.WebhookSecret)
+			// Other systems call this; the rate limit holds back someone guessing at signatures.
+			limited.Post("/v1/jobs/{id}/hook", api.Hook)
+		}
 	}
 	r.Get("/v1/models", g.Models)
 	r.Get("/v1/client-config", g.ClientConfig)
@@ -160,6 +180,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/worker-access", a.WorkerAccess)
 			r.Delete("/worker-access/{id}", a.rechecking(a.RevokeWorkerAccess))
 			r.Put("/workers/{id}/instructions", a.rechecking(a.PutWorkerInstructions))
+			r.Get("/jobs", a.Jobs)
+			r.Post("/jobs/{id}/pause", a.PauseJob)
+			r.Delete("/jobs/{id}", a.DeleteJob)
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Get("/settings/drones-policy-preview", a.DronesPolicyPreview)
@@ -203,5 +226,17 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		r.Handle("/admin", proxy)
 		r.Handle("/admin/*", proxy)
 	}
-	return otelhttp.NewHandler(r, "gateway.http")
+	return otelhttp.NewHandler(r, "gateway.http"), runner
+}
+
+// mailWith sends a job's e-mail through the mail settings in force (Settings -> Email, or the configuration file).
+func mailWith(source *gateway.MailSource) func(ctx context.Context, to, subject, body string) error {
+	return func(ctx context.Context, to, subject, body string) error {
+		state := source.Current(ctx)
+		if state.Mailer == nil {
+			return errors.New("e-mail is off on this queen")
+		}
+		_, err := state.Mailer.Send(ctx, mailer.Message{To: []string{to}, Subject: subject, Body: body})
+		return err
+	}
 }
