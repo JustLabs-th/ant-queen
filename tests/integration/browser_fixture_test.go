@@ -32,7 +32,8 @@ func TestBrowserFixture(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s := httptest.NewUnstartedServer(httptransport.Router(f.c, f.rt.Store, f.rt.Quota, auth, f.rt.Archive))
+	router, _ := httptransport.Router(f.c, f.rt.Store, f.rt.Quota, auth, f.rt.Archive)
+	s := httptest.NewUnstartedServer(router)
 	s.Listener = listener
 	s.Start()
 	defer s.Close()

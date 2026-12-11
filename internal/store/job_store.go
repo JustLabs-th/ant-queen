@@ -106,6 +106,52 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	return nil
 }
 
+// DueJob is a scheduled job whose time has come, with the time it was due.
+type DueJob struct {
+	Job
+	Due time.Time
+}
+
+// ClaimDueJobs takes the enabled scheduled jobs due at `now` and moves each one's next run past `now`, in one
+// transaction with the rows locked, so two gateways never take the same run. Runs missed in between are not
+// made up: the next one is the first after `now`.
+func (s *Store) ClaimDueJobs(ctx context.Context, now time.Time) ([]DueJob, error) {
+	tx, e := s.DB.Begin(ctx)
+	if e != nil {
+		return nil, e
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, e := tx.Query(ctx, `SELECT `+jobColumns+` FROM jobs WHERE enabled AND trigger = 'schedule' AND next_run_at <= $1
+ ORDER BY next_run_at FOR UPDATE SKIP LOCKED`, now)
+	if e != nil {
+		return nil, e
+	}
+	var due []DueJob
+	for rows.Next() {
+		j, e := scanJob(rows)
+		if e != nil {
+			rows.Close()
+			return nil, e
+		}
+		due = append(due, DueJob{Job: j, Due: *j.NextRunAt})
+	}
+	rows.Close()
+	if e := rows.Err(); e != nil {
+		return nil, e
+	}
+	for i, d := range due {
+		next, e := nextRunAt(d.Job, now)
+		if e != nil {
+			return nil, e
+		}
+		if _, e := tx.Exec(ctx, `UPDATE jobs SET next_run_at = $2 WHERE id = $1`, d.ID, next); e != nil {
+			return nil, e
+		}
+		due[i].NextRunAt = next
+	}
+	return due, tx.Commit(ctx)
+}
+
 // JobRun is one run of a job.
 type JobRun struct {
 	ID        string     `json:"id"`

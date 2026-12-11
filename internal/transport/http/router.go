@@ -25,8 +25,11 @@ import (
 	"ant-queen/internal/store"
 )
 
-func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Auth, archive capture.Archive) http.Handler {
+// Router serves queen, and returns the runner of worker jobs (nil without a database or sign-in), which the gateway
+// gives to its scheduler (docs/worker-jobs.md).
+func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Auth, archive capture.Archive) (http.Handler, *jobs.Runner) {
 	r := chi.NewRouter()
+	var runner *jobs.Runner
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	g := gateway.New(c, s, q, reg)
@@ -114,7 +117,8 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		r.Get("/v1/link/control", lk.Control)
 		r.Get("/v1/link/workers", lk.Drivable)
 		if auth != nil {
-			api := jobsAPI{store: s, auth: auth, runner: &jobs.Runner{Store: s, Auth: auth, Link: lk}}
+			runner = &jobs.Runner{Store: s, Auth: auth, Link: lk}
+			api := jobsAPI{store: s, auth: auth, runner: runner}
 			r.Post("/v1/jobs/{id}/run", api.RunNow)
 		}
 	}
@@ -208,5 +212,5 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		r.Handle("/admin", proxy)
 		r.Handle("/admin/*", proxy)
 	}
-	return otelhttp.NewHandler(r, "gateway.http")
+	return otelhttp.NewHandler(r, "gateway.http"), runner
 }

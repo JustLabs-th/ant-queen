@@ -96,7 +96,7 @@ func TestHostGuardIsOffWithSSOAndRefusesWhenPublicURLIsUnusable(t *testing.T) {
 func TestRouterAppliesTheHostGuard(t *testing.T) {
 	c := config.Config{PublicURL: "http://localhost:8080"}
 	c.Auth.Mode = "disabled"
-	h := Router(c, nil, nil, nil, nil)
+	h, _ := Router(c, nil, nil, nil, nil)
 	for _, path := range []string{"/admin", "/admin/api/requests", "/auth/login", "/metrics"} {
 		if got := status(h, "evil.example:8080", path); got != http.StatusForbidden {
 			t.Errorf("%s through a foreign Host: %d", path, got)

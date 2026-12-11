@@ -26,6 +26,7 @@ import (
 	"ant-queen/internal/capture"
 	"ant-queen/internal/config"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/jobs"
 	"ant-queen/internal/store"
 	httptransport "ant-queen/internal/transport/http"
 )
@@ -47,6 +48,8 @@ type fixture struct {
 	mode   atomic.Value
 	// explicitRoles turns off the convenience below, for tests of the role model itself.
 	explicitRoles bool
+	// jobs runs worker jobs; tests drive the scheduler themselves (jobs.Scheduler.Tick).
+	jobs *jobs.Runner
 }
 
 func newFixture(t *testing.T, adjust func(*config.Config)) *fixture {
@@ -106,7 +109,8 @@ func newFixture(t *testing.T, adjust func(*config.Config)) *fixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	router := httptransport.Router(f.c, f.rt.Store, f.rt.Quota, auth, f.rt.Archive)
+	router, runner := httptransport.Router(f.c, f.rt.Store, f.rt.Quota, auth, f.rt.Archive)
+	f.jobs = runner
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Tests reach the server by its random 127.0.0.1 port, while a person opens the admin UI at
 		// public_url. Without SSO the Host guard only admits public_url's host, so send that one.

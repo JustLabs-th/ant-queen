@@ -16,6 +16,7 @@ import (
 	"ant-queen/internal/app"
 	"ant-queen/internal/config"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/jobs"
 	"ant-queen/internal/store"
 	"ant-queen/internal/telemetry"
 	httptransport "ant-queen/internal/transport/http"
@@ -63,7 +64,11 @@ func run() error {
 	}
 	var draining atomic.Bool
 	// Per-request deadlines belong to inference; a global WriteTimeout would cut off SSE.
-	server := &http.Server{Handler: httptransport.Draining(&draining)(httptransport.Router(c, rt.Store, rt.Quota, auth, rt.Archive)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	router, runner := httptransport.Router(c, rt.Store, rt.Quota, auth, rt.Archive)
+	if runner != nil {
+		go (&jobs.Scheduler{Store: rt.Store, Runner: runner}).Run(ctx)
+	}
+	server := &http.Server{Handler: httptransport.Draining(&draining)(router), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
 	listener, e := net.Listen("tcp", c.Listen)
 	if e != nil {
 		return e

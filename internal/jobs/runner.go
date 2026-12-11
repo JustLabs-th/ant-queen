@@ -41,7 +41,18 @@ func (r *Runner) carryOut(job store.Job, run store.JobRun) {
 		slog.Error("job run not recorded", "job", job.ID, "run", run.ID, "error", err)
 	}
 	_ = r.Store.Audit(finish, job.OwnerID, "job.run", "job:"+job.ID+" run:"+run.ID+" "+t.status, run.ID)
+	if pausesJob(t.status) {
+		if _, err := r.Store.SetJobEnabled(finish, job.ID, false, time.Now()); err != nil {
+			slog.Error("refused job not paused", "job", job.ID, "error", err)
+		}
+		_ = r.Store.Audit(finish, job.OwnerID, "job.paused", "job:"+job.ID+" "+t.errText, run.ID)
+	}
 }
+
+// pausesJob says whether a run that ended so stops its job: a refused run (the owner may no longer drive the
+// worker, has no policy there, or the machine will not run it) fails the same way at every trigger until someone
+// changes something (docs/worker-jobs.md, decision 1).
+func pausesJob(status string) bool { return status == statusRefused }
 
 // drive opens the session, starts the thread and the turn with the job's prompt, and follows the turn to its end.
 func (r *Runner) drive(ctx context.Context, job store.Job) transcript {

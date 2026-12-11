@@ -179,3 +179,18 @@ storing, pausing and resuming.
   and the restart; the hub keeps sessions under any current terms.
 - Not checked: a run with the real ant-worker and Codex (approvals `never` on a real machine), the recheck path
   in the handler with a job session open (the hub rule is tested), and the time limit with a real turn.
+
+### Slice 3 (2026-12-11)
+
+- `store.ClaimDueJobs` takes the enabled scheduled jobs due now with the rows locked (`FOR UPDATE SKIP LOCKED`)
+  and moves each one's next run past now in the same transaction, so two gateways never take one run.
+- `jobs.Scheduler` looks every 15 seconds and starts a run of each due job. A run due more than 5 minutes ago was
+  missed while queen was down: it is logged and not made up. A run while one is going is `skipped`, an offline
+  worker `worker_offline` (both from slice 2).
+- A refused run pauses its job (`job.paused` in the audit): the owner may no longer drive the worker, has no
+  policy there, or the machine will not run it, and the next trigger would fail the same way.
+- `httptransport.Router` also returns the job runner; the gateway starts the scheduler with it, so tests drive
+  `Scheduler.Tick` themselves instead of each test router running one.
+- Tests: the late-run rule and which endings pause a job (unit); through the store and the runner, not due yet,
+  a missed run, an on-time run with the worker offline, one run per due time, and a refused run pausing the job.
+- Not checked: two gateways claiming at once (the lock is Postgres's), and a scheduled run on a real worker.
