@@ -51,6 +51,7 @@ func runTestAppServer() {
 			Params struct {
 				Sandbox        string
 				ApprovalPolicy string
+				Cwd            string
 			}
 		}
 		if decoder.Decode(&request) != nil {
@@ -63,9 +64,15 @@ func runTestAppServer() {
 		case "configRequirements/read":
 			result = json.RawMessage(`{"requirements":null}`)
 		case "thread/start":
-			// Opens the thread under what the worker told it, as Codex does, and says so.
+			// Opens the thread under what the worker told it, in the folder it runs in when none is named, as Codex
+			// does, and says so.
 			sandbox := map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite"}[request.Params.Sandbox]
+			cwd := request.Params.Cwd
+			if cwd == "" {
+				cwd, _ = os.Getwd()
+			}
 			result, _ = json.Marshal(map[string]any{
+				"cwd":            cwd,
 				"thread":         map[string]string{"id": "test-thread"},
 				"sandbox":        map[string]any{"type": sandbox, "networkAccess": false},
 				"approvalPolicy": request.Params.ApprovalPolicy,
@@ -144,7 +151,8 @@ func TestTheRealWorkerEnrollsConnectsAndAnswers(t *testing.T) {
 	if e := os.WriteFile(catalog, []byte(`{"models":[{"slug":"base","apply_patch_tool_type":"freeform"}]}`), 0600); e != nil {
 		t.Fatal(e)
 	}
-	run := exec.Command(bin, "--home", home, "--codex", fakeCodex, "--catalog", catalog, "run")
+	folder := filepath.Join(t.TempDir(), "build")
+	run := exec.Command(bin, "--home", home, "--codex", fakeCodex, "--catalog", catalog, "--folder", folder, "run")
 	codexAddrFile := filepath.Join(home, "test-codex-address")
 	run.Env = append(os.Environ(), "ANT_TEST_CODEX_ADDR_FILE="+codexAddrFile)
 	if e := run.Start(); e != nil {
@@ -227,6 +235,11 @@ func TestTheRealWorkerEnrollsConnectsAndAnswers(t *testing.T) {
 		!strings.Contains(string(thread.Body), `"type":"readOnly"`) {
 		t.Fatalf("thread/start: %+v %s", thread, thread.Body)
 	}
+	// Opened without a folder, the thread works in the worker's own.
+	var startedIn struct{ Result struct{ Cwd string } }
+	if e := json.Unmarshal(thread.Body, &startedIn); e != nil || !sameFolder(startedIn.Result.Cwd, folder) {
+		t.Fatalf("the thread works in %q, not the worker's folder %q (%v)", startedIn.Result.Cwd, folder, e)
+	}
 	send(link.Frame{T: link.TypeRequest, S: sid, N: 2, ID: "r2",
 		Body: json.RawMessage(`{"method":"turn/start","params":{"threadId":"test-thread","input":[{"type":"text","text":"Say hello","text_elements":[]}]}}`)})
 	var started, answered, completed bool
@@ -279,4 +292,12 @@ func TestTheRealWorkerEnrollsConnectsAndAnswers(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// sameFolder compares two paths as the file system names them (a temporary folder may be reached through a link,
+// or in another case, on Windows).
+func sameFolder(a, b string) bool {
+	ia, ea := os.Stat(a)
+	ib, eb := os.Stat(b)
+	return ea == nil && eb == nil && os.SameFile(ia, ib)
 }

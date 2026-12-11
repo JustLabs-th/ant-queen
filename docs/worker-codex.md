@@ -202,6 +202,7 @@ granted the worker. The worker had no agent role (locked).
   `link.close` with "your Drones policy changed: open the worker again to work under the new one", and the worker
   stopped that session's Codex.
 - Found: a thread opened from Drones has no folder of its own, so it runs in the folder `ant-worker` was started
-  from. A worker should say where its sessions work; left for later.
+  from. Fixed since: ant-worker runs each session's Codex in its own folder (`--folder`, default `work` in its
+  home), so a thread opened without a folder works there.
 - Not checked here: a worker with an agent role that allows writing and commands, and a model that follows the
   instructions (the mock echoes).

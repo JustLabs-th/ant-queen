@@ -134,6 +134,8 @@ worker and the session. The worker receives `{person, codex, token}` and starts 
 (`ant-worker` `launch`):
 
 - in the person's own Codex home (`people/<hash>`), with the policy's command rules;
+- in the worker's own folder (`--folder`, default `work` in the worker's home), which a thread works in when the
+  person names no folder on that machine;
 - with the policy applied by `ant_codex::policy`, as in Drones: config overrides at launch, the machine's own
   requirements checked first, the sandbox, approvals and instructions set on every thread;
 - with queen as its model provider and its connectors as an MCP server (`ant_codex::provider::queen`), the token in
