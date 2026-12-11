@@ -1,5 +1,35 @@
 # Verification · 2026-11-01
 
+## Worker jobs: queen `1f411a6` · 2026-12-11
+
+One deploy to `jmagent@192.168.100.13`, built from `git archive 1f411a6` (the head of JustLabs-th/ant-queen#24 after its
+CI passed), loaded with `docker save | ssh docker load`, switched by `VERSION` in `.env` and `docker compose up -d`.
+Previous version `8cfd821`. The previous `.env`, `compose.yaml` and `config.yaml` and a gzip-tested `pg_dump` (taken at
+migration 27) are in `~/ant-queen/updates/1f411a6/`.
+
+- **What it brings:** worker jobs (`docs/worker-jobs.md`): migration `00028_jobs.sql` (`jobs`, `job_runs`), the runner
+  and the scheduler in the gateway, the signed webhook, `/v1/jobs` for people, e-mail after a run, the Admin API and
+  the Jobs table on the Workers page; and the fix that ends a closed session (revoking its token) before the worker
+  hears it.
+- **After the switch:** gateway, worker and web on `1f411a6`; the migration reached version 28 and both tables exist;
+  `/readyz`, `/admin` and `/.well-known/ant-queen` 200 on the server; `/v1/jobs` and `/admin/api/jobs` 401 without
+  credentials; no `error`, `panic` or `fatal` line in the gateway or worker log in the first minutes; the edge
+  machine's worker `wk_6wgwkdx26oya5ytw` reconnected after the restart, and `https://ant-queen.digitalx.srt/readyz` is
+  200 from it.
+- **Rollback:** `VERSION=8cfd821` and `docker compose up -d`; the new tables do not affect the older version. To undo
+  the migration as well, restore the dump.
+- **Not checked on production:** making or running a job (no job exists yet), the e-mail after a run, and a webhook
+  through the production proxy. The end-to-end run on a test queen is in `docs/worker-jobs.md`, slice 6.
+
+## Workers on Codex: queen `8cfd821` · 2026-12-11
+
+One deploy to `jmagent@192.168.100.13`, built from `git archive 8cfd821` (`main` after JustLabs-th/ant-queen#23), loaded with `docker save | ssh docker load`, switched by `VERSION` in `.env` and `docker compose up -d`. Before it, the server ran `d26c7c2` (slices 2 and 3 of `docs/worker-codex.md`, deployed on 2026-12-10 without a record here). The previous `.env`, `compose.yaml` and `config.yaml` and a gzip-tested `pg_dump` are in `~/ant-queen/updates/8cfd821/`.
+
+- **What it brings:** what each worker is for (migration `00027_worker_instructions.sql`, an Instructions panel on Workers), the `queen.toml` export for IT (Drones Policy → Export for IT, `GET /admin/api/settings/queen-file`), and the worker-link docs as built.
+- **After the switch:** gateway, worker and web on `8cfd821`; the migration reached version 27 and `workers.instructions` exists; `/readyz`, `/admin` and `/.well-known/ant-queen` 200 on the server; `/admin/api/settings/queen-file` and `/admin/api/workers` 401 without a session; no `error`, `panic` or `fatal` line in the gateway or worker log in the first minutes; `https://ant-queen.digitalx.srt/readyz` 200 from the edge machine 192.168.89.73.
+- **Rollback:** `VERSION=d26c7c2` and `docker compose up -d`; the added column does not affect the older version. To undo the migration as well, restore the dump.
+- **Not checked:** the new pages with an SSO sign-in on production, the exported `queen.toml` (it names `public_url`), and a worker connecting to production.
+
 ## Shell sandbox, Company defaults, queen `51bba8c` and ant-drones 0.3.27 and 0.3.28 · 2026-12-02
 
 Three things on the same day, after the 0.3.26 section below: a bug-fix release, a sandbox for the shell tool, and a deploy of the queen side of it.
