@@ -1,5 +1,8 @@
 # Deploying the Drones policy to machines (for IT)
 
+Two files: `requirements.toml` (below) makes Codex refuse anything looser than the Drones policy; `queen.toml` (last
+section) tells ant-drones and ant-worker where Ant Queen is.
+
 Drones applies the published Drones policy each time it starts Codex. Someone who runs Codex by hand on the same
 machine bypasses Drones. A machine-level `requirements.toml` closes that gap: Codex itself refuses any sandbox,
 approval policy, web search mode or command that the file does not allow, whoever starts it. It is tier 2 in
@@ -46,3 +49,31 @@ Drones refuses to start and names the allowed values. If the machine makes a thr
 read-only sandbox, no network), Drones proceeds and says so in the chat. If it makes it looser, Drones stops. So a
 machine file that is stricter than the export is safe; one that does not allow the published approval policy stops
 Drones on that machine until IT or the Owner changes one of them.
+
+## Where Ant Queen is: queen.toml
+
+ant-drones and ant-worker read Ant Queen's address from a machine file, so a new domain, or another company's
+Ant Queen, needs no new build of ant-drones and no new enrollment of a worker. An Owner selects **Build queen.toml**
+under **Export for IT** (also `GET /admin/api/settings/queen-file`, Owner only). It holds one key, Ant Queen's
+`public_url`:
+
+```toml
+url = "https://ant-queen.example"
+```
+
+| System | Path |
+|---|---|
+| Windows | `%ProgramData%\Ant\queen.toml` |
+| macOS | `/Library/Application Support/Ant/queen.toml` |
+| Linux | `/etc/ant/queen.toml` |
+
+- **ant-drones** uses it instead of the address it was built with (`ANT_COMPANY_GATEWAY` in `scripts/company.env`),
+  which stays the fallback for a machine without the file. A variable `ANT_COMPANY_GATEWAY` set when it runs still
+  wins, for development. A file that cannot be used stops it with the reason, rather than falling back to the
+  built-in address, which may be the old one.
+- **ant-worker** reaches Ant Queen there instead of the address it enrolled with, and keeps its identity.
+  `ant-worker enroll` takes the address from the file when `--server` is not given.
+- The address must be the one machines reach Ant Queen at, with HTTPS: Ant Queen names its sign-in endpoints on
+  `public_url`, and ant-drones refuses ones on another host.
+
+Deploy it writable only by administrators: whoever can change it decides which Ant Queen people sign in to.

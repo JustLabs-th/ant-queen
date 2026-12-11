@@ -110,11 +110,14 @@ closes. Adding a frame type or a field is not a new version; removing or reshapi
 
 1. An Owner creates an enrollment on the Workers page: a label and a lifetime (default 24 h). Queen shows the token
    once and stores only its hash.
-2. On the edge machine: `ant-worker enroll --server https://queen… --token …`. The worker makes a random secret,
+2. On the edge machine: `ant-worker enroll --server https://queen… --token …` (`--server` may be left out where IT
+   deployed `queen.toml`, `codex-deployment.md`). The worker makes a random secret,
    sends the token and the secret's SHA-256 to `POST /v1/link/enroll`, and receives its worker id. It keeps the
    secret and id in `worker.json` in its home; queen never sees the secret.
 3. `ant-worker run` connects with `{id, secret}` in its `hello` and reconnects with backoff (1 s up to 60 s).
 4. Revoking the worker refuses it from then on and drops its connection and sessions at once.
+5. Moving queen: where the machine has a `queen.toml`, the worker reaches queen at its address instead of the
+   enrolled one, with the same id and secret; no new enrollment.
 
 A stolen secret lets someone pretend to be that worker, but not drive it (that needs a person), and shows in the
 audit trail (last seen, source address). Binding the secret to the machine (mTLS, a hardware key) is later.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import {
   approvalPolicies,
@@ -389,12 +389,12 @@ function PolicyRelease({ data, onPublished }: { data: PreviewResult; onPublished
   );
 }
 
-type RequirementsExport = { toml: string };
+type FileExport = { toml: string };
 
-// The machine-level requirements.toml for IT (docs/codex-deployment.md). Read from the published release, so it is
-// fetched when asked for, after a publish.
-function RequirementsForIT() {
-  const [result, setResult] = useState<RequirementsExport>();
+// One file IT deploys to machines (docs/codex-deployment.md), built when asked for: requirements.toml from the
+// published release, queen.toml from queen's public address.
+function FileForIT({ name, path, children }: { name: string; path: string; children: ReactNode }) {
+  const [result, setResult] = useState<FileExport>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -402,7 +402,7 @@ function RequirementsForIT() {
     setBusy(true);
     setError("");
     try {
-      setResult(await api<RequirementsExport>("/settings/codex-requirements"));
+      setResult(await api<FileExport>(path));
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -414,29 +414,43 @@ function RequirementsForIT() {
     const url = URL.createObjectURL(new Blob([toml], { type: "application/toml" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "requirements.toml";
+    link.download = name;
     link.click();
     URL.revokeObjectURL(url);
   }
 
   return (
-    <details>
-      <summary>Export for IT</summary>
-      <p>
-        A requirements.toml makes Codex itself refuse anything looser than the published policy on a
-        machine, whoever starts it. IT deploys it with their device management.
-      </p>
+    <>
+      <p>{children}</p>
       <button type="button" className="button" disabled={busy} onClick={() => void load()}>
-        {busy ? "Building…" : "Build requirements.toml"}
+        {busy ? "Building…" : `Build ${name}`}
       </button>
       {error && <p role="alert">{error}</p>}
       {result && (
         <>
-          <pre aria-label="requirements.toml">{result.toml}</pre>
+          <pre aria-label={name}>{result.toml}</pre>
           <button type="button" className="button" onClick={() => download(result.toml)}>
-            Download requirements.toml
+            Download {name}
           </button>
         </>
+      )}
+    </>
+  );
+}
+
+function ExportForIT({ active }: { active: boolean }) {
+  return (
+    <details>
+      <summary>Export for IT</summary>
+      <FileForIT name="queen.toml" path="/settings/queen-file">
+        A queen.toml tells ant-drones and ant-worker on a machine where this Ant Queen is. When its
+        address changes, IT deploys the new file; nothing is rebuilt and no worker enrolls again.
+      </FileForIT>
+      {active && (
+        <FileForIT name="requirements.toml" path="/settings/codex-requirements">
+          A requirements.toml makes Codex itself refuse anything looser than the published policy on
+          a machine, whoever starts it. IT deploys it with their device management.
+        </FileForIT>
       )}
     </details>
   );
@@ -493,7 +507,7 @@ export function DronesPolicyPreview({ generation }: { generation: number }) {
                 setData((current) => (current ? { ...current, active: true } : current))
               }
             />
-            {data.active && <RequirementsForIT />}
+            <ExportForIT active={data.active} />
             {data.roles.map(({ role, tool_set, policy }) => (
               <details key={role}>
                 <summary>
