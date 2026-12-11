@@ -443,3 +443,27 @@ func TestOnlySessionsOpenedUnderOtherTermsAreClosed(t *testing.T) {
 		t.Fatalf("controller got %s %s", f.T, f.Body)
 	}
 }
+
+// A person's close ends the session, and so revokes its token in the Ended hook, before the worker is sent the
+// close: a worker that heard the session closed never finds its token still working.
+func TestAPersonsCloseEndsTheSessionBeforeTheWorkerHearsIt(t *testing.T) {
+	worker, ctl := NewPeer(), NewPeer()
+	queuedAtEnd := -1
+	h := NewHub(Hooks{Ended: func(string, string, string, string, int64, int64) { queuedAtEnd = len(worker.out) }})
+	h.AttachWorker("wk_1", worker, nil, welcomeWorker)
+	next(t, worker)
+	sid, err := h.OpenSession("wk_1", "u1", "terms", ctl, "o1", json.RawMessage(`{}`), welcomeFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next(t, worker)
+	if err := h.FromController(sid, ctl, Frame{V: Version, T: TypeClose, S: sid, N: 1, Body: json.RawMessage(`{"reason":"done"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if queuedAtEnd != 0 {
+		t.Fatalf("the worker had %d frames queued when the session ended; the close must come after", queuedAtEnd)
+	}
+	if f := next(t, worker); f.T != TypeClose || f.S != sid {
+		t.Fatalf("the worker is still told: %+v", f)
+	}
+}

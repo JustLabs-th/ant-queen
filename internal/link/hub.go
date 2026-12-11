@@ -403,11 +403,16 @@ func (h *Hub) FromController(sid string, ctl *Peer, f Frame) error {
 	}
 	s.toWorker.push(f, now)
 	s.nToWorker++
-	if wp := h.workers[s.worker]; wp != nil && s.wkGone.IsZero() {
-		wp.Send(f)
+	wp := h.workers[s.worker]
+	if wp != nil && !s.wkGone.IsZero() {
+		wp = nil
 	}
 	if f.T == TypeClose {
+		// Ended first, so the session's token is gone before the worker hears the person closed it.
 		h.end(s, "closed by the person", ctl, h.workers[s.worker])
+	}
+	if wp != nil {
+		wp.Send(f)
 	}
 	return nil
 }
