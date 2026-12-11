@@ -521,21 +521,8 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 				c.peer.Send(errorFrame("", f.ID, CodeForbidden, e.Error()))
 				continue
 			}
-			terms := policyTerms(policy)
-			token := h.issueToken(who, wk.ID)
-			open := body(map[string]any{
-				"person": map[string]string{"id": who.ID, "email": who.Email},
-				"params": json.RawMessage(nonEmpty(f.Body)),
-				"codex":  policy,
-				"token":  token,
-			})
-			sid, e := h.Hub.OpenSession(wk.ID, who.ID, terms, c.peer, f.ID, open, func(sid string) Frame {
-				// Bound under the hub's lock, before the session can end, so Ended always finds the token.
-				h.bindToken(token, sid)
-				return Frame{V: version, T: TypeWelcome, S: sid, ID: f.ID, Body: body(map[string]any{"session": sid})}
-			})
+			sid, e := h.openSession(who, wk.ID, policy, c.peer, f.ID, json.RawMessage(nonEmpty(f.Body)), version)
 			if e != nil {
-				h.discardToken(token)
 				c.peer.Send(replyError(f, e))
 				continue
 			}
@@ -555,6 +542,29 @@ func (h *Handler) Control(w http.ResponseWriter, r *http.Request) {
 			c.peer.Send(errorFrame(f.S, f.ID, CodeBadFrame, "a controller cannot send "+f.T))
 		}
 	}
+}
+
+// openSession opens a session for `who` on `workerID` under `policy`, controlled through `ctl`: it issues the
+// session's token, sends the worker `open` with the person, the policy and the token, and binds the token to the
+// session. Callers decide `policy` after checking `who` may drive the worker.
+func (h *Handler) openSession(who identity.Principal, workerID string, policy store.CodexPolicy, ctl *Peer, openID string, params json.RawMessage, version int) (string, error) {
+	token := h.issueToken(who, workerID)
+	open := body(map[string]any{
+		"person": map[string]string{"id": who.ID, "email": who.Email},
+		"params": params,
+		"codex":  policy,
+		"token":  token,
+	})
+	sid, e := h.Hub.OpenSession(workerID, who.ID, policyTerms(policy), ctl, openID, open, func(sid string) Frame {
+		// Bound under the hub's lock, before the session can end, so Ended always finds the token.
+		h.bindToken(token, sid)
+		return Frame{V: version, T: TypeWelcome, S: sid, ID: openID, Body: body(map[string]any{"session": sid})}
+	})
+	if e != nil {
+		h.discardToken(token)
+		return "", e
+	}
+	return sid, nil
 }
 
 // recheck asks again whether `who` may drive `wk` and under which Codex policy, and ends their sessions there that

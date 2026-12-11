@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -173,7 +174,7 @@ func (a *Auth) DeviceDecision(w http.ResponseWriter, r *http.Request) {
 		a.page(w, http.StatusOK, devicePage{Title: "Denied", Message: "The app was not signed in."})
 		return
 	}
-	groups := a.groupsOf(r, uid)
+	groups := a.groupsOf(r.Context(), uid)
 	if reason, e := a.mayUseTools(r.Context(), uid, groups); e != nil {
 		a.page(w, http.StatusServiceUnavailable, devicePage{Title: "Try again", Message: "Sign-in is unavailable right now."})
 		return
@@ -195,8 +196,8 @@ func (a *Auth) DeviceDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 // groupsOf is the groups the identity provider gave at the person's last browser sign-in.
-func (a *Auth) groupsOf(r *http.Request, userID string) []string {
-	raw, _, e := a.Store.LastClaims(r.Context(), userID)
+func (a *Auth) groupsOf(ctx context.Context, userID string) []string {
+	raw, _, e := a.Store.LastClaims(ctx, userID)
 	if e != nil || len(raw) == 0 {
 		return nil
 	}
