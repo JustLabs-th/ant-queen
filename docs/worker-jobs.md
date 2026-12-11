@@ -211,3 +211,21 @@ storing, pausing and resuming.
 - Tests: signatures (unit), the fence (unit); through the real router, the secret (owner only), refused calls
   start nothing, too large, paused, and a signed call runs on a fake worker with the body beside the prompt and the
   delivery id kept.
+
+### Slice 5 (2026-12-11)
+
+- `/v1/jobs` for people, with their bearer token: list their jobs, make one (queen checks the job and that they may
+  drive its worker; a webhook job comes back with its secret once), pause, resume, remove, and the latest runs. A
+  service client owns no jobs (403); someone else's job is a 404.
+- The owner is mailed after a run as they chose (`notifies`, `runMail`: never, on failure, always), through the mail
+  settings in force; a mail that cannot go is logged and the run is recorded either way.
+- Admin API `GET /admin/api/jobs`, `POST /admin/api/jobs/{id}/pause`, `DELETE /admin/api/jobs/{id}`, and a Jobs table
+  on the Admin UI's Workers page.
+- ant-drones: a Jobs section on the Workers page (new job, run now, pause and resume, runs with their answers, a new
+  webhook secret, remove), through the commands `jobs_*`, which call `/v1/jobs` as the person.
+- Tests: the mail rule and text (unit); through the real router, making jobs (refused for a worker they may not
+  drive, a bad cron, a service client), the webhook secret once, the list per person, a failed run mailing its
+  owner, pause and resume, Admins listing, pausing and removing, and removing one's own; Drones: the form's body
+  and the path segment check; Playwright: the Admin UI's Jobs section.
+- Not checked: the Drones Jobs section in the running app (it needs a queen with these endpoints), a real mail
+  server, and opening a run's thread from Drones (not built: it needs `thread/resume` on a new session).

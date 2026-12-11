@@ -22,6 +22,8 @@ test("An Admin writes what a worker is for", async ({ page, request }) => {
 
   await page.goto("/admin");
   await page.getByRole("link", { name: "Workers", exact: true }).click();
+  // Jobs are made in Ant Code; here an Admin sees them all.
+  await expect(page.getByRole("region", { name: "Jobs" })).toContainText("No jobs yet.");
   const row = page.getByRole("row").filter({ hasText: id });
   await row.getByRole("button", { name: "Instructions", exact: true }).click();
   const panel = page.getByRole("complementary", { name: `Instructions for ${label}` });

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { CloseIcon, ConfirmDialog, Empty, ErrorNote, PanelHeading } from "./ui";
+import { WorkerJobs } from "./worker-jobs";
 
 type Worker = {
   id: string;
@@ -239,6 +240,13 @@ export function WorkersPanel({
             </Empty>
           ) : null}
         </section>
+
+        <WorkerJobs
+          canEdit={canInstruct}
+          workerName={(id) => nameOf(id)}
+          personName={personOf}
+          generation={generation}
+        />
 
         <section className="panel" aria-label="Who may drive which worker">
           <PanelHeading

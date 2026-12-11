@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -21,17 +22,31 @@ type jobsAPI struct {
 	runner *jobs.Runner
 }
 
-// ownedJob is the job named in the path when the caller's bearer token is its owner's. Someone else's job is a
-// 404, so it is not shown to exist.
-func (a jobsAPI) ownedJob(w http.ResponseWriter, r *http.Request) (store.Job, bool) {
+// person is the caller of /v1/jobs, from their bearer token. A job belongs to a person with a row in users, so a
+// service client gets none.
+func (a jobsAPI) person(w http.ResponseWriter, r *http.Request) (identity.Principal, bool) {
 	raw, ok := identity.BearerToken(r)
 	if !ok {
 		http.Error(w, "sign in to use your jobs", http.StatusUnauthorized)
-		return store.Job{}, false
+		return identity.Principal{}, false
 	}
 	who, e := a.auth.BearerPrincipal(r.Context(), raw)
 	if e != nil {
 		http.Error(w, "sign in to use your jobs", http.StatusUnauthorized)
+		return identity.Principal{}, false
+	}
+	if who.External {
+		http.Error(w, "jobs belong to people who sign in, not to service clients", http.StatusForbidden)
+		return identity.Principal{}, false
+	}
+	return who, true
+}
+
+// ownedJob is the job named in the path when the caller is its owner. Someone else's job is a 404, so it is not
+// shown to exist.
+func (a jobsAPI) ownedJob(w http.ResponseWriter, r *http.Request) (store.Job, bool) {
+	who, ok := a.person(w, r)
+	if !ok {
 		return store.Job{}, false
 	}
 	job, e := a.store.Job(r.Context(), chi.URLParam(r, "id"))
@@ -128,4 +143,148 @@ func (a jobsAPI) start(w http.ResponseWriter, r *http.Request, job store.Job, tr
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(run)
+}
+
+// jobView is a job as /v1/jobs and the Admin API show it: its time limit in minutes and, for a webhook job, the path
+// other systems call.
+type jobView struct {
+	store.Job
+	TimeLimitMinutes int    `json:"time_limit_minutes"`
+	Hook             string `json:"hook,omitempty"`
+}
+
+func jobViewOf(j store.Job) jobView {
+	v := jobView{Job: j, TimeLimitMinutes: int(j.TimeLimit / time.Minute)}
+	if j.Trigger == store.JobOnWebhook {
+		v.Hook = "/v1/jobs/" + j.ID + "/hook"
+	}
+	return v
+}
+
+func jobViewsOf(list []store.Job) []jobView {
+	out := make([]jobView, len(list))
+	for i, j := range list {
+		out[i] = jobViewOf(j)
+	}
+	return out
+}
+
+// List is GET /v1/jobs: the caller's jobs.
+func (a jobsAPI) List(w http.ResponseWriter, r *http.Request) {
+	who, ok := a.person(w, r)
+	if !ok {
+		return
+	}
+	list, e := a.store.Jobs(r.Context(), who.ID)
+	if e != nil {
+		http.Error(w, "jobs unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	respond(w, map[string]any{"jobs": jobViewsOf(list)})
+}
+
+// Create is POST /v1/jobs: the caller makes a job for a worker they may drive, and owns it. A webhook job's secret
+// comes back once, in `secret`.
+func (a jobsAPI) Create(w http.ResponseWriter, r *http.Request) {
+	who, ok := a.person(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name             string `json:"name"`
+		Description      string `json:"description"`
+		WorkerID         string `json:"worker_id"`
+		Trigger          string `json:"trigger"`
+		Schedule         string `json:"schedule"`
+		TimeZone         string `json:"time_zone"`
+		Prompt           string `json:"prompt"`
+		Folder           string `json:"folder"`
+		Model            string `json:"model"`
+		TimeLimitMinutes int    `json:"time_limit_minutes"`
+		Notify           string `json:"notify"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	wk, e := a.store.Worker(r.Context(), in.WorkerID)
+	if e != nil || wk.RevokedAt != nil {
+		http.Error(w, "no such worker", http.StatusNotFound)
+		return
+	}
+	grant, e := a.store.MayDrive(r.Context(), store.Subject{UserID: who.ID, Groups: who.Groups}, wk)
+	if e != nil {
+		http.Error(w, "access could not be checked", http.StatusServiceUnavailable)
+		return
+	}
+	if !grant.Allowed {
+		http.Error(w, "you may not drive this worker, so you cannot give it jobs", http.StatusForbidden)
+		return
+	}
+	job, e := a.store.CreateJob(r.Context(), store.Job{
+		Name: in.Name, Description: in.Description, WorkerID: wk.ID, OwnerID: who.ID, Trigger: in.Trigger,
+		Schedule: in.Schedule, TimeZone: in.TimeZone, Prompt: in.Prompt, Folder: in.Folder, Model: in.Model,
+		TimeLimit: time.Duration(in.TimeLimitMinutes) * time.Minute, Notify: in.Notify,
+	}, time.Now())
+	if e != nil {
+		http.Error(w, e.Error(), http.StatusBadRequest)
+		return
+	}
+	out := map[string]any{"job": jobViewOf(job)}
+	if job.Trigger == store.JobOnWebhook {
+		secret, e := a.store.NewJobWebhookSecret(r.Context(), job.ID)
+		if e != nil {
+			http.Error(w, "the job was made, but its webhook secret was not; make one again", http.StatusServiceUnavailable)
+			return
+		}
+		out["secret"] = secret
+	}
+	_ = a.store.Audit(r.Context(), who.ID, "job.create", "job:"+job.ID+" worker:"+wk.ID, r.Header.Get("X-Request-ID"))
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, out)
+}
+
+// Pause is POST /v1/jobs/{id}/pause and Resume /resume: the owner stops or restarts a job's runs. Resuming does not
+// make up the runs missed meanwhile.
+func (a jobsAPI) Pause(w http.ResponseWriter, r *http.Request)  { a.setEnabled(w, r, false) }
+func (a jobsAPI) Resume(w http.ResponseWriter, r *http.Request) { a.setEnabled(w, r, true) }
+
+func (a jobsAPI) setEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
+	job, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	job, e := a.store.SetJobEnabled(r.Context(), job.ID, enabled, time.Now())
+	if e != nil {
+		http.Error(w, "the job could not be changed", http.StatusServiceUnavailable)
+		return
+	}
+	respond(w, jobViewOf(job))
+}
+
+// Delete is DELETE /v1/jobs/{id}: the owner removes a job and its runs.
+func (a jobsAPI) Delete(w http.ResponseWriter, r *http.Request) {
+	job, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	if e := a.store.DeleteJob(r.Context(), job.ID); e != nil {
+		http.Error(w, "the job could not be removed", http.StatusServiceUnavailable)
+		return
+	}
+	_ = a.store.Audit(r.Context(), job.OwnerID, "job.delete", "job:"+job.ID, r.Header.Get("X-Request-ID"))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Runs is GET /v1/jobs/{id}/runs: the owner sees the job's latest runs.
+func (a jobsAPI) Runs(w http.ResponseWriter, r *http.Request) {
+	job, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	runs, e := a.store.JobRuns(r.Context(), job.ID, 20)
+	if e != nil {
+		http.Error(w, "runs unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	respond(w, map[string]any{"runs": runs})
 }

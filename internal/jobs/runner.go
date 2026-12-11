@@ -18,6 +18,8 @@ type Runner struct {
 	Store *store.Store
 	Auth  *identity.Auth
 	Link  *link.Handler
+	// Mail sends the owner the e-mail after a run; nil sends none.
+	Mail func(ctx context.Context, to, subject, body string) error
 }
 
 // Trigger is what started a run: its kind (schedule, webhook or manual) and, for a webhook, the call's body and the
@@ -49,11 +51,29 @@ func (r *Runner) carryOut(job store.Job, trigger Trigger, run store.JobRun) {
 		slog.Error("job run not recorded", "job", job.ID, "run", run.ID, "error", err)
 	}
 	_ = r.Store.Audit(finish, job.OwnerID, "job.run", "job:"+job.ID+" run:"+run.ID+" "+t.status, run.ID)
+	r.mailOwner(finish, job, run, t)
 	if pausesJob(t.status) {
 		if _, err := r.Store.SetJobEnabled(finish, job.ID, false, time.Now()); err != nil {
 			slog.Error("refused job not paused", "job", job.ID, "error", err)
 		}
 		_ = r.Store.Audit(finish, job.OwnerID, "job.paused", "job:"+job.ID+" "+t.errText, run.ID)
+	}
+}
+
+// mailOwner sends the job's owner the e-mail they chose for how this run ended. A mail that cannot go is logged:
+// the run is recorded either way.
+func (r *Runner) mailOwner(ctx context.Context, job store.Job, run store.JobRun, t transcript) {
+	if r.Mail == nil || !notifies(job.Notify, t.status) {
+		return
+	}
+	owner, err := r.Store.UserIdentity(ctx, job.OwnerID)
+	if err != nil || owner.Email == "" {
+		slog.Warn("job run not mailed: the owner has no e-mail address", "job", job.ID)
+		return
+	}
+	subject, body := runMail(job, run, t.status, t.errText, t.answer)
+	if err := r.Mail(ctx, owner.Email, subject, body); err != nil {
+		slog.Warn("job run not mailed", "job", job.ID, "run", run.ID, "error", err)
 	}
 }
 
