@@ -150,3 +150,32 @@ folder, model, time limit and e-mail; pause, run now, the runs and their answers
 
 1. **What the first webhook job does** (review a PR, react to a failed build): it decides which fields of the body
    matter. Not needed before slice 4.
+
+## 10. Records
+
+### Slice 1 (2026-12-11)
+
+`store.NormalizeJob`, `NextJobRun` (`robfig/cron/v3`, `time/tzdata` embedded for the distroless image),
+`JobCodexPolicy` and the job rules; migration 00028 (`jobs`, `job_runs`, one running run per job); the job store.
+Unit tests for defaults, refusals, time zones (one with daylight saving) and the job rules; an integration test for
+storing, pausing and resuming.
+
+### Slice 2 (2026-12-11)
+
+- `link.Handler.OpenRun` opens a session for the job's owner that queen controls through an in-process peer, with
+  the same access check and policy as `Control` (`openSession` is now shared) and `JobCodexPolicy` on top. An admin
+  recheck keeps a session under either the owner's current policy or its job form (`CloseSessionsNotUnder` takes
+  several terms), so a job run is not ended only for being a job run.
+- The owner's identity for a run is `identity.PrincipalOfUser`: their row and the groups of their last browser
+  sign-in, as a device sign-in takes them. Someone moved out of a group since keeps it until they sign in again.
+- `internal/jobs`: the runner (`Start` records the run, or a skipped one; the run goes on in the background within
+  its time limit) and the transcript, a pure reading of the worker's frames into how the run ended and its last
+  agent message. A question Codex still asks is declined. On a timeout the turn is interrupted.
+- `POST /v1/jobs/{id}/run` (the owner's bearer token; someone else's job is a 404), 202 with the run.
+- At start the gateway marks runs left `running` as `interrupted` (`InterruptJobRuns`).
+- Tests: the transcript's endings; through the real router, an offline worker gives `worker_offline`, someone else
+  gets 404, and a run sends `open` with approvals `never`, `workspace-write` and the job rules, starts the thread
+  in the job's folder and the turn with the prompt, records the answer and closes its session; one run at a time
+  and the restart; the hub keeps sessions under any current terms.
+- Not checked: a run with the real ant-worker and Codex (approvals `never` on a real machine), the recheck path
+  in the handler with a job session open (the hub rule is tested), and the time limit with a real turn.

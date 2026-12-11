@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -103,4 +104,90 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// JobRun is one run of a job.
+type JobRun struct {
+	ID        string     `json:"id"`
+	JobID     string     `json:"job_id"`
+	Trigger   string     `json:"trigger"`
+	Status    string     `json:"status"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+	Answer    string     `json:"answer"`
+	Error     string     `json:"error"`
+	ThreadID  string     `json:"thread_id"`
+}
+
+// JobRunRunning is the status of a run in progress; a job has at most one.
+const JobRunRunning = "running"
+
+// maxJobRunText is how much of a run's final answer, or of its error, is kept (docs/worker-jobs.md, decision 10).
+const maxJobRunText = 64 << 10
+
+const jobRunColumns = `id, job_id, trigger, status, started_at, ended_at, answer, error, thread_id`
+
+func scanJobRun(row pgx.Row) (JobRun, error) {
+	var r JobRun
+	e := row.Scan(&r.ID, &r.JobID, &r.Trigger, &r.Status, &r.StartedAt, &r.EndedAt, &r.Answer, &r.Error, &r.ThreadID)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	return r, e
+}
+
+// StartJobRun records a run of `jobID` as running, or, when one is already running, a `skipped` run that has ended
+// (docs/worker-jobs.md, decision 5). started says which.
+func (s *Store) StartJobRun(ctx context.Context, jobID, trigger string) (run JobRun, started bool, err error) {
+	run, err = scanJobRun(s.DB.QueryRow(ctx, `INSERT INTO job_runs(id, job_id, trigger, status) VALUES($1,$2,$3,'running')
+ ON CONFLICT (job_id) WHERE status = 'running' DO NOTHING RETURNING `+jobRunColumns, "run_"+ID(), jobID, trigger))
+	if !errors.Is(err, ErrNotFound) {
+		return run, err == nil, err
+	}
+	run, err = scanJobRun(s.DB.QueryRow(ctx, `INSERT INTO job_runs(id, job_id, trigger, status, ended_at, error)
+ VALUES($1,$2,$3,'skipped',now(),'The previous run had not ended.') RETURNING `+jobRunColumns, "run_"+ID(), jobID, trigger))
+	return run, false, err
+}
+
+// FinishJobRun ends a running run with its status, final answer, error and thread; long texts are cut.
+func (s *Store) FinishJobRun(ctx context.Context, id, status, answer, errText, threadID string) (JobRun, error) {
+	return scanJobRun(s.DB.QueryRow(ctx, `UPDATE job_runs SET status=$2, answer=$3, error=$4, thread_id=$5, ended_at=now()
+ WHERE id=$1 AND status='running' RETURNING `+jobRunColumns, id, status, cut(answer, maxJobRunText), cut(errText, maxJobRunText), threadID))
+}
+
+// JobRuns lists a job's latest runs, newest first.
+func (s *Store) JobRuns(ctx context.Context, jobID string, limit int) ([]JobRun, error) {
+	rows, e := s.DB.Query(ctx, `SELECT `+jobRunColumns+` FROM job_runs WHERE job_id=$1 ORDER BY started_at DESC LIMIT $2`, jobID, limit)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []JobRun{}
+	for rows.Next() {
+		r, e := scanJobRun(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// InterruptJobRuns ends the runs a previous gateway left running: a restart ends every worker session, so none of
+// them is still going. Called once at start.
+func (s *Store) InterruptJobRuns(ctx context.Context) (int64, error) {
+	tag, e := s.DB.Exec(ctx, `UPDATE job_runs SET status='interrupted', ended_at=now(), error='Ant Queen restarted during the run.'
+ WHERE status='running'`)
+	return tag.RowsAffected(), e
+}
+
+// cut keeps at most `limit` bytes of `text`, on a character boundary.
+func cut(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }

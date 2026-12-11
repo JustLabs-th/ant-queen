@@ -195,6 +195,18 @@ func (a *Auth) DeviceDecision(w http.ResponseWriter, r *http.Request) {
 	a.page(w, http.StatusOK, devicePage{Title: "Signed in", Message: "You can go back to your app. You can close this page."})
 }
 
+// PrincipalOfUser is the person `userID` as queen acts for them with nobody signed in (a worker job's run): their
+// row, and the groups their identity provider gave at their last browser sign-in, as a device sign-in takes them.
+// Someone moved out of a group since then keeps it here until they sign in again.
+func (a *Auth) PrincipalOfUser(ctx context.Context, userID string) (Principal, error) {
+	id, e := a.Store.UserIdentity(ctx, userID)
+	if e != nil {
+		return Principal{}, e
+	}
+	return Principal{ID: id.UserID, Email: id.Email, Role: id.Role, CanReadPayload: id.CanReadPayload, AuthMode: a.Config.Auth.Mode,
+		Groups: a.groupsOf(ctx, userID), subject: id.Subject}, nil
+}
+
 // groupsOf is the groups the identity provider gave at the person's last browser sign-in.
 func (a *Auth) groupsOf(ctx context.Context, userID string) []string {
 	raw, _, e := a.Store.LastClaims(ctx, userID)

@@ -16,6 +16,7 @@ import (
 	"ant-queen/internal/app"
 	"ant-queen/internal/config"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/store"
 	"ant-queen/internal/telemetry"
 	httptransport "ant-queen/internal/transport/http"
 )
@@ -52,6 +53,9 @@ func run() error {
 		return e
 	}
 	defer rt.Close()
+	if rt.Store != nil {
+		interruptJobRuns(startup, rt.Store)
+	}
 	auth, e := identity.New(startup, c, rt.Store)
 	cancel()
 	if e != nil {
@@ -95,4 +99,16 @@ func serve(stop context.Context, server *http.Server, listener net.Listener, dra
 		return fmt.Errorf("requests still running after %s were cut off: %w", drain, e)
 	}
 	return nil
+}
+
+// interruptJobRuns closes the job runs a previous gateway left running: a restart ended every worker session, so
+// none of them is still going.
+func interruptJobRuns(ctx context.Context, s *store.Store) {
+	n, e := s.InterruptJobRuns(ctx)
+	switch {
+	case e != nil:
+		slog.Warn("job runs left running were not closed", "error", e)
+	case n > 0:
+		slog.Info("job runs interrupted by the restart", "runs", n)
+	}
 }

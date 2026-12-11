@@ -277,6 +277,18 @@ WHERE t.access_hash=$1 AND t.revoked_at IS NULL AND t.access_expires_at > now()`
 	return id, nil
 }
 
+// UserIdentity is a person's identity from their row, for work queen does in their name with nobody signed in (a
+// worker job's run). Groups are left to the caller: they come from the person's last sign-in.
+func (s *Store) UserIdentity(ctx context.Context, userID string) (LoginIdentity, error) {
+	id := LoginIdentity{UserID: userID}
+	e := s.DB.QueryRow(ctx, `SELECT email, subject, role, can_read_payload FROM users WHERE id=$1`, userID).
+		Scan(&id.Email, &id.Subject, &id.Role, &id.CanReadPayload)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return id, ErrNotFound
+	}
+	return id, e
+}
+
 // RevokeLogin ends the sign-in a token (access or refresh) belongs to.
 func (s *Store) RevokeLogin(ctx context.Context, token string) error {
 	_, e := s.DB.Exec(ctx, `UPDATE login_tokens SET revoked_at=now() WHERE (access_hash=$1 OR refresh_hash=$1) AND revoked_at IS NULL`, Hash(token))

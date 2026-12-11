@@ -19,6 +19,7 @@ import (
 	"ant-queen/internal/config"
 	"ant-queen/internal/gateway"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/jobs"
 	"ant-queen/internal/link"
 	"ant-queen/internal/quota"
 	"ant-queen/internal/store"
@@ -112,6 +113,10 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		r.Get("/v1/link/worker", lk.Worker)
 		r.Get("/v1/link/control", lk.Control)
 		r.Get("/v1/link/workers", lk.Drivable)
+		if auth != nil {
+			api := jobsAPI{store: s, auth: auth, runner: &jobs.Runner{Store: s, Auth: auth, Link: lk}}
+			r.Post("/v1/jobs/{id}/run", api.RunNow)
+		}
 	}
 	r.Get("/v1/models", g.Models)
 	r.Get("/v1/client-config", g.ClientConfig)

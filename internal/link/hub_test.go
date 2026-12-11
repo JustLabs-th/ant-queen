@@ -427,13 +427,16 @@ func TestVersionsAreNegotiatedToTheHighestInCommon(t *testing.T) {
 
 func TestOnlySessionsOpenedUnderOtherTermsAreClosed(t *testing.T) {
 	r := newRig(t)
-	if ended := r.hub.CloseSessionsNotUnder("u1", "wk_1", "terms", "policy changed"); len(ended) != 0 {
+	if ended := r.hub.CloseSessionsNotUnder("u1", "wk_1", "policy changed", "terms"); len(ended) != 0 {
 		t.Fatalf("a session under the same terms stays: %v", ended)
 	}
-	if ended := r.hub.CloseSessionsNotUnder("u2", "wk_1", "other", "policy changed"); len(ended) != 0 {
+	if ended := r.hub.CloseSessionsNotUnder("u1", "wk_1", "policy changed", "job terms", "terms"); len(ended) != 0 {
+		t.Fatalf("a session under any of the current terms stays (a person's and a job run's): %v", ended)
+	}
+	if ended := r.hub.CloseSessionsNotUnder("u2", "wk_1", "policy changed", "other"); len(ended) != 0 {
 		t.Fatalf("another person's sessions stay: %v", ended)
 	}
-	if ended := r.hub.CloseSessionsNotUnder("u1", "wk_1", "other", "policy changed"); len(ended) != 1 || ended[0] != r.sid {
+	if ended := r.hub.CloseSessionsNotUnder("u1", "wk_1", "policy changed", "other"); len(ended) != 1 || ended[0] != r.sid {
 		t.Fatalf("ended = %v", ended)
 	}
 	if f := next(t, r.ctl); f.T != TypeClose || !strings.Contains(string(f.Body), "policy changed") {
