@@ -1,9 +1,8 @@
 # Workers on Codex: model calls as the person
 
-Status: **built** (slices 1 to 5, 2026-12-10; slice 6, a run with a real Codex, is still to do). It replaced the
-parts of `worker-link.md` that were written for the engine before Codex (`ant-engine`, `/v1/chat/completions`, an
-Ed25519 grant). Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an edge machine, **ant-queen** is
-this gateway.
+Status: **built** (slices 1 to 6, 2026-12-11). It replaced the parts of `worker-link.md` that were written for the
+engine before Codex (`ant-engine`, `/v1/chat/completions`, an Ed25519 grant). Terms: **ant-drones** is the GUI,
+**ant-worker** runs Codex on an edge machine, **ant-queen** is this gateway.
 
 ## 1. Where things stand
 
@@ -187,3 +186,22 @@ tests pass, with the catalog tests moved along.
   limit kept in step by hand (`maxInstructions` in `workers.tsx`).
 - Tests: the store rule and the limit; through the real router, a session gets the instructions last, an edit
   ends it and the next one gets the new text, too long is 400, an unknown worker 404; a Playwright test of the panel.
+
+### Slice 6 (2026-12-11)
+
+On this machine: queen in docker (`antqueen-e2e`, company SSO, the mock model), a real `ant-worker` enrolled through
+the Admin API and running the Codex Drones bundles (0.175), and ant-drones in dev mode, signed in as an Owner who was
+granted the worker. The worker had no agent role (locked).
+
+- The person opened the worker from Drones and sent "Say hello". The session's Codex called `/v1/models`, `/v1/mcp`
+  and `/v1/responses` with its token; each request is logged with the person as owner and the worker in
+  `worker_id`. The mock answered.
+- The thread on the worker, in the person's own Codex home (no `config.toml`, the person's `queen-models.json`),
+  has the company and role instructions followed by the worker's own as its developer message.
+- Editing the worker's instructions on queen ended the open session at once: `link.policy_changed` and
+  `link.close` with "your Drones policy changed: open the worker again to work under the new one", and the worker
+  stopped that session's Codex.
+- Found: a thread opened from Drones has no folder of its own, so it runs in the folder `ant-worker` was started
+  from. A worker should say where its sessions work; left for later.
+- Not checked here: a worker with an agent role that allows writing and commands, and a model that follows the
+  instructions (the mock echoes).
