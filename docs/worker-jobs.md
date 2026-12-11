@@ -1,6 +1,6 @@
 # Worker jobs: work that runs on a schedule or on a webhook
 
-Status: **concept for discussion**, nothing built. Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an
+Status: **built** (slices 1 to 6, 2026-12-11). Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an
 edge machine, **ant-queen** is this gateway. Builds on `worker-link.md` (sessions, tokens) and `worker-codex.md`
 (model calls as the person, the worker's instructions).
 
@@ -229,3 +229,21 @@ storing, pausing and resuming.
   and the path segment check; Playwright: the Admin UI's Jobs section.
 - Not checked: the Drones Jobs section in the running app (it needs a queen with these endpoints), a real mail
   server, and opening a run's thread from Drones (not built: it needs `thread/resume` on a new session).
+
+### Slice 6 (2026-12-11)
+
+A test queen (`6bbbe82`) in docker on the build machine with company SSO and the mock model; a second ant-worker on
+the edge machine (Jetson, Linux aarch64, Codex 0.175) in its own home, reaching that queen through an SSH tunnel
+(`ssh -R`, so the test queen was not opened to the network); ant-drones in dev mode, signed in as an Owner.
+
+- The Owner made a scheduled and a webhook job in Drones' Jobs section and ran each with Run now: both runs
+  `completed` with the mock's answer, and every model call carried the worker.
+- A webhook call signed with the job's secret started a run (202) that `completed`; the turn got the prompt and the
+  body as fenced data, and the run kept the delivery id. A wrong signature was a 404.
+- With the scheduled job's next run moved to now in the database, the scheduler took it within a tick: a run with
+  trigger `schedule`, `completed`, and the next run moved to the following weekday at 08:00 Bangkok.
+- On the worker, the run's thread (`turn_context`) had approval `never`, `workspace-write` and the worker's folder
+  as `cwd`; the rules file had the 12 job rules and the company's `git push`.
+- Not checked: the e-mail (the test queen had no mail settings: completed runs of jobs set to "failure" and
+  "never" send none), a run reaching its time limit with a real turn, and editing a job (there is no edit yet:
+  remove and make it again).
