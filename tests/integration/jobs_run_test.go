@@ -165,11 +165,11 @@ func TestJobRunsOneAtATimeAndARestartInterruptsThem(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	first, started, e := s.StartJobRun(ctx, job.ID, "manual")
+	first, started, e := s.StartJobRun(ctx, job.ID, "manual", "")
 	if e != nil || !started || first.Status != "running" {
 		t.Fatalf("first: %+v %v %v", first, started, e)
 	}
-	second, started, e := s.StartJobRun(ctx, job.ID, "schedule")
+	second, started, e := s.StartJobRun(ctx, job.ID, "schedule", "")
 	if e != nil || started || second.Status != "skipped" || second.EndedAt == nil {
 		t.Fatalf("second: %+v %v %v", second, started, e)
 	}
@@ -180,7 +180,7 @@ func TestJobRunsOneAtATimeAndARestartInterruptsThem(t *testing.T) {
 	if len(runs) != 2 || runs[1].Status != "interrupted" && runs[0].Status != "interrupted" {
 		t.Fatalf("runs: %+v", runs)
 	}
-	if third, started, _ := s.StartJobRun(ctx, job.ID, "manual"); !started || third.Status != "running" {
+	if third, started, _ := s.StartJobRun(ctx, job.ID, "manual", ""); !started || third.Status != "running" {
 		t.Fatal("after the restart a run can start again")
 	}
 }

@@ -120,6 +120,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			runner = &jobs.Runner{Store: s, Auth: auth, Link: lk}
 			api := jobsAPI{store: s, auth: auth, runner: runner}
 			r.Post("/v1/jobs/{id}/run", api.RunNow)
+			r.Post("/v1/jobs/{id}/webhook-secret", api.WebhookSecret)
+			// Other systems call this; the rate limit holds back someone guessing at signatures.
+			limited.Post("/v1/jobs/{id}/hook", api.Hook)
 		}
 	}
 	r.Get("/v1/models", g.Models)

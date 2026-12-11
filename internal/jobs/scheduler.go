@@ -51,7 +51,7 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) {
 			slog.Info("job run missed while queen was down", "job", d.ID, "due", d.Due)
 			continue
 		}
-		if _, err := s.Runner.Start(ctx, d.Job, store.JobOnSchedule); err != nil {
+		if _, err := s.Runner.Start(ctx, d.Job, Trigger{Kind: store.JobOnSchedule}); err != nil {
 			slog.Error("job run could not start", "job", d.ID, "error", err)
 		}
 	}

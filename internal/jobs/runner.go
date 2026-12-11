@@ -20,22 +20,30 @@ type Runner struct {
 	Link  *link.Handler
 }
 
+// Trigger is what started a run: its kind (schedule, webhook or manual) and, for a webhook, the call's body and the
+// id its caller gave it.
+type Trigger struct {
+	Kind     string
+	Payload  []byte
+	Delivery string
+}
+
 // Start records a run of `job` and carries it out in the background. When the job is already running, the run is
 // recorded as skipped and nothing starts (docs/worker-jobs.md, decision 5).
-func (r *Runner) Start(ctx context.Context, job store.Job, trigger string) (store.JobRun, error) {
-	run, started, err := r.Store.StartJobRun(ctx, job.ID, trigger)
+func (r *Runner) Start(ctx context.Context, job store.Job, trigger Trigger) (store.JobRun, error) {
+	run, started, err := r.Store.StartJobRun(ctx, job.ID, trigger.Kind, trigger.Delivery)
 	if err != nil || !started {
 		return run, err
 	}
-	go r.carryOut(job, run)
+	go r.carryOut(job, trigger, run)
 	return run, nil
 }
 
 // carryOut runs the job within its time limit and records how it ended. It outlives the request that started it.
-func (r *Runner) carryOut(job store.Job, run store.JobRun) {
+func (r *Runner) carryOut(job store.Job, trigger Trigger, run store.JobRun) {
 	ctx, cancel := context.WithTimeout(context.Background(), job.TimeLimit)
 	defer cancel()
-	t := r.drive(ctx, job)
+	t := r.drive(ctx, job, trigger.Payload)
 	finish := context.Background()
 	if _, err := r.Store.FinishJobRun(finish, run.ID, t.status, t.answer, t.errText, t.thread); err != nil {
 		slog.Error("job run not recorded", "job", job.ID, "run", run.ID, "error", err)
@@ -54,8 +62,9 @@ func (r *Runner) carryOut(job store.Job, run store.JobRun) {
 // changes something (docs/worker-jobs.md, decision 1).
 func pausesJob(status string) bool { return status == statusRefused }
 
-// drive opens the session, starts the thread and the turn with the job's prompt, and follows the turn to its end.
-func (r *Runner) drive(ctx context.Context, job store.Job) transcript {
+// drive opens the session, starts the thread and the turn with the job's prompt (and a webhook's payload), and
+// follows the turn to its end.
+func (r *Runner) drive(ctx context.Context, job store.Job, payload []byte) transcript {
 	var t transcript
 	who, err := r.Auth.PrincipalOfUser(ctx, job.OwnerID)
 	if err != nil {
@@ -91,8 +100,7 @@ func (r *Runner) drive(ctx context.Context, job store.Job) transcript {
 	if !s.await(ctx, &t, func() bool { return t.status != "" || t.thread != "" }) {
 		return t
 	}
-	input := []map[string]any{{"type": "text", "text": job.Prompt, "text_elements": []any{}}}
-	s.send(link.TypeRequest, turnID, map[string]any{"method": "turn/start", "params": map[string]any{"threadId": t.thread, "input": input}})
+	s.send(link.TypeRequest, turnID, map[string]any{"method": "turn/start", "params": map[string]any{"threadId": t.thread, "input": turnInput(job.Prompt, payload)}})
 	if s.await(ctx, &t, func() bool { return t.status != "" }) {
 		return t
 	}

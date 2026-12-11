@@ -94,6 +94,46 @@ func (s *Store) SetJobEnabled(ctx context.Context, id string, enabled bool, now 
  RETURNING `+jobColumns, id, enabled, next))
 }
 
+// jobWebhookScope binds a job's sealed webhook secret to that job, so a sealed secret copied to another row does not open.
+func jobWebhookScope(id string) string { return "job-webhook:" + id }
+
+// NewJobWebhookSecret gives webhook job `id` a new secret and returns it; it is shown once, and the old one stops
+// working at once. ErrNotFound for a job that is not a webhook job.
+func (s *Store) NewJobWebhookSecret(ctx context.Context, id string) (string, error) {
+	if s.Cipher == nil {
+		return "", errors.New("no encryption key")
+	}
+	secret := "whs_" + newSecret()
+	sealed, e := s.Cipher.Seal([]byte(secret), jobWebhookScope(id))
+	if e != nil {
+		return "", e
+	}
+	tag, e := s.DB.Exec(ctx, `UPDATE jobs SET webhook_secret_seal = $2, updated_at = now() WHERE id = $1 AND trigger = 'webhook'`, id, sealed)
+	if e != nil {
+		return "", e
+	}
+	if tag.RowsAffected() == 0 {
+		return "", ErrNotFound
+	}
+	return secret, nil
+}
+
+// JobWebhookSecret is webhook job `id`'s secret, to check a call's signature; ErrNotFound when it has none.
+func (s *Store) JobWebhookSecret(ctx context.Context, id string) ([]byte, error) {
+	var sealed []byte
+	e := s.DB.QueryRow(ctx, `SELECT webhook_secret_seal FROM jobs WHERE id = $1 AND trigger = 'webhook'`, id).Scan(&sealed)
+	if errors.Is(e, pgx.ErrNoRows) || e == nil && sealed == nil {
+		return nil, ErrNotFound
+	}
+	if e != nil {
+		return nil, e
+	}
+	if s.Cipher == nil {
+		return nil, errors.New("no encryption key")
+	}
+	return s.Cipher.Open(sealed, jobWebhookScope(id))
+}
+
 // DeleteJob removes a job and its runs.
 func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	tag, e := s.DB.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, id)
@@ -184,14 +224,15 @@ func scanJobRun(row pgx.Row) (JobRun, error) {
 
 // StartJobRun records a run of `jobID` as running, or, when one is already running, a `skipped` run that has ended
 // (docs/worker-jobs.md, decision 5). started says which.
-func (s *Store) StartJobRun(ctx context.Context, jobID, trigger string) (run JobRun, started bool, err error) {
-	run, err = scanJobRun(s.DB.QueryRow(ctx, `INSERT INTO job_runs(id, job_id, trigger, status) VALUES($1,$2,$3,'running')
- ON CONFLICT (job_id) WHERE status = 'running' DO NOTHING RETURNING `+jobRunColumns, "run_"+ID(), jobID, trigger))
+// `delivery` is the id a webhook caller gave its call, kept to find the call again; empty otherwise.
+func (s *Store) StartJobRun(ctx context.Context, jobID, trigger, delivery string) (run JobRun, started bool, err error) {
+	run, err = scanJobRun(s.DB.QueryRow(ctx, `INSERT INTO job_runs(id, job_id, trigger, status, delivery_id) VALUES($1,$2,$3,'running',$4)
+ ON CONFLICT (job_id) WHERE status = 'running' DO NOTHING RETURNING `+jobRunColumns, "run_"+ID(), jobID, trigger, delivery))
 	if !errors.Is(err, ErrNotFound) {
 		return run, err == nil, err
 	}
-	run, err = scanJobRun(s.DB.QueryRow(ctx, `INSERT INTO job_runs(id, job_id, trigger, status, ended_at, error)
- VALUES($1,$2,$3,'skipped',now(),'The previous run had not ended.') RETURNING `+jobRunColumns, "run_"+ID(), jobID, trigger))
+	run, err = scanJobRun(s.DB.QueryRow(ctx, `INSERT INTO job_runs(id, job_id, trigger, status, delivery_id, ended_at, error)
+ VALUES($1,$2,$3,'skipped',$4,now(),'The previous run had not ended.') RETURNING `+jobRunColumns, "run_"+ID(), jobID, trigger, delivery))
 	return run, false, err
 }
 

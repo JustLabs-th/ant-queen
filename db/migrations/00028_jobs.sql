@@ -11,8 +11,9 @@ CREATE TABLE jobs (
  trigger text NOT NULL CHECK (trigger IN ('schedule', 'webhook')),
  schedule text NOT NULL DEFAULT '',
  time_zone text NOT NULL DEFAULT '',
- -- The webhook's secret, hashed; NULL for a scheduled job and until slice 4 sets one.
- webhook_secret_hash text,
+ -- The webhook's secret, sealed with the gateway's key (queen must read it to check a signature); NULL for a
+ -- scheduled job and for a webhook job until its owner makes one.
+ webhook_secret_seal bytea,
  prompt text NOT NULL,
  folder text NOT NULL DEFAULT '',
  model text NOT NULL DEFAULT '',
