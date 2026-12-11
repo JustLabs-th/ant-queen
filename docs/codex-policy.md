@@ -153,18 +153,18 @@ refuses to open a session it has no policy for.
 The worker applies the policy with the code ant-drones uses (`ant_codex::policy`): config overrides at launch, the
 machine's requirements checked before any thread, overrides from the window removed, and each thread told the
 sandbox, approvals and instructions and checked when it opens. Every person gets a Codex home of their own on the
-worker (`people/<hash>`, with a copy of the worker's `config.toml`), because Codex reads every rules file in its
-home: one shared home would apply one person's command rules to everyone, and would list everyone's chats.
+worker (`people/<hash>`), because Codex reads every rules file in its home: one shared home would apply one person's
+command rules to everyone, and would list everyone's chats.
 
-Until signed session grants exist (`docs/worker-link.md`, section 6), the policy is not signed: the worker trusts
-it because it arrives over its own authenticated link to queen. The worker's Codex is started under the policy, so
-the policy cannot change inside a session. Instead, when queen rechecks a person's access it also resolves their
-policy again; if it changed (an Owner published again, their roles or the worker's agent role changed) or they no
-longer have one, queen ends their sessions on that worker with the reason, and they open the worker again under the
-new policy. Publishing the Drones policy and changing roles, tool sets, role bindings, the default role, the
-company settings or worker access recheck every connected person at once; anything else (an identity provider
-moving someone between groups) is caught at the person's next request, at most every 5 seconds. A failure to look the
-policy up leaves sessions alone.
+The policy is not signed (`docs/worker-link.md`, section 6): the worker trusts it because it arrives over its own
+authenticated link to queen. The worker's Codex is started under the policy, so the policy cannot change inside a
+session. Instead, when queen rechecks a person's access it also resolves their policy again; if it changed (an Owner
+published again, their roles or the worker's agent role changed) or they no longer have one, queen ends their
+sessions on that worker with the reason, and they open the worker again under the new policy. Publishing the Drones
+policy and changing roles, tool sets, role bindings, the default role, the company settings, worker access or a
+worker's instructions recheck every connected person at once; anything else (an identity provider moving someone
+between groups) is caught at the person's next request, at most every 5 seconds. A failure to look the policy up
+leaves sessions alone.
 
 ## 9. Plan
 

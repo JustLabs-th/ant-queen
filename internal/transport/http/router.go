@@ -159,6 +159,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/workers", a.Workers)
 			r.Get("/worker-access", a.WorkerAccess)
 			r.Delete("/worker-access/{id}", a.rechecking(a.RevokeWorkerAccess))
+			r.Put("/workers/{id}/instructions", a.rechecking(a.PutWorkerInstructions))
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Get("/settings/drones-policy-preview", a.DronesPolicyPreview)
@@ -166,6 +167,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 				r.Post("/settings/drones-policy-draft/review", a.ConfirmDronesPolicyDraft)
 				r.Post("/settings/drones-policy-release", a.rechecking(a.PublishDronesPolicy))
 				r.Get("/settings/codex-requirements", a.CodexRequirements)
+				r.Get("/settings/queen-file", a.QueenFile)
 				r.Put("/settings", a.rechecking(a.PutSettings))
 				r.Put("/tool-sets/{name}", a.rechecking(a.PutToolSet))
 				r.Delete("/tool-sets/{name}", a.rechecking(a.DeleteToolSet))

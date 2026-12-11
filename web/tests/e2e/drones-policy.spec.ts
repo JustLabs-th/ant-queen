@@ -113,6 +113,8 @@ test("Owner edits, reviews and activates the Drones policy", async ({
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: "Download requirements.toml" }).click();
     expect((await download).suggestedFilename()).toBe("requirements.toml");
+    await page.getByRole("button", { name: "Build queen.toml" }).click();
+    await expect(page.getByLabel("queen.toml")).toContainText('url = "http://127.0.0.1:18080"');
     const published = await (await getConfig()).json();
     expect(published.codex.instructions).toBe("Browser QC draft");
     expect(await (await request.get("/admin/api/audit")).text()).toContain(

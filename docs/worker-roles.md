@@ -1,9 +1,18 @@
 # Roles: what a person may make an agent do
 
-Status: design, not built. Terms: **ant-drones** is the GUI, **ant-worker** is the engine (`ant-engine`
-on `ant-core`) installed on an edge machine, **ant-queen** is this gateway. An **agent** is any engine that
-runs tools for a person: the one inside ant-drones on their own computer, or an ant-worker on an edge
-machine.
+Status: **partly built, partly superseded** (2026-12-10). Terms: **ant-drones** is the GUI, **ant-worker** runs
+Codex on an edge machine, **ant-queen** is this gateway. An **agent** is any Codex that runs tools for a person: the
+one inside ant-drones on their own computer, or one an ant-worker starts for a session.
+
+> **What is built.** Roles, tool sets, policies and role bindings (the Plan section below, migration 00021); the
+> Drones Policy, a Codex policy per company and per role (`codex-policy.md`); workers with an agent role, worker
+> access with an optional role, and a session policy of the person's policy capped by the agent role, plus the
+> worker's own instructions (`codex-policy.md` section 8, `worker-link.md`, `worker-codex.md`).
+>
+> **What this page planned and was dropped.** Our own engine (`ant-core`, `ant-engine`), its permission document,
+> tool list and rule grammar, and signing that document: Codex is the only engine and its sandbox, approvals and
+> command rules are the policy (`CLAUDE.md`). Where the sections below speak of tools, rules, modes or a signed
+> document, read the Codex policy; the idea (user role ∩ agent role, queen decides, the agent applies) stands.
 
 ```
 ant-drones  ⇄  ant-queen  ⇄  ant-worker
@@ -185,36 +194,24 @@ named `client:<azp>` is for a service client, as before. Deleting a policy takes
 ## How it is enforced
 
 ```
-person asks → queen: (access grant's role or the person's user roles) ∩ the agent's role
-            → one effective permission (versioned, signed)
-            → the agent: verify the signature, build tools / skills / rules from it, then run
+person opens a session on a worker → queen: (access grant's role or the person's roles) → their Codex policy
+                                      ∩ the worker's agent role, + the worker's instructions
+                                    → sent in `open` with a session token
+                                    → ant-worker starts Codex under it (ant_codex::policy)
 ```
 
 | Where | Enforces | Strength |
 |---|---|---|
-| ant-queen, on the command channel | Who may address which worker at all; rejects `turn/start` outside the person's permission; connector calls | A real boundary |
-| The agent, building its tools | Only allowed tools are registered (the model never sees the others); `Rule`s and the mode go into the permission policy; only allowed skills load; paths and hosts checked per call | Enforced by company-installed software on a company machine; **not** a boundary against someone who replaces the program |
-| ant-queen, audit | Every command, approval, tool call and refusal is recorded with person, worker, role versions | Detects, does not prevent |
+| ant-queen, the link | Who may drive which worker, checked at connect, at `open` and every 5 seconds; no session without a policy | A real boundary |
+| ant-queen, the gateway | The session token runs the person's own models, limits, budget and connectors | A real boundary |
+| Codex on the worker | The sandbox, approvals, network, web search and command rules from the policy, set at launch; overrides from the window removed; each thread checked when it opens | Enforced by company-installed software on a company machine; **not** a boundary against someone who replaces the program |
+| ant-queen, audit | Every open, refusal and close, with person and worker; every model call, with the worker | Detects, does not prevent |
 
-The effective permission travels with the session as a document:
+A change to the person's policy (a publish, a role, the agent role, the worker's instructions) ends their sessions
+on the worker at once for admin changes and at their next request otherwise; they open the worker again under the
+new one. The policy is not signed: it comes over the worker's own authenticated link.
 
-```json
-{ "version": 17, "issuedAt": "...", "expiresAt": "...", "person": "sub", "worker": "wk_01",
-  "from": {"userRoles": ["deployer"], "viaAccess": true, "agentRole": "build-server"},
-  "tools": ["read_file","grep","glob"], "rules": {"deny": ["write(**/.env)"], "allow": []},
-  "paths": ["/srv/build"], "networkHosts": [], "skills": ["report-*"], "createSkills": false,
-  "mode": {"default": "default", "max": "default"}, "alwaysAsk": ["shell"],
-  "limits": {"maxSteps": 50}, "instructions": "..." }
-```
-
-signed with a queen key (Ed25519; the agent holds only the public key). The agent accepts nothing unsigned,
-expired or for another worker, and re-asks queen at expiry (short, e.g. 15 minutes), so a role change or a
-revoked person takes effect without restarting anything. `permissions/updated` pushes a new document
-mid-session; closing the channel is the kill switch.
-
-In ant-drones' own engine the same document comes from `GET /v1/client-config` (extended): for a person
-working on their own computer there is no worker and no agent role, so it is the person's user roles alone,
-applied as a **ceiling** (see the open question below).
+On a person's own computer ant-drones gets the same Codex policy from `GET /v1/client-config`, without an agent role.
 
 ## Skills
 
@@ -287,18 +284,6 @@ and `workers.agent_role` an *agent* role, checked in Go when saved and by a trig
   `role.default_set`, `role.default_applied` (how many people), `worker.enroll`, `worker.revoke`,
   `worker.access_grant` and `worker.access_revoke` (with the attached role), `worker.command` (person,
   worker, role versions, outcome), `worker.approval`, `worker.refused`.
-
-## What changes in ant-core / ant-engine
-
-- `EffectivePermission` (serde struct) plus `apply(&mut Agent, &mut ToolRegistry, &mut SkillLibrary)`: the
-  one place a document becomes tools, rules, mode and skills.
-- `ToolRegistry::retain(names)` and `SkillLibrary::restrict(globs)`; the permission policy gains a path
-  allow-list and a host allow-list.
-- The document reaches the engine through `Backend::assignment`, which already hands the engine its client
-  and rules: ant-drones' backend fetches it from `/v1/client-config`, an ant-worker's from the session
-  grant. Signature verification sits behind a trait, so ant-core does not depend on any crypto crate by
-  default.
-- Without a document the CLI behaves as it does today; a worker without one runs the `locked` agent role.
 
 ## Plan: one Role for tools, models and the console
 
@@ -384,14 +369,13 @@ checks that every person keeps what they had.
 
 ## Rollout
 
-1. Document + `EffectivePermission` in ant-core with a local-file source; CLI can load one (testable alone).
-2. Queen: tables, validation, resolve (user role ∩ agent role), preview endpoint, Admin UI, the default role
-   and its provisioning hook at first sign-in; no worker yet. ant-drones' engine takes its user role from
-   `client-config`.
-3. Worker: enrol, fetch and verify the document, apply it; start with one agent role (`locked`) and one
-   user role.
-4. Company skills distribution.
-5. Live updates (`permissions/updated`) and expiry/refresh.
+1. ~~Document in ant-core~~: dropped with ant-core; the Codex policy took its place (`codex-policy.md`).
+2. Queen: roles, tool sets, bindings, the default role, preview, Admin UI. **Done.** ant-drones takes its Codex
+   policy from `client-config`.
+3. Worker: enrol, receive the policy in `open`, apply it, the `locked` agent role, the session token and the
+   worker's instructions. **Done** (`worker-codex.md`).
+4. Company skills distribution. Not started.
+5. Live updates: done as "end the session and open it again" rather than a change inside a running Codex.
 
 ## Open questions
 
