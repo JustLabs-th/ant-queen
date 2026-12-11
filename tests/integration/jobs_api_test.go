@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // People make, run, pause and remove their own jobs for workers they may drive; Admins see and can pause or remove
@@ -92,11 +93,18 @@ func TestPeopleManageTheirJobsAndAreMailedAfterARun(t *testing.T) {
 	if run := lastRun(t, s, morning); run.Status != "worker_offline" {
 		t.Fatalf("run: %+v", run)
 	}
-	mu.Lock()
-	got := strings.Join(mailed, "\n")
-	mu.Unlock()
-	if got != `pat@example.test | Job "Morning" did not run: the worker was offline` {
-		t.Fatalf("mail: %q", got)
+	// The run is recorded first and mailed after, so wait for the mail.
+	want := `pat@example.test | Job "Morning" did not run: the worker was offline`
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		mu.Lock()
+		got := strings.Join(mailed, "\n")
+		mu.Unlock()
+		if got == want {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mail: %q", got)
+		}
 	}
 	if status, b4, _ := f.call("GET", "/v1/jobs/"+morning+"/runs", person, "", false); status != 200 || !strings.Contains(string(b4), `"status":"worker_offline"`) {
 		t.Fatalf("runs: %d %s", status, b4)
