@@ -64,19 +64,20 @@ restart ends a run in progress; it is recorded as `interrupted`, not retried.
 
 ### 4a. The run's policy
 
-`JobCodexPolicy(session, folder)` is a rule in `store`, a function of values: it takes the policy a session on that
+`JobCodexPolicy(session)` is a rule in `store`, a function of values: it takes the policy a session on that
 worker would get (the owner's, capped by the agent role, with the worker's instructions) and returns it with
-`approvals: never`, `sandbox: workspace-write`, commands on, and the run's folder as the thread's `cwd`, keeping the
+`approvals: never`, `sandbox: workspace-write` and commands on (the runner gives the thread the job's folder as `cwd`), keeping the
 company's command rules, the network setting and the instructions, and adds the **job rules**: `forbidden` command
 rules for deleting and discarding, which a person driving the worker would have been asked about:
 
 | Prefix | Why |
 |---|---|
-| `rm -r`, `rm -rf`, `rm -fr`, `rmdir`, `find … -delete` | Deletes folders |
+| `rm -r`, `rm -R`, `rm -rf`, `rm -fr`, `rmdir` | Deletes folders |
 | `git reset --hard`, `git clean`, `git checkout -- .`, `git restore .` | Throws work away |
 | `git push --force`, `git push -f`, `git branch -D` | Rewrites or removes history elsewhere |
 
-The table lives in one place in `store` (the job rules) and is tested there. These rules read the command text; they
+The table lives in one place in `store` (the job rules) and is tested there. A Codex rule matches the start of a
+command, so `find … -delete`, whose flag comes after the path, cannot be one. These rules read the command text; they
 are not a sandbox: a script that deletes files itself (`python clean.py`) is not caught, and on a Windows worker a
 PowerShell `Remove-Item` inside a script is not either. The workspace stays the real boundary.
 
