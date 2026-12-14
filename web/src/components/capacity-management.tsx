@@ -304,6 +304,7 @@ export function CapacityManagementPanel({
                     <label className="field">
                       Workload profile
                       <select
+                        aria-label="Workload profile"
                         value={selectedProfile}
                         disabled={busy}
                         onChange={(e) => {
@@ -378,7 +379,11 @@ export function CapacityManagementPanel({
               </p>
               <label className="field">
                 Compare workload profile
-                <select value={profileFilter} onChange={(e) => setProfileFilter(e.target.value)}>
+                <select
+                  aria-label="Compare workload profile"
+                  value={profileFilter}
+                  onChange={(e) => setProfileFilter(e.target.value)}
+                >
                   <option value="">All profiles</option>
                   {profiles.map((p) => (
                     <option key={p.id} value={p.id}>
