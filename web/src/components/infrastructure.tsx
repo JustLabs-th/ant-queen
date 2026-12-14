@@ -102,6 +102,7 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
         </p>
       </section>
       <ReplicaPanel generation={generation} owner={owner} />
+      <AnalyticsPanel generation={generation} />
       {snapshot.nodes.map((node) => (
         <section className="panel" key={node.id}>
           <h2>{node.id}</h2>
@@ -179,9 +180,11 @@ type Replica = {
   in_flight: number;
   can_start: boolean;
   can_stop: boolean;
+  benchmark_model?: string;
+  benchmarking?: boolean;
   error?: string;
 };
-type ReplicaAction = "resume" | "drain" | "start" | "stop";
+type ReplicaAction = "resume" | "drain" | "start" | "stop" | "benchmark";
 
 function ReplicaPanel({ generation, owner }: { generation: number; owner: boolean }) {
   const [replicas, setReplicas] = useState<Replica[]>([]);
@@ -235,12 +238,24 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
     ) {
       return;
     }
+    if (
+      action === "benchmark" &&
+      !window.confirm(
+        "Run three synthetic requests? The replica will be temporarily removed from routing.",
+      )
+    )
+      return;
     setBusy(true);
     setActionError("");
     try {
-      await api(`/infrastructure/replicas/${encodeURIComponent(replica.id)}/${action}`, {
-        method: "POST",
-      });
+      await api(
+        action === "benchmark"
+          ? `/infrastructure/benchmarks/${encodeURIComponent(replica.id)}`
+          : `/infrastructure/replicas/${encodeURIComponent(replica.id)}/${action}`,
+        {
+          method: "POST",
+        },
+      );
     } catch (e) {
       setActionError(String(e));
     } finally {
@@ -284,7 +299,8 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
           </h3>
           <p>
             {r.node} · {r.engine ?? "vllm"} · <strong>{r.state}</strong> ·{" "}
-            {r.ready ? "Engine ready" : "Engine not ready"} · {r.in_flight} in flight
+            {r.ready ? "Engine ready" : "Engine not ready"} · {r.in_flight} in flight{" "}
+            {r.benchmarking && " · Benchmarking"}
           </p>
           <p>Models: {r.models.length ? r.models.join(", ") : "None discovered"}</p>
           {r.capabilities && (
@@ -327,6 +343,21 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
               >
                 Resume
               </button>{" "}
+              {r.benchmark_model && (
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    r.state !== "active" ||
+                    !r.ready ||
+                    r.in_flight !== 0 ||
+                    r.capabilities?.idle_metrics !== true
+                  }
+                  onClick={() => void act(r, "benchmark")}
+                >
+                  Benchmark ({r.benchmark_model})
+                </button>
+              )}{" "}
               {r.can_start && (
                 <button
                   type="button"
@@ -355,5 +386,337 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
         </div>
       ))}
     </section>
+  );
+}
+
+type HistoryPoint = {
+  at: string;
+  status: string;
+  cpu_pct: number | null;
+  memory_pct: number | null;
+  gpu_pct: number | null;
+  temperature_c: number | null;
+  running_requests: number | null;
+  waiting_requests: number | null;
+  kv_cache_ratio: number | null;
+  generated_tokens_total: number | null;
+  in_flight: number | null;
+};
+type Series = { kind: "node" | "replica"; id: string };
+type InfraAlert = {
+  series: Series;
+  rule: string;
+  message: string;
+  state: string;
+  updated: string;
+  since: string;
+};
+type Bench = {
+  replica: string;
+  engine: string;
+  model: string;
+  state: string;
+  started_at: string;
+  error?: string;
+  samples: {
+    latency_ms: number;
+    first_output_ms: number | null;
+    output_tokens: number | null;
+    tokens_per_second: number | null;
+    error?: string;
+  }[];
+};
+type Analytics = {
+  enabled: boolean;
+  benchmark_enabled: boolean;
+  persistent: boolean;
+  storage_error?: string;
+  series: Series[];
+  alerts: InfraAlert[];
+  benchmarks: Bench[];
+};
+type Metric = Exclude<keyof HistoryPoint, "at" | "status">;
+const metrics: { key: Metric; label: string; unit: string }[] = [
+  { key: "cpu_pct", label: "CPU utilization", unit: "%" },
+  { key: "memory_pct", label: "Memory utilization", unit: "%" },
+  { key: "gpu_pct", label: "Peak GPU utilization", unit: "%" },
+  { key: "temperature_c", label: "Peak GPU temperature", unit: " °C" },
+  { key: "running_requests", label: "Engine running requests", unit: "" },
+  { key: "waiting_requests", label: "Engine waiting requests", unit: "" },
+  { key: "kv_cache_ratio", label: "KV cache", unit: "%" },
+  { key: "generated_tokens_total", label: "Generated tokens (cumulative)", unit: "" },
+  { key: "in_flight", label: "Queen in-flight requests", unit: "" },
+];
+
+function AnalyticsPanel({ generation }: { generation: number }) {
+  const [data, setData] = useState<Analytics | null>(null);
+  const [error, setError] = useState("");
+  const [series, setSeries] = useState("");
+  const [metric, setMetric] = useState<Metric>("gpu_pct");
+  const [points, setPoints] = useState<HistoryPoint[]>([]);
+  const [historyError, setHistoryError] = useState("");
+  const selected = data?.series.find((s) => `${s.kind}/${s.id}` === series) ?? data?.series[0];
+  const key = selected ? `${selected.kind}/${selected.id}` : "";
+  useEffect(() => {
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll() {
+      try {
+        const result = await api<Analytics>("/infrastructure/analytics", { signal: c.signal });
+        if (!c.signal.aborted) {
+          setData(result);
+          setError("");
+        }
+      } catch (e) {
+        if (!c.signal.aborted) {
+          setData(null);
+          setError(String(e));
+        }
+      }
+      if (!c.signal.aborted) timer = setTimeout(poll, 5000);
+    }
+    void poll();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [generation]);
+  useEffect(() => {
+    const c = new AbortController();
+    setPoints([]);
+    setHistoryError("");
+    if (!key) return () => c.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll() {
+      try {
+        const [kind, id] = key.split("/");
+        const result = await api<HistoryPoint[]>(
+          `/infrastructure/history/${kind}/${encodeURIComponent(id)}`,
+          { signal: c.signal },
+        );
+        if (!c.signal.aborted) {
+          setPoints(result);
+          setHistoryError("");
+        }
+      } catch (e) {
+        if (!c.signal.aborted) {
+          setPoints([]);
+          setHistoryError(String(e));
+        }
+      }
+      if (!c.signal.aborted) timer = setTimeout(poll, 30000);
+    }
+    void poll();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [key, generation]);
+  if (error)
+    return (
+      <section className="panel">
+        <h2>Infrastructure analytics</h2>
+        <p role="alert">{error}</p>
+      </section>
+    );
+  if (!data?.enabled)
+    return (
+      <section className="panel">
+        <h2>Infrastructure analytics</h2>
+        <p>
+          {data
+            ? "Disabled — enable analytics in the controller configuration."
+            : "Loading analytics…"}
+        </p>
+      </section>
+    );
+  const options =
+    selected?.kind === "node"
+      ? metrics.filter((m) => m.key !== "in_flight")
+      : metrics.filter(
+          (m) => !["cpu_pct", "memory_pct", "gpu_pct", "temperature_c"].includes(m.key),
+        );
+  const activeMetric = options.find((m) => m.key === metric) ?? options[0];
+  return (
+    <section className="panel" aria-label="Infrastructure analytics">
+      <h2>Historical metrics</h2>
+      <p>
+        24-hour retention · 1 minute samples ·{" "}
+        {data.persistent ? "Local file persistence" : "In-memory history"}
+      </p>
+      {data.storage_error && (
+        <p role="alert" className="error">
+          {data.storage_error}
+        </p>
+      )}
+      <label>
+        Series{" "}
+        <select value={key} onChange={(e) => setSeries(e.target.value)}>
+          {data.series.map((s) => (
+            <option key={`${s.kind}/${s.id}`} value={`${s.kind}/${s.id}`}>
+              {s.kind}: {s.id}
+            </option>
+          ))}
+        </select>
+      </label>{" "}
+      {activeMetric && (
+        <label>
+          Metric{" "}
+          <select value={activeMetric.key} onChange={(e) => setMetric(e.target.value as Metric)}>
+            {options.map((m) => (
+              <option key={m.key} value={m.key}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {historyError && (
+        <p role="alert" className="error">
+          {historyError}
+        </p>
+      )}
+      {activeMetric && <HistoryChart points={points} metric={activeMetric} />}
+      <h2>Alerts</h2>
+      <p>
+        {data.alerts.filter((a) => a.state === "firing").length} active · Thresholds require two
+        consecutive samples.
+      </p>
+      {data.alerts.length === 0 ? (
+        <p>No alerts.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Resource</th>
+              <th>Alert</th>
+              <th>State</th>
+              <th>Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.alerts.map((a) => (
+              <tr key={`${a.series.kind}/${a.series.id}/${a.rule}/${a.since}`}>
+                <td>{a.series.id}</td>
+                <td>{a.message}</td>
+                <td>{a.state}</td>
+                <td>{new Date(a.updated).toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <h2>Benchmarks</h2>
+      <p>
+        {data.benchmark_enabled
+          ? "Owner-only synthetic benchmark; run from an opted-in replica."
+          : "Benchmark disabled by operator."}
+      </p>
+      {data.benchmarks.length === 0 && <p>No benchmark results.</p>}
+      {data.benchmarks.map((b) => (
+        <div key={b.started_at}>
+          <h3>
+            {b.replica} · {b.engine} · {b.state}
+          </h3>
+          <p>
+            {b.model} · {new Date(b.started_at).toLocaleString()}
+          </p>
+          {b.error && (
+            <p role="alert" className="error">
+              {b.error}
+            </p>
+          )}
+          {b.samples.length > 0 && (
+            <table>
+              <thead>
+                <tr>
+                  <th>Sample</th>
+                  <th>Latency</th>
+                  <th>First output</th>
+                  <th>Output tokens</th>
+                  <th>Tokens/s (total time)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {b.samples.map((s, i) => (
+                  <tr key={i}>
+                    <td>
+                      {i + 1}
+                      {s.error ? " (failed)" : ""}
+                    </td>
+                    <td>{number(s.latency_ms, " ms")}</td>
+                    <td>{number(s.first_output_ms, " ms")}</td>
+                    <td>{number(s.output_tokens)}</td>
+                    <td>{number(s.tokens_per_second)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function HistoryChart({
+  points,
+  metric,
+}: {
+  points: HistoryPoint[];
+  metric: { key: Metric; label: string; unit: string };
+}) {
+  const values = points.map((p) =>
+    p[metric.key] == null
+      ? null
+      : Number(p[metric.key]) * (metric.key === "kv_cache_ratio" ? 100 : 1),
+  );
+  const known = values.filter((v): v is number => v !== null);
+  if (!known.length) return <p>No metric samples available yet.</p>;
+  const max = Math.max(1, ...known);
+  const start = Date.parse(points[0].at),
+    end = Date.parse(points[points.length - 1].at);
+  const coords = values.map((value, i) =>
+    value === null
+      ? null
+      : [
+          20 + (560 * (Date.parse(points[i].at) - start)) / Math.max(1, end - start),
+          150 - (130 * value) / max,
+        ],
+  );
+  let path = "",
+    previous = false;
+  coords.forEach((p, i) => {
+    if (i > 0 && Date.parse(points[i].at) - Date.parse(points[i - 1].at) > 120000) previous = false;
+    if (p) {
+      path += `${previous ? "L" : "M"}${p[0]},${p[1]} `;
+      previous = true;
+    } else previous = false;
+  });
+  return (
+    <div>
+      <p>
+        {metric.label} · Latest: {number(values[values.length - 1], metric.unit)} · Peak:{" "}
+        {number(Math.max(...known), metric.unit)}
+      </p>
+      <svg
+        viewBox="0 0 600 170"
+        role="img"
+        aria-label={`${metric.label} over time`}
+        style={{ width: "100%", maxHeight: 220 }}
+      >
+        <path d="M20 20 V150 H580" stroke="currentColor" opacity={0.3} fill="none" />
+        <path d={path} stroke="currentColor" strokeWidth={2} fill="none" />
+        {coords.map((p, i) =>
+          p && (i === 0 || !coords[i - 1]) && (i === coords.length - 1 || !coords[i + 1]) ? (
+            <circle key={i} cx={p[0]} cy={p[1]} r={3} fill="currentColor" />
+          ) : null,
+        )}
+      </svg>
+      <p>
+        {new Date(start).toLocaleString()} — {new Date(end).toLocaleString()} · {known.length}{" "}
+        readings; missing values are gaps.
+      </p>
+    </div>
   );
 }

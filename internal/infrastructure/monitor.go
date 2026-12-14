@@ -38,6 +38,7 @@ type Config struct {
 	KnownHosts string `json:"known_hosts"`
 	Nodes []Node `json:"nodes"`
 	Replicas []ReplicaConfig `json:"replicas,omitempty"`
+	Analytics *AnalyticsConfig `json:"analytics,omitempty"`
 }
 
 var nodeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -81,6 +82,7 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 	if err := validateReplicas(c); err != nil { return c, err }
+	if err := c.Analytics.defaults(); err != nil { return c, err }
 	return c, nil
 }
 

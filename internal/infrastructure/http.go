@@ -10,7 +10,9 @@ import (
 
 // Handler exposes distinct management and inference credentials. No management
 // credential is accepted for inference, and vice versa.
-func Handler(c *Collector, f *Fleet, managementToken, routingToken string) http.Handler {
+func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analytics ...*Analytics) http.Handler {
+	a, _ := NewAnalytics(Config{})
+	if len(analytics)>0 && analytics[0]!=nil { a=analytics[0] }
 	mux := http.NewServeMux()
 	authorize := func(token string, h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +46,20 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string) http.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
+	}))
+	mux.HandleFunc("GET /analytics", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w,a.View())
+	}))
+	mux.HandleFunc("GET /history/{kind}/{id}", authorize(managementToken, func(w http.ResponseWriter,r *http.Request) {
+		points,ok:=a.History(r.PathValue("kind"),r.PathValue("id"))
+		if !ok { http.Error(w,"unknown history series",404); return }
+		writeJSON(w,points)
+	}))
+	mux.HandleFunc("POST /benchmarks/{id}", authorize(managementToken, func(w http.ResponseWriter,r *http.Request) {
+		if err:=a.StartBenchmark(f,r.PathValue("id")); err!=nil { http.Error(w,err.Error(),409); return }
+		w.Header().Set("Content-Type","application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted":true})
 	}))
 	if routingToken != managementToken {
 		mux.HandleFunc("POST /pools/{pool}/v1/chat/completions", authorize(routingToken, func(w http.ResponseWriter, r *http.Request) {

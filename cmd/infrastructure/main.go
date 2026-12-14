@@ -38,10 +38,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	analytics, err := infrastructure.NewAnalytics(config)
+	if err != nil { log.Fatal(err) }
+	go analytics.Run(ctx, collector, fleet)
 	go collector.Run(ctx)
 	go fleet.Run(ctx)
 	server := &http.Server{
-		Addr: *listen, Handler: infrastructure.Handler(collector, fleet, token, routingToken),
+		Addr: *listen, Handler: infrastructure.Handler(collector, fleet, token, routingToken, analytics),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second,
 		// SSE generation may last minutes. Route has its own request deadline.
 	}

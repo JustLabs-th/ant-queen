@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -130,4 +131,29 @@ func infrastructureControlProxy(w http.ResponseWriter, r *http.Request, route st
 		return
 	}
 	http.Error(w, "infrastructure collector unavailable", http.StatusBadGateway)
+}
+
+var infrastructureID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+
+func infrastructureAnalytics(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("QUEEN_INFRASTRUCTURE_URL")=="" {
+		respond(w,infrastructure.AnalyticsView{Series:[]infrastructure.Series{},Alerts:[]infrastructure.Alert{},Benchmarks:[]infrastructure.Benchmark{}})
+		return
+	}
+	infrastructureControlProxy(w,r,"/analytics")
+}
+
+func infrastructureHistory(w http.ResponseWriter, r *http.Request) {
+	kind,id:=chi.URLParam(r,"kind"),chi.URLParam(r,"id")
+	if (kind!="node" && kind!="replica") || !infrastructureID.MatchString(id) {
+		http.Error(w,"invalid history series",400); return
+	}
+	infrastructureControlProxy(w,r,"/history/"+kind+"/"+id)
+}
+
+func (a *Admin) infrastructureBenchmark(w http.ResponseWriter,r *http.Request) {
+	id:=chi.URLParam(r,"id")
+	if !infrastructureID.MatchString(id) { http.Error(w,"invalid replica",400); return }
+	if !a.audit(w,r,"infrastructure.benchmark",id) { return }
+	infrastructureControlProxy(w,r,"/benchmarks/"+id)
 }

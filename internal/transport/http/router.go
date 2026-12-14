@@ -181,6 +181,8 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/infrastructure/nodes", infrastructureHandler())
 			r.Get("/infrastructure/replicas", infrastructureReplicas())
 			r.Get("/infrastructure/engines", infrastructureEngines())
+			r.Get("/infrastructure/analytics", infrastructureAnalytics)
+			r.Get("/infrastructure/history/{kind}/{id}", infrastructureHistory)
 			r.Get("/worker-access", a.WorkerAccess)
 			r.Delete("/worker-access/{id}", a.rechecking(a.RevokeWorkerAccess))
 			r.Put("/workers/{id}/instructions", a.rechecking(a.PutWorkerInstructions))
@@ -190,6 +192,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Group(func(r chi.Router) {
 				r.Use(identity.Owner)
 				r.Post("/infrastructure/replicas/{id}/{action}", a.infrastructureAction)
+				r.Post("/infrastructure/benchmarks/{id}", a.infrastructureBenchmark)
 				r.Get("/settings/drones-policy-preview", a.DronesPolicyPreview)
 				r.Put("/settings/drones-policy-draft", a.PutDronesPolicyDraft)
 				r.Post("/settings/drones-policy-draft/review", a.ConfirmDronesPolicyDraft)

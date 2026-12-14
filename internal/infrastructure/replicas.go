@@ -32,6 +32,7 @@ type ReplicaConfig struct {
 	APIKeyEnv  string `json:"api_key_env,omitempty"`
 	Start      string `json:"start_script,omitempty"`
 	Stop       string `json:"stop_script,omitempty"`
+	BenchmarkModel string `json:"benchmark_model,omitempty"`
 }
 
 var scriptPath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`)
@@ -52,6 +53,7 @@ func validateReplicas(c Config) error {
 			return fmt.Errorf("invalid replica id, pool or node: %q", r.ID)
 		}
 		ids[r.ID] = true
+		if len(r.BenchmarkModel)>512 { return fmt.Errorf("invalid benchmark model for %s",r.ID) }
 		if !engines.Valid(replicaEngine(n, r)) { return fmt.Errorf("unknown engine for replica %s", r.ID) }
 		u, err := Origin(replicaOrigin(n, r))
 		if err != nil {
@@ -107,6 +109,8 @@ type ReplicaView struct {
 	InFlight   int       `json:"in_flight"`
 	CanStart   bool      `json:"can_start"`
 	CanStop    bool      `json:"can_stop"`
+	BenchmarkModel string `json:"benchmark_model,omitempty"`
+	Benchmarking bool `json:"benchmarking"`
 	Error      string    `json:"error,omitempty"`
 }
 
@@ -165,6 +169,8 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 				return nil, fmt.Errorf("missing engine credential for replica %s", spec.ID)
 			}
 		}
+		benchmarkModel := ""
+		if c.Analytics != nil && c.Analytics.Benchmark { benchmarkModel = spec.BenchmarkModel }
 		adapter, err := engines.New(replicaEngine(n, spec), u, key, f.probe)
 		if err != nil { return nil, err }
 		// Fail closed after a restart. An operator must explicitly resume an
@@ -172,7 +178,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		f.replicas = append(f.replicas, &replica{
 			spec: spec, node: n, origin: u, key: key, adapter:adapter,
 			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
-				State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != ""},
+				State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != "", BenchmarkModel:benchmarkModel},
 		})
 	}
 	return f, nil
@@ -257,7 +263,7 @@ func (f *Fleet) admit(pool, model string) *replica {
 	var best *replica
 	for _, r := range f.replicas {
 		v := r.view
-		if v.Pool != pool || v.State != "active" || !ready(v, time.Now()) {
+		if v.Pool != pool || v.State != "active" || v.Benchmarking || !ready(v, time.Now()) {
 			continue
 		}
 		found := false
