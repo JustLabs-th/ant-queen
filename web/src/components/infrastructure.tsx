@@ -10,6 +10,21 @@ type GPU = {
   memory_total_mib: number | null;
   memory_used_mib: number | null;
 };
+type Capabilities = {
+  health: boolean;
+  discovery: boolean;
+  metrics: boolean;
+  idle_metrics: boolean;
+  kv_cache: boolean;
+  generated_tokens: boolean;
+};
+type EngineMetrics = {
+  running_requests: number | null;
+  waiting_requests: number | null;
+  kv_cache_ratio: number | null;
+  generated_tokens_total: number | null;
+};
+type EngineDescriptor = { name: string; protocol: string; metric_contract: boolean };
 type NodeSample = {
   id: string;
   kind: "gb10" | "nvidia";
@@ -21,6 +36,8 @@ type NodeSample = {
   gpus: GPU[];
   engine?: {
     status: string;
+    type?: string;
+    capabilities?: Capabilities;
     running_requests: number | null;
     waiting_requests: number | null;
     kv_cache_ratio: number | null;
@@ -128,7 +145,9 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
           )}
           {node.engine && (
             <>
-              <h3>vLLM — {node.engine.status}</h3>
+              <h3>
+                {node.engine.type ?? "vllm"} — {node.engine.status}
+              </h3>
               <p>
                 Running: {number(node.engine.running_requests)} · Waiting:{" "}
                 {number(node.engine.waiting_requests)} · KV cache:{" "}
@@ -150,6 +169,9 @@ type Replica = {
   id: string;
   node: string;
   pool: string;
+  engine?: string;
+  capabilities?: Capabilities;
+  metrics?: EngineMetrics;
   state: string;
   ready: boolean;
   models: string[];
@@ -163,6 +185,18 @@ type ReplicaAction = "resume" | "drain" | "start" | "stop";
 
 function ReplicaPanel({ generation, owner }: { generation: number; owner: boolean }) {
   const [replicas, setReplicas] = useState<Replica[]>([]);
+  const [registry, setRegistry] = useState<EngineDescriptor[]>([]);
+  useEffect(() => {
+    const c = new AbortController();
+    void api<EngineDescriptor[]>("/infrastructure/engines", { signal: c.signal })
+      .then((data) => {
+        if (!c.signal.aborted) setRegistry(data);
+      })
+      .catch(() => {
+        if (!c.signal.aborted) setRegistry([]);
+      });
+    return () => c.abort();
+  }, [generation]);
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -218,6 +252,14 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
   return (
     <section className="panel" aria-label="Model replicas">
       <h2>Model replicas</h2>
+      {registry.length > 0 && (
+        <p>
+          Engine adapters:{" "}
+          {registry
+            .map((e) => e.name + (e.metric_contract ? "" : " (health and discovery only)"))
+            .join(" · ")}
+        </p>
+      )}
       <p>
         Discovered model IDs are matched exactly. Draining blocks new requests without interrupting
         active streams.
@@ -241,10 +283,29 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
             {r.id} · {r.pool}
           </h3>
           <p>
-            {r.node} · <strong>{r.state}</strong> · {r.ready ? "Engine ready" : "Engine not ready"}{" "}
-            · {r.in_flight} in flight
+            {r.node} · {r.engine ?? "vllm"} · <strong>{r.state}</strong> ·{" "}
+            {r.ready ? "Engine ready" : "Engine not ready"} · {r.in_flight} in flight
           </p>
           <p>Models: {r.models.length ? r.models.join(", ") : "None discovered"}</p>
+          {r.capabilities && (
+            <p>
+              Detected: {r.capabilities.health ? "Health" : "No health"} ·{" "}
+              {r.capabilities.discovery ? "Discovery" : "No discovery"} ·{" "}
+              {r.capabilities.metrics ? "Metrics" : "No metrics"} ·{" "}
+              {r.capabilities.idle_metrics ? "Idle gauges available" : "Stop safety unavailable"}
+            </p>
+          )}
+          {r.metrics && (
+            <p>
+              Running: {number(r.metrics.running_requests)} · Waiting:{" "}
+              {number(r.metrics.waiting_requests)} · KV cache:{" "}
+              {number(
+                r.metrics.kv_cache_ratio == null ? null : r.metrics.kv_cache_ratio * 100,
+                "%",
+              )}{" "}
+              · Generated tokens: {number(r.metrics.generated_tokens_total)}
+            </p>
+          )}
           {r.error && (
             <p role="alert" className="error">
               {r.error}
@@ -278,7 +339,12 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
               {r.can_stop && (
                 <button
                   type="button"
-                  disabled={busy || r.state !== "drained" || r.in_flight !== 0}
+                  disabled={
+                    busy ||
+                    r.state !== "drained" ||
+                    r.in_flight !== 0 ||
+                    r.capabilities?.idle_metrics === false
+                  }
                   onClick={() => void act(r, "stop")}
                 >
                   Stop

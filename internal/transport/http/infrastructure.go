@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"ant-queen/internal/infrastructure"
+	"ant-queen/internal/infrastructure/engines"
 )
 
 // The collector is optional and only this admin read endpoint can reach it. Neither clients nor
@@ -64,6 +65,16 @@ func infrastructureReplicas() http.HandlerFunc {
 			return
 		}
 		infrastructureControlProxy(w, r, "/replicas")
+	}
+}
+
+func infrastructureEngines() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("QUEEN_INFRASTRUCTURE_URL") == "" {
+			respond(w, []engines.Descriptor{})
+			return
+		}
+		infrastructureControlProxy(w, r, "/engines")
 	}
 }
 

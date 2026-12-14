@@ -7,14 +7,18 @@
       "kind": "gb10",
       "host": "192.0.2.10",
       "user": "queen-infra",
-      "engine_url": "http://192.0.2.10:8000"
+      "engine_url": "http://192.0.2.10:8000",
+      "engine": "tensorfold",
+      "api_key_env": "SPARK_ENGINE_KEY"
     },
     {
       "id": "rtx-5090-01",
       "kind": "nvidia",
       "host": "192.0.2.11",
       "user": "queen-infra",
-      "engine_url": "http://192.0.2.11:8000"
+      "engine_url": "http://192.0.2.11:8000",
+      "engine": "vllm",
+      "api_key_env": "RTX_ENGINE_KEY"
     }
   ],
   "replicas": [
@@ -24,7 +28,8 @@
       "pool": "coding",
       "api_key_env": "SPARK_ENGINE_KEY",
       "start_script": "/opt/queen/bin/start-coding",
-      "stop_script": "/opt/queen/bin/stop-coding"
+      "stop_script": "/opt/queen/bin/stop-coding",
+      "engine": "tensorfold"
     },
     {
       "id": "coding-5090",
@@ -32,7 +37,8 @@
       "pool": "coding",
       "api_key_env": "RTX_ENGINE_KEY",
       "start_script": "/opt/queen/bin/start-coding",
-      "stop_script": "/opt/queen/bin/stop-coding"
+      "stop_script": "/opt/queen/bin/stop-coding",
+      "engine": "vllm"
     }
   ]
 }

@@ -4,6 +4,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+
+	"ant-queen/internal/infrastructure/engines"
 )
 
 // Handler exposes distinct management and inference credentials. No management
@@ -26,6 +28,9 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string) http.
 	}
 	mux.HandleFunc("GET /nodes", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, c.Snapshot())
+	}))
+	mux.HandleFunc("GET /engines", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, engines.Registry())
 	}))
 	mux.HandleFunc("GET /replicas", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Views())

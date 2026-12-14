@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ant-queen/internal/infrastructure/engines"
 )
 
 type Node struct {
@@ -26,7 +28,9 @@ type Node struct {
 	Kind string `json:"kind"` // gb10 (unified memory) or nvidia (discrete GPU)
 	Host string `json:"host"`
 	User string `json:"user"`
-	EngineURL string `json:"engine_url,omitempty"` // vLLM server origin, without /v1
+	EngineURL string `json:"engine_url,omitempty"` // server origin, without /v1
+	EngineType string `json:"engine,omitempty"`
+	APIKeyEnv string `json:"api_key_env,omitempty"`
 }
 
 type Config struct {
@@ -69,6 +73,9 @@ func LoadConfig(path string) (Config, error) {
 			return c, fmt.Errorf("invalid or duplicate node: %q", n.ID)
 		}
 		seen[n.ID] = true
+		if !engines.Valid(n.EngineType) || (n.APIKeyEnv != "" && (!envName.MatchString(n.APIKeyEnv) || os.Getenv(n.APIKeyEnv) == "")) {
+			return c, fmt.Errorf("invalid engine or missing credential for node %s", n.ID)
+		}
 		if n.EngineURL != "" {
 			if _, err := Origin(n.EngineURL); err != nil { return c, fmt.Errorf("invalid engine origin for %s", n.ID) }
 		}
@@ -88,6 +95,8 @@ type GPU struct {
 
 type Engine struct {
 	Status string `json:"status"`
+	Type string `json:"type,omitempty"`
+	Capabilities engines.Capabilities `json:"capabilities"`
 	Running *float64 `json:"running_requests"`
 	Waiting *float64 `json:"waiting_requests"`
 	KVCache *float64 `json:"kv_cache_ratio"`
@@ -199,51 +208,30 @@ func Client(timeout time.Duration) *http.Client {
 	}
 }
 
-// ProbeEngine only accesses fixed paths at operator-configured origins.
+// ProbeEngine preserves the original vLLM monitoring API.
 func ProbeEngine(ctx context.Context, client *http.Client, raw string) *Engine {
+	return probeEngine(ctx, client, raw, "", "")
+}
+
+func probeEngine(ctx context.Context, client *http.Client, raw, kind, key string) *Engine {
+	e := &Engine{Status:"unavailable", Type:engines.Name(kind)}
 	u, err := Origin(raw)
-	e := &Engine{Status:"unavailable"}
 	if err != nil { return e }
-	get := func(path string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String()+path, nil)
-		if err != nil { return nil, err }
-		return client.Do(req)
-	}
-	res, err := get("/health")
-	if err != nil { return e }
-	res.Body.Close()
-	if res.StatusCode != http.StatusOK { return e }
+	a, err := engines.New(kind, u, key, client)
+	if err != nil || a.Health(ctx) != nil { return e }
 	e.Status = "ready"
-	res, err = get("/metrics")
-	if err != nil { return e }
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusOK {
-		body, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
-		if err == nil { ParseEngineMetrics(e, string(body)) }
+	e.Capabilities.Health = true
+	if m, err := a.Metrics(ctx); err == nil {
+		e.Capabilities.Observe(m)
+		e.Running, e.Waiting, e.KVCache, e.GeneratedTokens = m.Running, m.Waiting, m.KVCache, m.GeneratedTokens
 	}
 	return e
 }
 
+// ParseEngineMetrics is retained for callers of the original vLLM parser.
 func ParseEngineMetrics(e *Engine, body string) {
-	// Sum replica/model label series for request gauges and token counters; cache utilization uses max.
-	for _, line := range strings.Split(body, "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 || strings.HasPrefix(f[0], "#") { continue }
-		name := strings.SplitN(f[0], "{", 2)[0]
-		v := number(f[1])
-		if v == nil { continue }
-		var dest **float64
-		switch name {
-		case "vllm:num_requests_running": dest = &e.Running
-		case "vllm:num_requests_waiting": dest = &e.Waiting
-		case "vllm:generation_tokens_total": dest = &e.GeneratedTokens
-		case "vllm:kv_cache_usage_perc":
-			if *v <= 1 && (e.KVCache == nil || *v > *e.KVCache) { e.KVCache = v }
-			continue
-		default: continue
-		}
-		if *dest != nil { *v += **dest }
-		*dest = v
+	if m, err := engines.Parse("vllm", body); err == nil {
+		e.Running, e.Waiting, e.KVCache, e.GeneratedTokens = m.Running, m.Waiting, m.KVCache, m.GeneratedTokens
 	}
 }
 
@@ -297,7 +285,7 @@ func (c *Collector) collect(ctx context.Context, n Node) Sample {
 	var out boundOutput
 	cmd.Stdout = &out
 	if err := cmd.Run(); err == nil { s = ParseSample(n, out.String(), time.Now().UTC()) }
-	if n.EngineURL != "" { s.Engine = ProbeEngine(ctx, c.Client, n.EngineURL) }
+	if n.EngineURL != "" { s.Engine = probeEngine(ctx, c.Client, n.EngineURL, n.EngineType, os.Getenv(n.APIKeyEnv)) }
 	return s
 }
 

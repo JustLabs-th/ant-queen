@@ -239,6 +239,8 @@ func TestReplicaCredentialsAndValidation(t *testing.T) {
 		}
 	}
 	check("GET", "/replicas", routing, 401)
+	check("GET", "/engines", routing, 401)
+	check("GET", "/engines", management, 200)
 	check("POST", "/replicas/r0/resume", routing, 401)
 	check("POST", "/pools/pool/v1/chat/completions", management, 401)
 	check("GET", "/replicas", management, 200)
@@ -286,4 +288,54 @@ func TestReplicaStopWithoutMetricsRefused(t *testing.T) {
 	if runs.Load() != 0 || f.Views()[0].Error == "" {
 		t.Fatal("missing engine metrics must refuse stop")
 	}
+}
+
+func TestMultiEngineFleet(t *testing.T) {
+	t.Setenv("TEST_ENGINE_KEY", "engine-secret")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := Config{}
+	names := []string{"vllm","tensorfold","sglang","llama.cpp","openai"}
+	gauges := []string{
+		"vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n",
+		"tensorfold:requests_running 0\ntensorfold:requests_waiting 0\n",
+		"sglang:num_running_reqs 0\nsglang:num_queue_reqs 0\n",
+		"llamacpp:requests_processing 0\nllamacpp:requests_deferred 0\n",
+		"vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n",
+	}
+	for i, kind := range names {
+		s := testEngine(t,"qwen",func(w http.ResponseWriter,r *http.Request){ fmt.Fprint(w,kind) },func()string{return gauges[i]})
+		id:=fmt.Sprintf("r%d",i)
+		c.Nodes=append(c.Nodes,Node{ID:id, EngineURL:s.URL, EngineType:kind, APIKeyEnv:"TEST_ENGINE_KEY"})
+		c.Replicas=append(c.Replicas,ReplicaConfig{ID:id,Node:id,Pool:"pool",Stop:"/opt/stop"})
+	}
+	f,err:=NewFleet(ctx,c)
+	if err!=nil { t.Fatal(err) }
+	for i,r := range f.replicas {
+		f.poll(ctx,r)
+		v:=f.Views()[i]
+		if !v.Ready || v.Engine!=names[i] || v.Capabilities.Idle!=(i<4) || f.idle(ctx,r)!=(i<4) { t.Fatalf("incorrect capability: %+v",v) }
+		action(t,f,r.view.ID,"resume",200)
+	}
+	for _,kind:=range names {
+		w:=httptest.NewRecorder()
+		f.Route(w,httptest.NewRequest("POST","/",strings.NewReader(`{"model":"qwen"}`)),"pool")
+		if w.Code!=200 || w.Body.String()!=kind { t.Fatalf("wrong route: %d %s",w.Code,w.Body.String()) }
+	}
+	// A generic engine with vLLM-shaped metrics still cannot authorize stop.
+	action(t,f,"r4","drain",200)
+	var calls atomic.Int32
+	f.run=func(context.Context,Node,string)error{calls.Add(1);return nil}
+	action(t,f,"r4","stop",202)
+	deadline:=time.Now().Add(2*time.Second)
+	for time.Now().Before(deadline) && f.Views()[4].State!="drained" { time.Sleep(10*time.Millisecond) }
+	if v:=f.Views()[4]; v.State!="drained" || v.Error=="" || calls.Load()!=0 { t.Fatalf("generic stop was not refused: %+v",v) }
+}
+
+func TestEngineOverrideDoesNotInheritCredential(t *testing.T) {
+	n:=Node{EngineType:"tensorfold", APIKeyEnv:"NODE_KEY", EngineURL:"http://node:8000"}
+	r:=ReplicaConfig{EngineURL:"http://other:8000",EngineType:"sglang"}
+	if replicaEngine(n,r)!="sglang" || replicaKeyEnv(n,r)!="" { t.Fatal("override inherited wrong credential") }
+	r=ReplicaConfig{}
+	if replicaEngine(n,r)!="tensorfold" || replicaKeyEnv(n,r)!="NODE_KEY" { t.Fatal("node defaults not inherited") }
 }

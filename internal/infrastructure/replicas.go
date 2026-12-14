@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ant-queen/internal/infrastructure/engines"
 )
 
 // ReplicaConfig is operator-owned. One engine belongs to one pool; never put the same
@@ -26,6 +28,7 @@ type ReplicaConfig struct {
 	Node       string `json:"node"`
 	Pool       string `json:"pool"`
 	EngineURL  string `json:"engine_url,omitempty"`
+	EngineType string `json:"engine,omitempty"`
 	APIKeyEnv  string `json:"api_key_env,omitempty"`
 	Start      string `json:"start_script,omitempty"`
 	Stop       string `json:"stop_script,omitempty"`
@@ -49,6 +52,7 @@ func validateReplicas(c Config) error {
 			return fmt.Errorf("invalid replica id, pool or node: %q", r.ID)
 		}
 		ids[r.ID] = true
+		if !engines.Valid(replicaEngine(n, r)) { return fmt.Errorf("unknown engine for replica %s", r.ID) }
 		u, err := Origin(replicaOrigin(n, r))
 		if err != nil {
 			return fmt.Errorf("invalid engine origin for replica %s", r.ID)
@@ -58,7 +62,7 @@ func validateReplicas(c Config) error {
 			return fmt.Errorf("duplicate engine origin for replica %s", r.ID)
 		}
 		origins[origin] = true
-		if r.APIKeyEnv != "" && !envName.MatchString(r.APIKeyEnv) {
+		if keyEnv := replicaKeyEnv(n, r); keyEnv != "" && !envName.MatchString(keyEnv) {
 			return fmt.Errorf("invalid api_key_env for replica %s", r.ID)
 		}
 		for _, script := range []string{r.Start, r.Stop} {
@@ -77,10 +81,25 @@ func replicaOrigin(n Node, r ReplicaConfig) string {
 	return n.EngineURL
 }
 
+func replicaEngine(n Node, r ReplicaConfig) string {
+	if r.EngineType != "" { return r.EngineType }
+	return engines.Name(n.EngineType)
+}
+
+func replicaKeyEnv(n Node, r ReplicaConfig) string {
+	if r.APIKeyEnv != "" { return r.APIKeyEnv }
+	// Do not send a node credential to a separately configured origin.
+	if r.EngineURL == "" { return n.APIKeyEnv }
+	return ""
+}
+
 type ReplicaView struct {
 	ID         string    `json:"id"`
 	Node       string    `json:"node"`
 	Pool       string    `json:"pool"`
+	Engine string `json:"engine"`
+	Capabilities engines.Capabilities `json:"capabilities"`
+	Metrics engines.Metrics `json:"metrics"`
 	State      string    `json:"state"`
 	Ready      bool      `json:"ready"`
 	Models     []string  `json:"models"`
@@ -97,6 +116,7 @@ type replica struct {
 	node   Node
 	origin *url.URL
 	key    string
+	adapter engines.Adapter
 	epoch  uint64
 	last   uint64
 }
@@ -139,17 +159,19 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		n := nodes[spec.Node]
 		u, _ := Origin(replicaOrigin(n, spec))
 		key := ""
-		if spec.APIKeyEnv != "" {
-			key = os.Getenv(spec.APIKeyEnv)
+		if keyEnv := replicaKeyEnv(n, spec); keyEnv != "" {
+			key = os.Getenv(keyEnv)
 			if key == "" {
 				return nil, fmt.Errorf("missing engine credential for replica %s", spec.ID)
 			}
 		}
+		adapter, err := engines.New(replicaEngine(n, spec), u, key, f.probe)
+		if err != nil { return nil, err }
 		// Fail closed after a restart. An operator must explicitly resume an
 		// existing engine or start a managed one before it accepts requests.
 		f.replicas = append(f.replicas, &replica{
-			spec: spec, node: n, origin: u, key: key,
-			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool,
+			spec: spec, node: n, origin: u, key: key, adapter:adapter,
+			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
 				State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != ""},
 		})
 	}
@@ -169,71 +191,44 @@ func (f *Fleet) Views() []ReplicaView {
 	for _, r := range f.replicas {
 		v := r.view
 		v.Ready = ready(v, time.Now())
+		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
+			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
+		}
 		v.Models = append([]string{}, v.Models...)
 		out = append(out, v)
 	}
 	return out
 }
 
-func (f *Fleet) get(ctx context.Context, r *replica, route string, max int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.origin.String()+route, nil)
-	if err != nil {
-		return nil, err
-	}
-	if r.key != "" {
-		req.Header.Set("Authorization", "Bearer "+r.key)
-	}
-	res, err := f.probe.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, errors.New("engine probe failed")
-	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, max+1))
-	if err != nil || int64(len(b)) > max {
-		return nil, errors.New("engine probe exceeded limit or failed")
-	}
-	return b, nil
-}
-
-func (f *Fleet) discover(ctx context.Context, r *replica) ([]string, bool) {
-	if _, err := f.get(ctx, r, "/health", 64<<10); err != nil {
-		return []string{}, false
-	}
-	b, err := f.get(ctx, r, "/v1/models", 1<<20)
-	if err != nil {
-		return []string{}, false
-	}
-	var list struct {
-		Data []struct{ ID string `json:"id"` } `json:"data"`
-	}
-	if json.Unmarshal(b, &list) != nil || len(list.Data) > 1024 {
-		return []string{}, false
-	}
-	ids := []string{}
-	seen := map[string]bool{}
-	for _, m := range list.Data {
-		if m.ID == "" || len(m.ID) > 512 || seen[m.ID] {
-			continue
-		}
-		seen[m.ID] = true
-		ids = append(ids, m.ID)
-	}
-	return ids, len(ids) > 0
-}
-
 func (f *Fleet) poll(ctx context.Context, r *replica) {
 	f.mu.Lock()
 	epoch := r.epoch
+	if r.view.State == "starting" || r.view.State == "stopping" {
+		f.mu.Unlock()
+		return
+	}
 	f.mu.Unlock()
-	models, ok := f.discover(ctx, r)
+	models := []string{}
+	caps := engines.Capabilities{}
+	metrics := engines.Metrics{}
+	// A single bounded probe cycle, not three unbounded calls.
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if r.adapter.Health(ctx) == nil {
+		caps.Health = true
+		if ids, err := r.adapter.Models(ctx); err == nil {
+			models, caps.Discovery = ids, true
+		}
+		if m, err := r.adapter.Metrics(ctx); err == nil {
+			metrics = m
+			caps.Observe(m)
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// Do not publish a result from before a lifecycle transition or failure.
 	if r.epoch == epoch {
-		r.view.Models, r.view.Ready, r.view.ObservedAt = models, ok, time.Now().UTC()
+		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, time.Now().UTC()
+		r.view.Capabilities, r.view.Metrics = caps, metrics
 	}
 }
 
@@ -301,6 +296,7 @@ func (f *Fleet) unhealthy(r *replica) {
 	defer f.mu.Unlock()
 	r.epoch++
 	r.view.Ready = false
+	r.view.Capabilities, r.view.Metrics = engines.Capabilities{}, engines.Metrics{}
 }
 
 // Route is reachable only from Queen's configured OpenAI provider. The service
@@ -416,6 +412,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 		}
 		r.epoch++
 		v.Ready, v.Error = false, ""
+		v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
 		go f.lifecycle(r, action, script)
 		return 202, nil
 	}
@@ -424,36 +421,8 @@ func (f *Fleet) Action(id, action string) (int, error) {
 }
 
 func (f *Fleet) idle(ctx context.Context, r *replica) bool {
-	b, err := f.get(ctx, r, "/metrics", 2<<20)
-	if err != nil {
-		return false
-	}
-	// Both complete request gauges must be present and all their series must
-	// report zero. Missing/malformed metrics fail closed, never imply zero.
-	var running, waiting bool
-	for _, line := range strings.Split(string(b), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
-			continue
-		}
-		name := strings.SplitN(fields[0], "{", 2)[0]
-		if name != "vllm:num_requests_running" && name != "vllm:num_requests_waiting" {
-			continue
-		}
-		if len(fields) != 2 {
-			return false
-		}
-		n := number(fields[1])
-		if n == nil || *n != 0 {
-			return false
-		}
-		if name == "vllm:num_requests_running" {
-			running = true
-		} else {
-			waiting = true
-		}
-	}
-	return running && waiting
+	m, err := r.adapter.Metrics(ctx)
+	return err == nil && m.Idle()
 }
 
 func (f *Fleet) lifecycle(r *replica, action, script string) {
@@ -484,6 +453,7 @@ func (f *Fleet) lifecycle(r *replica, action, script string) {
 	r.epoch++
 	r.view.Ready = false
 	r.view.Models = []string{}
+	r.view.Capabilities, r.view.Metrics = engines.Capabilities{}, engines.Metrics{}
 	r.view.Error = msg
 	r.view.State = "drained"
 	if msg == "" {
