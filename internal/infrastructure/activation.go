@@ -91,6 +91,7 @@ func (f *Fleet) activationMaintenance() bool {
 func (f *Fleet) activationBaseReason(r *replica) string {
 	v:=r.view
 	switch {
+	case f.rolloutOwned(r):return "canary rollout owns replica"
 	case !r.profile || !r.registered:return "registered dedicated deployment profile required"
 	case !placementLabel(v.BenchmarkModel,512) || v.BenchmarkModel!=r.spec.BenchmarkModel:return "enable analytics.benchmark and configure an exact benchmark_model for smoke testing"
 	case !activationEngineSupported(v.Engine):return "engine adapter cannot establish idle request metrics"
@@ -155,7 +156,7 @@ func (f *Fleet) activationTargetLocked(r *replica,now time.Time) ActivationTarge
 		case "activated":
 			// After production admission has opened, rollback only drains;
 			// an engine stop is a separate explicitly authorized operation.
-			t.CanRollback=!f.activationMaintenance() && v.State=="active"
+			t.CanRollback=!f.rolloutOwned(r) && !f.activationMaintenance() && v.State=="active"
 		}
 	}
 	return t
@@ -178,6 +179,7 @@ func (f *Fleet) ActivationAction(id,action string,req ActivationRequest)(Activat
 	var r *replica
 	for _,x:=range f.replicas {if x.profile && x.registered && x.view.ID==id {r=x;break}}
 	if r==nil {return ActivationTarget{},404,errors.New("registered profile not found")}
+	if f.rolloutOwned(r) {return ActivationTarget{},409,errors.New("canary rollout owns replica")}
 	if r.origin==nil || r.origin.String()!=req.ExpectedOrigin {return ActivationTarget{},409,errors.New("profile origin changed; refresh inventory")}
 	v:=&r.view
 	t:=f.activationTargetLocked(r,now)

@@ -167,6 +167,7 @@ type Fleet struct {
 	nodePressure map[string]nodeRoutingPressure
 	seq      uint64
 	maintenanceRuns []*MaintenanceRun
+	rollouts map[string]*RolloutRun
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -242,7 +243,7 @@ func (f *Fleet) Views() []ReplicaView {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
-		v.ActivationOwned=activationOwned(r)
+		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r)
 		v.Ready = ready(v, time.Now())
 		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -346,7 +347,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 		return
 	}
 	stream:=bytes.Equal(bytes.TrimSpace(in.Stream),[]byte("true"))
-	r := f.admitMode(pool, in.Model, stream)
+	r,rolloutTicket := f.admitModeTracked(pool, in.Model, stream)
 	if r == nil {
 		http.Error(w, "no ready replica for model", 503)
 		return
@@ -360,8 +361,11 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 	recordOutcome:=func(status int,callerEnded bool) {
 		if observed {return}
 		observed=true
-		f.recordRouteOutcome(pool,status,callerEnded,time.Since(started),time.Now())
+		elapsed,now:=time.Since(started),time.Now()
+		f.recordRouteOutcome(pool,status,callerEnded,elapsed,now)
+		f.recordRolloutOutcome(rolloutTicket,status,callerEnded,elapsed,now)
 	}
+	defer func(){if !observed {f.recordRolloutOutcome(rolloutTicket,0,req.Context().Err()!=nil,time.Since(started),time.Now())}}()
 	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Minute)
 	defer cancel()
 	up := req.Clone(ctx)
@@ -423,7 +427,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
-	if activationOwned(r) {return 409,errors.New("activation wizard owns replica; finish or cancel it first")}
+	if activationOwned(r) || f.rolloutOwned(r) {return 409,errors.New("activation wizard or canary rollout owns replica; finish or cancel it first")}
 	status,err:=f.actionLocked(r,action)
 	if err==nil {r.activation=nil}
 	return status,err

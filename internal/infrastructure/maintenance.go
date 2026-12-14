@@ -183,6 +183,7 @@ func (f *Fleet) CreateMaintenance(p MaintenancePlan) (MaintenanceRun,int,error) 
 	now:=time.Now().UTC()
 	f.expireMaintenanceWaiting(now)
 	if !f.maintenanceEnabled() {return MaintenanceRun{},409,errors.New("rolling maintenance disabled")}
+	if f.runningRollout() {return MaintenanceRun{},409,errors.New("finish active canary rollouts before maintenance")}
 	if run:=f.currentMaintenance();run!=nil && !maintenanceTerminal(run.State) {return MaintenanceRun{},409,errors.New("another maintenance window is active")}
 	steps:=[]MaintenanceStep{}
 	for _,id:=range p.Replicas {

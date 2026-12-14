@@ -165,6 +165,16 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if err!=nil { http.Error(w,err.Error(),status); return }
 		writeJSON(w,map[string]bool{"accepted":true})
 	}))
+	mux.HandleFunc("GET /rollouts",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,f.RolloutView())
+	}))
+	mux.HandleFunc("POST /rollouts/{id}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		var d RolloutRequest
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&d)!=nil {http.Error(w,"invalid rollout request",400);return}
+		v,status,err:=f.RolloutAction(r.PathValue("id"),r.PathValue("action"),d)
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,v)
+	}))
 	mux.HandleFunc("GET /activation", authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
 		writeJSON(w,f.ActivationView())
 	}))

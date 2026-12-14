@@ -158,11 +158,17 @@ func (f *Fleet) chooseLocked(pool,model string,stream bool,now time.Time) (*repl
 	d:=RoutingDecision{Pool:pool,Model:model,Stream:stream,Strategy:p.Strategy,Signals:[]string{"weighted_in_flight"},Candidates:[]RoutingCandidate{},PoolInFlight:f.poolInFlight(pool),PoolMaxInFlight:p.MaxInFlight,ObservedAt:now.UTC()}
 	d.CapacityBlocked=p.MaxInFlight>0 && d.PoolInFlight>=p.MaxInFlight
 	var choices []*replica
+	rollout:=f.rollouts[pool]
+	canarySlot:=f.rolloutSlotLocked(rollout,model,now)
 	running,queue,kv,memory,latency:=true,true,true,true,true
 	for _,r:=range f.replicas {
 		if !r.visible() || r.view.Pool!=pool {continue}
 		c:=f.routingCandidate(r,model,stream,now)
 		if d.CapacityBlocked && c.Eligible {c.Eligible=false;c.Reason="pool_capacity"}
+		if c.Eligible && rollout!=nil && rollout.State=="running" {
+			if r.view.ID==rollout.Candidate && !canarySlot {c.Eligible=false;c.Reason="canary_traffic_gate"}
+			if r.view.ID!=rollout.Candidate && canarySlot {c.Eligible=false;c.Reason="canary_slot"}
+		}
 		if c.Eligible {
 			running=running && c.Running!=nil
 			queue=queue && c.Waiting!=nil
@@ -203,8 +209,14 @@ func (f *Fleet) chooseLocked(pool,model string,stream bool,now time.Time) (*repl
 	return best,d
 }
 func (f *Fleet) admitMode(pool,model string,stream bool) *replica {
+	r,_:=f.admitModeTracked(pool,model,stream)
+	return r
+}
+func (f *Fleet) admitModeTracked(pool,model string,stream bool) (*replica,*rolloutTicket) {
 	f.mu.Lock();defer f.mu.Unlock()
-	best,d:=f.chooseLocked(pool,model,stream,time.Now())
+	now:=time.Now()
+	f.refreshRolloutsLocked(now)
+	best,d:=f.chooseLocked(pool,model,stream,now)
 	stats:=f.routingStats[pool]
 	if best!=nil {
 		f.seq++;best.last=f.seq;best.view.InFlight++;best.admissions++
@@ -213,7 +225,8 @@ func (f *Fleet) admitMode(pool,model string,stream bool) *replica {
 		stats.Rejected++
 		if d.CapacityBlocked {stats.CapacityRejected++}
 	}
-	return best
+	if best!=nil {return best,f.rolloutAdmissionLocked(best,pool,model)}
+	return nil,nil
 }
 func (f *Fleet) PreviewRouting(pool,model string,stream bool) (RoutingDecision,bool) {
 	f.mu.Lock();defer f.mu.Unlock()
@@ -289,7 +302,7 @@ func pressureOf(s Sample,now time.Time) (nodeRoutingPressure,bool) {
 func (f *Fleet) updateRoutingTelemetry(snapshot Snapshot,now time.Time) {
 	next:=map[string]nodeRoutingPressure{}
 	for _,s:=range snapshot.Nodes {if p,ok:=pressureOf(s,now);ok {next[s.ID]=p}}
-	f.mu.Lock();f.nodePressure=next;f.mu.Unlock()
+	f.mu.Lock();f.nodePressure=next;f.refreshRolloutsLocked(time.Now());f.mu.Unlock()
 }
 // Reuse the collector's cached snapshot, without extra GPU/SSH probes and
 // without a collector lock in the request admission critical section.
