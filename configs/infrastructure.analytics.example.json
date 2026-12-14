@@ -47,6 +47,7 @@
     "temperature_c": 85,
     "kv_ratio": 0.9,
     "waiting_requests": 16,
+    "memory_pressure_ratio": 0.95,
     "benchmark": false
   }
 }

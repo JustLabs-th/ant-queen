@@ -127,3 +127,449 @@ Copy `configs/infrastructure.cluster.example.json` as an operator-owned example.
 - Management API: `GET /topology`, `POST /nodes/{id}/{cordon|uncordon}`. Queen Admin API proxies topology and Owner-only audited CSRF-protected actions. Routing credentials cannot access management endpoints. No new provider protocol, service, migrations or dependencies. Use one controller for a pool and exclusive engine access as before.
 
 Tests cover weighted concurrent selection, caps, model and freshness checks, redundancy, maintenance while requests are held, fresh idle observations, explicit reactivation, management-token separation, config bounds and diagnostic parsing. Verify physical network/driver readings against each production node and exercise maintenance on a test pool before use.
+
+## V4.1 — UI-managed compute nodes (opt-in)
+
+Use `configs/infrastructure.nodes.example.json` or add these operator-owned settings to the existing infrastructure configuration:
+
+```json
+{
+  "node_registry_path": "/var/lib/queen-infrastructure/nodes.json",
+  "node_registry_cidrs": ["192.0.2.0/24"]
+}
+```
+
+The example range is documentation-only; replace it with the dedicated GPU management subnet(s) or individual /32 (IPv4) or /128 (IPv6) targets. Create the registry directory owned by the controller's unprivileged service account with permissions **0700**; it must be on persistent local storage. The registry file is atomically replaced with mode 0600 and is never overwritten if loading fails. Use one controller and one registry file; back up the registry with the controller configuration. Existing JSON-defined nodes and replicas are unchanged and shown as config-owned/read-only. An enabled registry permits starting with an empty `nodes` list. Total static and UI nodes are capped at 64.
+
+### Add a node
+
+1. On the GPU host, configure the dedicated read-only SSH account with the public key corresponding to the controller-owned `ssh_key`. Install OpenSSH and NVIDIA drivers; `nvidia-smi` must work without sudo. The controller needs `ssh` and `ssh-keyscan`. Ensure SSH restrictions permit the fixed monitoring command (and diagnostics if enabled), not an arbitrary shell. Keep the controller SSH private key out of the gateway/UI. Use a separate narrowly authorized account/server configuration if lifecycle scripts are already in use; the dynamic registry never runs them.
+2. Open Admin → Infrastructure → Compute nodes → Add node (Owner only). Set immutable node ID, literal canonical IP, SSH port, SSH username and cluster; choose Auto detect or an explicit hardware type. Only explicitly allowlisted unicast addresses are permitted. DNS names, link-local/loopback addresses, arbitrary engine URLs, private keys, and command fragments are not accepted in this workflow. Restrict network egress in addition to the application allowlist.
+3. Discover the Ed25519 SSH host fingerprint. **This candidate is not trusted until verified**. On the intended machine's console or through an independently trusted channel, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`. Paste the matching SHA256 fingerprint into the confirmation field. Do not copy an unverified candidate as confirmation. A changed key requires explicit independent verification; no automatic trust-on-first-use.
+4. Test connection. The controller rescans, compares the fingerprint, and uses an isolated pinned known-hosts file with strict host key checking. It reads fixed CPU, memory and NVIDIA GPU data and identifies GB10 vs discrete GPU from the detected GPU model names (mixed unified/discrete GPU hosts and hosts without NVIDIA GPUs are not supported). No inference, package installs, sudo, agent forwarding, or lifecycle commands are run. Authentication, network and telemetry errors are sanitized and displayed.
+5. Save node. The controller repeats the verification and persists the record before publishing it; polling starts automatically without a restart. The wizard does not pass credentials, private keys, environment variable names or shell commands. Edits and deletes require the current revision to prevent stale browser writes. Deleting removes monitoring only, never stops engines or removes software. Config-owned IDs and addresses cannot be overridden by registry changes.
+
+Nodes added through the registry appear in current GPU telemetry, topology (monitor-only), and existing analytics/alerts when enabled; new history appears after the next one-minute sampling interval. Every saved revision begins a new history lineage, so a changed/reused ID never inherits another host's measurements. Removing a node removes its managed series at the next sampling interval; existing static history is unchanged. History remains subject to the existing retention/persistence configuration. The registry is for monitoring and inventory: engine endpoints, API credentials, replica/pool configuration and lifecycle control remain operator-owned config until subsequent versions. Windows and push-based agents are not part of V4.1.
+
+Management-token-only controller API: `GET /node-registry`, `POST /node-registry/test` (without fingerprint discovers only; with independently confirmed fingerprint performs the read-only check), `PUT /node-registry/{id}`, `DELETE /node-registry/{id}`. Admin/Owner may read via Queen; only Owner may test, save, or remove (existing CSRF protection and audit-before-action). Routing tokens are rejected. HTTP inputs are strictly decoded with a small limit, test concurrency is bounded, and polling shares the existing 8-collection budget. Old controller versions without the registry endpoint can continue serving telemetry; update the optional collector to use the new registry UI.
+
+The tests use synthetic SSH/key fixtures, disk persistence, race-aware polling, API token separation, strict request parsing, and browser wizard flow. Before operational use, test real Ed25519 host keys and hardware discovery against a test GPU host. No live host onboarding or deployment is part of this feature.
+
+## V4.2 — engine registration and model discovery
+
+In Admin → Infrastructure → Inference engines & models, an Owner can register **an already running engine** on a node in the V4.1 compute inventory. This does not install packages, create containers, create a replica, or start inference. Existing static node/replica monitoring and routing remain unchanged.
+
+1. Choose an eligible node with a canonical literal IP, a unique Queen provider name, explicit engine adapter, HTTP(S) and API port. The server constructs the origin from the controller inventory, not from a supplied arbitrary URL. Registry-owned nodes must have a verified SSH fingerprint; config-owned literal IPs are trusted as operator inventory. Loopback, metadata, link-local, DNS and mapped addresses are not accepted. The gateway must itself reach the selected engine; TLS must be trusted by the gateway. Prefer HTTPS when sending credentials beyond a trusted private network.
+2. Enter the engine API key (use `none` for an unauthenticated endpoint, matching the existing provider convention). Test connection performs only the existing bounded adapter health, model discovery and optional metrics GET requests; it does not persist the key or run generation. The adapter is selected explicitly (vLLM, TensorFold, SGLang, llama.cpp or generic OpenAI), and capability detection measures observed support rather than guessing identity or context size.
+3. Register engine repeats the test and checks node identity again before creating an insert-only **OpenAI-compatible Queen provider**, with API key encrypted using the existing provider credential store. No separate secrets file or new protocol. Migration 00029 adds optional engine registration metadata to provider rows; apply existing migrations before running the new gateway. The origin cannot be retargeted by editing the Provider; use the existing Providers page to rotate its key. A duplicate name or registered origin cannot overwrite an existing provider.
+4. Discover models with a saved engine credential, select an exact advertised model ID and create an alias. Enter explicit maximum input/output tokens and USD-per-million pricing; discovery does not infer model capabilities or grant access. Import rechecks discovery and node identity, checks the provider version and inserts the alias without overwriting any existing alias. New aliases follow the existing quota, budget, capture and policy paths, and access is not automatically granted. Use the Models page to edit advanced settings and Policies/API Keys to grant access.
+5. Remove a provider only after all aliases referring to it have been removed or deliberately remapped. Removing a provider deletes its credential and metadata, not the remote engine. A changed/removed node identity blocks new discovery/import, but **does not silently stop or retarget existing inference**. Existing alias traffic uses the saved direct provider endpoint until an operator changes or removes its aliases. Managed pool/lifecycle orchestration remains V4.3; an engine registration alone is not a replica, and the connection observation is on-demand, not continuous background monitoring.
+
+Read API: `GET /admin/api/infrastructure/engine-providers`. Owner-only, CSRF-protected and audited: `POST .../engine-providers/test`, `PUT .../engine-providers/{name}`, `POST .../engine-providers/{name}/discover`, `POST .../engine-providers/{name}/aliases`. Ordinary provider deletion and key rotation keep their existing Owner restrictions. Probes are bounded and do not follow redirects; metadata responses exclude credentials. Existing operator-provided providers win on name collision. Test fixtures cover encrypted registration, exact discovery, duplicate protection, node identity changes, provider mutation and browser import; live engine compatibility must be verified on actual hardware.
+
+## V4.3 — deployment profiles, replica membership and safe restart
+
+V4.3 extends the existing Fleet controller rather than adding a second orchestrator or a remote shell. See `configs/infrastructure.deployments.example.json`. The operator prepares **dedicated Fleet-only** engines and fixed, least-privilege start/stop executables on config-owned Linux nodes; each profile specifies node, exact engine origin and adapter, credential environment reference, pool, weight, capacity and optional executable paths using the existing `ReplicaConfig` contract. All static replicas and profiles together are limited to 64, with unique identifiers and origins. An engine can be deployed with Docker, systemd or another operator-controlled runtime behind those fixed executables; Queen does not install packages, download weights, generate arbitrary launch commands or create remote containers. Script success must mean the requested process transition completed; keep scripts idempotent, narrowly scoped and independent of other replicas. The collector uses strict known-host verification, a dedicated SSH identity, no agent or port forwarding and no browser-supplied shell arguments. Profiles on UI-added monitor-only nodes require operator promotion to config with a pinned known-host entry first.
+
+Set `deployment_registry_path` to a separate absolute file inside an existing private (0700) directory, using only one controller process per registry and pool. Profile credentials remain operator-owned environment variables on the controller. Static `replicas` still work without this option; profiles are initially invisible to routing and replica polling. Restart the **controller once** after setting the operator configuration, then use Admin → Infrastructure → Model replicas:
+
+1. Select a preapproved deployment profile and **Register replica**. This persists membership atomically (0600 file) and creates a drained replica without executing any command. Polling discovers current readiness, exact model IDs and engine metrics. Existing replica state, weighted admission limits and per-model routing remain intact. A controller restart restores membership but never restores active admissions or replays an operation. The registry records hashes of operator definitions, including inactive profiles; changed/removed known identities fail startup. To revise those definitions, schedule maintenance, drain all traffic, stop the controller, back up and reconcile the registry explicitly; never reuse an ID for a different engine (history uses the profile ID). Adding a new profile does not modify others.
+2. Start if necessary, wait for fresh readiness, then explicitly Resume. Profile starts and all restarts remain drained until Resume; legacy static start behavior is unchanged. Drain blocks new requests immediately and awaits complete streaming responses and benchmark admissions. The existing node cordon model-coverage guard remains intact; individual drain is explicit and may reduce capacity or make a model unavailable. Unregister requires drained/stopped with zero in-flight work; it persists removal without stopping the remote engine.
+3. **Restart** requires a drained, non-cordoned replica with both scripts and no in-flight requests. The controller refuses to stop/restart when fresh engine idle gauges are missing, or any running/waiting work is observed. Two idle probes separated by two seconds precede the stop script; the start script runs only after successful stop, within one 90-second operation context. An error leaves admissions closed and reports a sanitized error; inspect the node before retrying. Neither restart nor stop forcibly cancels requests. A new health/discovery probe is required before resuming after restart. Generic OpenAI-compatible engines without verified idle metrics cannot safely stop/restart through Queen.
+4. **Create pool provider** selects a registered pool and a new unique provider name. Set `QUEEN_INFRASTRUCTURE_ROUTING_TOKEN` in the gateway to the same distinct routing credential configured in the collector (32+ characters, different from management). The gateway verifies it with the routing-only read-only `GET /pools/{pool}/v1/models` API before encrypting it into the existing provider row. The model list is the union of exact IDs observed on fresh registered replicas (including drained replicas), not a guarantee of active capacity. The new normal OpenAI provider points at `<controller-origin>/pools/<pool>/v1`; create or explicitly remap aliases in Models and grant appropriate access via Policies. No direct alias, existing provider, policy or key is automatically changed. The existing pool inference transport supports chat completions, not arbitrary upstream paths.
+5. Do not use a V4.2 direct provider for a dedicated Fleet endpoint. Before registering a profile or starting/stopping/restarting a replica, Queen rejects a known direct provider on the same host/port. First create a pool provider, explicitly migrate aliases, remove the direct provider and ensure direct in-flight requests finish. This guard cannot discover other gateways, host aliases, external clients or reverse proxies; **exclusive Fleet admission and operator-enforced network access are required** for safe lifecycle. The management-token controller API assumes the operator enforces this exclusivity. A V4.2 registration alone still does not manage a process or turn an engine into a replica.
+
+API: management token `GET /deployment-profiles`, `PUT /deployment-profiles/{id}`, `DELETE /deployment-profiles/{id}` (no request payload); existing `POST /replicas/{id}/restart` is newly supported. Gateway equivalents are under `/admin/api/infrastructure`; writes and `PUT /pool-providers/{name}` (body `{"pool":"coding"}`) are Owner-only, CSRF-protected and audited. Read access is Admin/Owner. The routing token cannot access profile metadata or lifecycle operations. No new PostgreSQL migration beyond V4.2 is required. Test fixtures cover private persistent membership, profile identity conflict, authorization, exact model discovery, drain and restart safety, duplicate pool provider protection and browser workflow; verify actual operator scripts, credentials and GPU hosts in a staging environment before production use.
+
+## V4.4 — adaptive routing and capacity management
+
+V4.4 changes only the optional Fleet pool transport, not direct providers, gateway model aliases, policy authorization, quotas, capture or the lifecycle controller. Existing configurations continue to use **weighted least in-flight**, with identical readiness, exact model matching, drain/cordon, benchmark reservation and per-replica admission caps. A pool may opt into adaptive selection without changing the inference API.
+
+See `configs/infrastructure.routing.example.json` (illustrative values, not hardware sizing recommendations). Add the optional `routing_policies` object keyed by a declared pool ID, including profiles that have not yet been registered:
+
+```json
+{
+  "routing_policies": {
+    "coding": {
+      "strategy": "adaptive",
+      "max_in_flight": 12,
+      "max_waiting_requests": 0,
+      "max_kv_cache_ratio": 0
+    }
+  },
+  "routing_policy_path": "/var/lib/queen-infrastructure/routing.json"
+}
+```
+
+- **Eligibility:** only registered, active, uncordoned, fresh-ready, non-benchmarking replicas advertising the exact model ID and below their own admission cap are eligible. Optional pool-level `max_in_flight` is a hard atomic cap across all registered replicas in the pool, including streaming and reserved benchmarks. Zero disables the cap. Lowering it does not cancel existing requests; it blocks new admissions until usage falls below the new limit.
+- **Pressure gates:** optional `max_waiting_requests` (1–10,000) and `max_kv_cache_ratio` (greater than zero through 1) exclude a replica when its observed gauge meets or exceeds the limit. Zero disables each gate. If enabled, missing, failed or stale gauges make the replica ineligible. These are sampled observations, not real-time engine-enforced limits; they may temporarily leave a pool with no eligible replica. Generic engines without metrics should use disabled pressure gates. No request is queued at Fleet and no automatic retry or model substitution is added. If no eligible replica exists, the existing 503 response is returned before any generation is sent.
+- **Adaptive score:** after eligibility, select the lowest score. Start with Queen in-flight / operator weight. If engine-running gauges are fresh on all candidates, take the maximum of that base and bounded engine running / weight. Add twice the bounded queue / weight, four times KV ratio, twice node memory pressure, and up to ten points of upstream response-header latency in seconds, using only each additional dimension that is observed on **every eligible candidate**. Equal scores are broken by least-recently admitted as before. Missing gauges never count as zero; common-signal omission plus weighted load avoids favoring uninstrumented engines. This is a transparent heuristic, not a trained scheduler or a token-capacity forecast.
+- **Memory:** reuse cached telemetry, with no additional SSH/GPU monitoring. Discrete GPUs use the peak observed VRAM-used ratio when all GPU memory fields are present; GB10 uses node-wide unified host memory pressure. Observations older than 45 seconds or degraded/missing are excluded. This is a soft node-level signal, not per-replica free KV memory, and does not guarantee a specific context length or OOM protection.
+- **Latency:** observe successful upstream response-header arrivals during real pool requests, with a 25% new-sample EWMA separated by exact model ID and streaming vs non-streaming mode. This is not TTFT or a throughput benchmark. Use it in scoring only when every candidate has at least two fresh samples (five-minute freshness). Keep at most 64 model/mode entries per replica; invalidate on lifecycle change, unregister or health/discovery failure. No synthetic inference is sent for routing previews. Header arrivals do not imply that the entire generation completed successfully.
+
+Admin → Infrastructure → **Routing & capacity** shows each pool's active capacity, current strategy, admissions/rejections since controller startup, last selected replica and exact discovered model suggestions. Choose a model and streaming mode for **Preview routing**: the same scoring code returns eligible candidates, exclusion reasons, score, available signals and the replica that would be chosen at that moment. A preview is read-only, does not reserve capacity, and may differ from a future real request as load changes. Model suggestions are bounded; enter a full advertised ID if omitted.
+
+Set optional `routing_policy_path` to a separate absolute file in an existing private (0700) directory to enable Owner edits. Default policies are operator-owned config; the persisted per-pool overrides take precedence. Files are private (0600) and written atomically before publishing new policies. Edits use a revision derived from the current policy to reject conflicting stale changes. Invalid or unknown stored pools fail startup rather than silently discarding policies. Without this path the UI is read-only. No database migration is needed. Membership, replica weights, per-replica limits and executable definitions remain operator-managed through existing V4.3 configuration; V4.4 does not start/stop engines, change weights, provision GPUs or automatically scale.
+
+Controller management endpoints: `GET /routing`, `GET /routing/{pool}/preview?model=<url-encoded-id>&stream=true|false`, `PUT /routing/{pool}` with `{"revision":"<current revision>","policy":{...}}`. Gateway equivalents are under `/admin/api/infrastructure`. Read access is Admin/Owner; editing is Owner-only, CSRF-protected, strictly decoded and audited. Routing credentials cannot access these endpoints. Metrics/counters are ephemeral and reset on controller restart; persisted policy survives. Existing V4.3 start/drain/restart semantics and distinct management/routing tokens remain unchanged.
+
+For migration from a V4.2 direct provider to a pool, register a second dedicated same-model replica first if available, then create a pool provider and deliberately migrate aliases. For a single direct engine without a spare, plan a maintenance window, remove/remap its direct aliases and remove the direct provider after traffic has drained, then register the profile and create the pool provider. Fleet's lifecycle/exclusivity contract still applies.
+
+### V4.5 — Capacity benchmark and advisory planning
+
+Capacity benchmarking extends the existing Quick Benchmark without changing its
+three-request workload or enabling it by default. Use
+`configs/infrastructure.capacity.example.json` as a starting point: set
+`analytics.benchmark` and `analytics.capacity_benchmark` to true, and opt each
+target in with its exact advertised `benchmark_model` and all three
+`benchmark_max_concurrency`, `benchmark_max_prompt_bytes`, and
+`benchmark_max_output_tokens` limits. Follow the deployment registry's
+definition reconciliation procedure when changing registered profiles.
+
+From Admin → Infrastructure → Capacity benchmark, an Owner selects an idle
+replica and a synthetic prompt size in bytes, generation token limit, maximum
+concurrency and first-output/total latency targets. Inspect the load limits and
+confirm before starting. Management API: GET `/capacity-benchmarks` and POST
+`/capacity-benchmarks/{id}` with a strict JSON plan (see fields below); the Admin
+proxy prefixes `/admin/api/infrastructure`, enforces the existing Owner/CSRF
+write policy and audits the attempt before forwarding. Inference credentials
+cannot invoke these endpoints.
+
+```json
+{"max_concurrency":4,"prompt_bytes":4096,"output_tokens":128,"first_output_target_ms":2000,"latency_target_ms":15000}
+```
+
+* Bound concurrency to 1–8, prompt bytes to 256–262144, output to 16–512 tokens,
+  and prompt bytes per wave to 1 MiB. Latency targets are 100–60000 ms with
+  total latency at least first output latency. All plans are additionally
+  bounded by operator limits and existing replica/pool admission ceilings.
+* Reserve all requested slots from Queen's shared routing admission path.
+  The target must be ready, active, not cordoned, have observed idle gauges
+  and advertise the benchmark model. Quick and Capacity benchmarks share one
+  running job and a cooldown. Only the controller-owned engine origin and
+  credential are used; prompt text is synthetic and never customer input.
+* Test 1, 2, 4, … up to the exact requested maximum, two waves per stage.
+  At most 30 generation requests; per-request deadline 60 s, suite deadline
+  8 minutes. Check fresh idle gauges and applicable queue/KV limits before each
+  wave; drain prevents future waves and waits for the reserved wave to finish.
+  Stop increasing load on failure, unavailable usage, short output or latency
+  violation. Use a maintenance window: clients bypassing Queen cannot be
+  reserved or isolated by Queen.
+* Each stage reports successful requests, engine-reported prompt token range,
+  worst time to first streamed output (TTFT proxy; not tokenizer-level TTFT),
+  worst total latency and aggregate generated tokens / measured wave duration.
+  Passing requires both waves, successful outputs and explicit valid usage,
+  at least 80% of requested output tokens, and both latency targets. Missing
+  metrics remain unknown, never estimated.
+* Recommendations use the latest run per unchanged replica definition/epoch
+  within 24 hours. Select the next-lower **measured passing** stage for
+  headroom where available; otherwise use the only measured passing stage.
+  Suggested integer weights compare measured aggregate throughput relative to
+  the slowest comparable replica (1–100), only for the same pool, exact model,
+  requested prompt/output sizes and latency targets, with engine-reported
+  prompt token counts within 5% across the comparison group. No policy or
+  admission limits are changed automatically. A failed/interrupted run is not
+  used for recommendations. Review workload, hardware and results before
+  manually changing operator limits. This is a bounded synthetic probe, not
+  a production traffic/SLO guarantee, a sustained soak test or a 1M-context test.
+* Latest 16 runs are retained in controller memory; restart clears them.
+  No database migration or hardware test is implied by the mocked CI tests.
+
+### V4.6 — Operations and observability
+
+When controller analytics is enabled, Admin → Infrastructure → **Infrastructure
+operations** provides a triage view above the existing node, routing, capacity
+and history panels. No new remote probes, inference requests, providers, DB
+migration or lifecycle automation are required.
+
+* Incident Center deduplicates existing alert transitions by resource, rule and
+  occurrence ID. Two consecutive observed bad samples (one minute sampling)
+  fire an incident; a known clear observation resolves it. Unknown/missing
+  readings do not clear incidents. Acknowledgement is a separate, idempotent
+  Owner-only action, not resolution or suppression. Recurrence gets a new
+  unpredictable ID and is initially unacknowledged. Active incidents appear
+  before the latest 128 resolved occurrences, with severity, timestamps, filter
+  by state/severity/resource/symptom, and fixed advisory runbook checks.
+* Existing node offline/stale, active replica unready, GPU temperature, KV and
+  queue alerts remain. The view additionally detects incomplete node telemetry,
+  device memory pressure (default `analytics.memory_pressure_ratio: 0.95`;
+  ratio in (0,1]), and unavailable independently monitored node engines.
+  Memory pressure uses the existing GB10 unified-host vs discrete peak-GPU
+  pressure computation and requires fresh valid measurements; it is not a
+  model allocation estimate. Configured replica/profile nodes use replica
+  lifecycle-aware health alerts rather than the independent engine rule, to
+  avoid flagging intentional shutdown. Temperatures and thresholds are
+  operator-defined observations, not hardware certification or root causes.
+* If no sample has been taken or it is over two minutes old, display stale
+  analytics explicitly. Stale/missing metrics are unknown, not healthy. Active
+  incidents and acknowledgement timestamps are controller-memory state; the
+  existing optional 24-hour metric history file still persists metric points.
+  Controller restart resets incident state and pool counters. Registering a
+  changed node revision clears that node's obsolete incident/history lineage.
+  Gateway audit records retain the identity, action and incident ID of each
+  acknowledgement attempt. No notification delivery or automatic remediation.
+* Each configured pool records cumulative admitted/rejected counts (pool-cap
+  rejections are a subset) and initial upstream HTTP header outcomes: 2xx,
+  429, other 4xx, 5xx, other statuses, transport failures before headers and
+  caller-context-ended before headers. Counters begin at controller start; an
+  accepted inference can still be in progress before any headers, and
+  reservations can include a synthetic benchmark. A successful HTTP status
+  does **not** establish successful generation, complete SSE delivery or TTFT.
+  No request/response bodies, raw errors, credentials or per-request model
+  labels are captured. Quick and Capacity Benchmark calls bypass this
+  production-routing telemetry.
+* Header latency uses nearest-rank percentiles of the latest 256 successful
+  header observations per configured pool within five minutes: p50 at one
+  sample, p95 at 20 or more. Missing/expired/insufficient observations are null.
+  This is a bounded recent-sample percentile, not a full-traffic SLO or
+  end-to-end output latency. Use V4.5 for synthetic generation timing.
+* Controller API: management-token-only GET `/operations` and bodyless POST
+  `/incidents/{incident_id}/acknowledge`. Acknowledging a resolved incident
+  returns 409; unknown/stale occurrence IDs return 404. Admin API uses
+  `/admin/api/infrastructure` prefix, existing read authorization and
+  Owner/CSRF protection plus audit-before-proxy for acknowledgement. Routing
+  token cannot invoke these endpoints. Older controllers continue serving
+  their existing UI panels; operations displays unavailable.
+
+### V4.7 — Supervised maintenance and recovery
+
+Opt in with `cluster_management.rolling_maintenance: true` (see
+`configs/infrastructure.maintenance.example.json`). The default is disabled.
+Existing manual lifecycle, routing, history and benchmark endpoints keep
+their previous behavior outside a maintenance step.
+
+From Admin → Infrastructure → **Maintenance & recovery**, an Owner selects and
+orders up to 16 registered replicas, sets a relative 5–120 minute window
+starting when created, a 15–900 second drain/idle timeout, and a 30–900 second
+post-lifecycle readiness timeout. Creation checks current eligibility but does
+not drain or execute any scripts. This is a supervised rolling workflow, not
+a scheduler or unattended automatic remediation.
+
+1. Confirm **drain** for the current replica. Recheck active state, fresh
+   discovery, known request gauges, configured stop/start scripts, no
+   benchmark/cordon, pool capacity, and at least `min_ready_replicas` eligible
+   replicas on other nodes in the same pool for every exact advertised model.
+   Admission to the target stops atomically. Existing SSE requests complete.
+   Wait for zero Queen admissions and a new, post-drain engine idle observation.
+2. Confirm **restart** separately. Gateway checks the current provider catalog
+   for a dedicated engine origin at **both** confirmations, including after
+   the drain; matching direct providers block the action. Controller repeats
+   readiness, model set, idle and alternative checks. The existing lifecycle
+   service performs two live idle checks before running only the
+   operator-configured stop/start executables. Immediately before stop, it
+   checks the maintenance window, cancellation and alternate capacity again.
+3. After both scripts succeed, require two distinct fresh, idle health and
+   discovery observations with the exact pre-restart model set, and applicable
+   queue/KV gates. Only then resume the replica. The next target remains
+   pending until an Owner confirms its drain. No additional generation probes
+   or arbitrary commands are sent.
+4. On failure, timeout or cancellation, stop advancing. A drained target stays
+   drained for explicit recovery using existing controls; no forced cancellation
+   of customer requests and no script rollback is claimed. Cancel during a
+   committed restart waits for the bounded existing lifecycle to end and
+   prevents automatic resume. Window expiry blocks new steps; a committed
+   stop/start pair can finish beyond the window rather than interrupt recovery.
+   After failure, inspect actual engine state/logs, repair using approved
+   lifecycle scripts, verify fresh readiness/model discovery and explicitly
+   resume when safe.
+
+Only one window may be active. While its current step is draining, awaiting
+restart, restarting or verifying, Fleet rejects competing manual replica/node
+actions, membership changes, policy changes and benchmark reservations globally;
+normal inference is unaffected except the drained target. Between steps the
+lock is released and every next confirmation revalidates current conditions.
+These checks cannot guarantee zero downtime if other hardware fails, external
+clients bypass Queen, a direct provider is changed after confirmation, or
+operator scripts affect additional engines; use dedicated origins and
+single-replica scripts, maintenance windows and independent operational checks.
+
+The latest 16 windows and their step outcomes stay in controller memory; a
+controller restart does not replay commands or restore active admissions.
+Gateway audit logs record attempts against window/replica IDs (creation target
+is fleet). No schema migration, remote scheduler or live hardware validation
+is included.
+
+Management API: GET /maintenance, strict JSON POST /maintenance,
+bodyless POST /maintenance/{id}/steps/{replica}/drain,
+POST /maintenance/{id}/steps/{replica}/restart and
+POST /maintenance/{id}/cancel. Gateway prefix /admin/api/infrastructure,
+existing read authorization, Owner/CSRF and audit-before-proxy for writes.
+Routing credentials are not accepted. Example creation body:
+
+```json
+{"replicas":["coding-spark","coding-5090"],"window_minutes":30,"drain_timeout_seconds":120,"ready_timeout_seconds":180}
+```
+
+## V4.8 — Guided infrastructure setup
+
+Owners can open **Infrastructure → Set up infrastructure → Open setup wizard**.
+The wizard is an alternative to the existing management panels, not a new
+orchestrator. Each action uses the same authenticated, audited management API
+and is committed individually; leaving the wizard does not undo previously
+saved changes. Admins retain their existing read access but cannot open the
+mutation wizard. Unsaved fields and engine credentials are kept only in
+component memory, never browser storage. Use a trusted secure admin connection.
+
+Choose the connection mode before creating anything:
+
+* **Direct engine**: select an existing monitored node or add a monitoring-only
+  node using the existing independently verified SSH host fingerprint workflow.
+  Select an eligible literal-IP node, engine adapter (vLLM, SGLang, TensorFold,
+  llama.cpp or compatible OpenAI endpoint), protocol and port. Test the actual
+  credentials, then register; changed inputs invalidate the test and the server
+  repeats its checks. Choose an advertised exact model ID, enter real model
+  limits and pricing, and create a new alias (or explicitly reuse an existing
+  discovered alias). This path bypasses Fleet. New direct onboarding and alias
+  imports reject origins belonging to configured replicas or reserved deployment
+  profiles (even unregistered), including the same host and port with a
+  different scheme. Unavailable or incomplete Fleet inventory fails closed;
+  update the optional controller to a compatible revision before new onboarding.
+  Existing providers, aliases, discovery and inference continue unchanged.
+  This origin check cannot detect external clients, DNS aliases or independently
+  configured proxies; dedicate managed endpoints to Fleet.
+* **Managed pool**: select an operator-defined deployment profile that binds a
+  node, dedicated engine origin and pool. The registry must be enabled and the
+  engine must already be running (use approved operator lifecycle controls
+  separately if needed). Register as drained after explicit confirmation; wait
+  for fresh readiness and nonempty model discovery, then explicitly confirm
+  resume. The existing controller enforces maintenance, cordon and readiness
+  checks. Choose the existing policy or edit it using the current revision;
+  preview routing for an exact model ID before creating a new pool provider
+  with the distinct routing token. Preview is a point-in-time decision, not
+  a reservation or inference test. Pool provider creation is insert-only.
+  Create a new alias or deliberately remap one in **Models** afterwards; the
+  wizard never upserts model mappings for a pool or guesses model limits.
+
+The review shows what the completed steps actually saved and which model ID to
+use. Grant model access separately via Policies or API keys. No engine install,
+arbitrary SSH/shell commands, automatic lifecycle actions, inference probes,
+implicit alias migrations, deployments or automatic rollback are performed.
+If a step fails, correct the error and retry that step; return to the existing
+management panels to inspect or recover already-saved resources. Changing
+routing policies or resuming replicas can affect live traffic; confirm changes
+deliberately. Profiles, SSH keys, routing tokens and executable definitions
+remain operator-owned.
+
+## V4.9 — Versioned infrastructure configuration
+
+Operator opt-in: add a separate path to the controller's JSON configuration
+(the directory must exist, be private mode 0700, and be owned by the controller):
+
+```json
+{"configuration_management_path": "/var/lib/queen-infrastructure/configuration.json"}
+```
+
+Open **Infrastructure → Infrastructure configuration → Open configuration
+manager**. This is deliberately a scoped live settings manager rather than a
+raw file editor. It exposes the complete version-1 admission settings snapshot:
+pool strategy, pool inflight/queue/KV limits, replica weight (1–100) and
+replica inflight cap (0–10000). Zero disables a limit; nonzero queue/KV gates
+still require fresh observed gauges. Replica IDs, node/pool relationships and
+engine names are displayed for context but are not editable. Monitoring nodes,
+deployment registrations and providers still use their existing panels.
+Credentials, key paths, origins, executable paths, environment variables,
+benchmark opt-ins, node topology and membership remain operator-owned or
+protected by their existing workflows. No config upload can change them.
+
+Owners can edit structured fields or import a complete exported JSON snapshot
+(max 64 KiB). Admins can inspect settings/history and export without write
+controls. Import cannot add/remove pool or replica IDs, omit limits, or supply
+unknown fields. Validate and preview first; the server returns a field-level
+diff and a digest binding the exact candidate to its base revision. Confirm
+Apply separately. Stale revisions or modified reviews fail; reload and review
+again. Apply adjusts only future admissions, including benchmark reservations;
+active SSE streams and in-flight counters are not cancelled or reset.
+Configuration writes (including old routing-panel updates in managed mode)
+are blocked during an active maintenance step or benchmark reservation.
+
+The first startup imports effective routing values from the existing
+`routing_policy_path` if present, together with operator-defined replica
+defaults. It writes a private versioned journal containing the baseline.
+Thereafter the journal is authoritative; the old routing file is neither
+overwritten nor replayed on restart. The existing routing PUT endpoint joins
+the same journal with a revision check. Operators can omit the new path to
+retain the old non-versioned behavior. Once opting in, keep the path configured
+to retain effective settings. Older controller binaries do not understand the
+journal; do not downgrade by pointing their routing_policy_path at it. Export
+the pool policies into the legacy map and reconcile replica weights and limits
+in operator config during an approved offline downgrade.
+
+The latest 16 revisions (including current) are retained, stored with the
+current settings in a single bounded private file via temp file, sync and
+atomic rename before publishing in memory. The journal is bound to the
+operator-defined replica definitions and default policies; changed inventory
+or corrupt journal fails startup instead of applying unrelated historical
+settings. External modifications during runtime reject writes. Only a single
+controller owns this file; do not edit it while running. If topology changes
+are required, export settings and back up the journal, stop the controller in
+an approved drain window, reconcile the operator configuration, archive the
+old journal and initialize a compatible new one. Explicitly preview any
+reimport. A restart never replays active admissions or lifecycle scripts.
+Rollback selects a retained historical snapshot, previews it against the
+current revision and creates a **new** revision, not a destructive history
+rewind. It restores only the admission subset; not topology, credentials,
+provider catalog, hardware state or running requests.
+
+Controller management endpoints: GET /configuration,
+GET /configuration/versions/{revision}, POST /configuration/preview,
+PUT /configuration, POST /configuration/rollback. Gateway prefix is
+/admin/api/infrastructure. Owner, CSRF and audit-before-proxy apply to writes;
+preview requires Owner, reads use existing Admin/Owner permissions, and
+routing credentials cannot access the management endpoints. Gateway forwards
+typed JSON and never forwards browser credentials. No database migration,
+remote commands, automatic deploy or service restart is performed.
+
+## V4.10 — Production readiness center
+
+In Admin → Infrastructure → Production readiness center, open the panel and
+select **Run readiness assessment**. Admin and Owner can read, filter and export
+the same report; no extra role, migration, configuration toggle or lifecycle
+permission is required. Existing engine and provider interfaces are reused.
+
+The management-only controller `GET /readiness` gathers local observations;
+the gateway's `GET /admin/api/infrastructure/readiness` adds provider/model
+catalog checks. The latter returns the report only, not the internal origin
+inventory, raw probe errors, key values, or journal path. The gateway does not
+make upstream inference calls, start a benchmark, drain a node, restart an
+engine, modify catalog records, or persist a manual checklist. A disabled,
+older or unreachable controller produces an unknown result, not a green one.
+
+Checks cover:
+
+- **Health:** node observations within 45 seconds, replica observations within
+  20 seconds, current admission gates, and analytics updates within two
+  minutes; maintenance and active incidents are surfaced.
+- **Compatibility:** the selected registered adapter and observed health,
+  discovery and idle metrics. Generic OpenAI compatibility does not prove safe
+  idle detection or support for model-level features.
+- **Configuration:** current pool policies/replica tuning match inventory; an
+  enabled private version journal must match the loaded digest. Unregistered
+  profiles and unavailable rollback evidence are flagged.
+- **Capacity:** reuse the latest eligible completed capacity benchmark for the
+  exact model, definition and epoch within 24 hours. Compare the effective
+  replica limit with the conservative suggestion (zero means unlimited).
+  The recorded synthetic workload is not an operator-approved production SLO.
+- **Failover:** for each fresh exact model in each pool, count currently
+  eligible replicas and distinct node IDs using the existing drain, cordon,
+  queue, KV-cache, replica/pool capacity and benchmark gates. Estimate
+  surviving replicas after removing the largest eligible node; compare against
+  the configured minimum. This snapshot is not a failover exercise and does
+  not account for shared physical failure domains, retries, or future load.
+  Up to 128 pool/model pairs are included; truncation prevents a clean result.
+- **Catalog:** flag direct Queen providers sharing managed engine origins,
+  pool routes with invalid type/target/credential metadata, missing exact
+  model aliases, and uncovered pools. Outside managed providers are explicitly
+  unassessed; DNS aliases, other clients and stored routing credentials require
+  manual verification. The controller and database observations are not a
+  distributed transaction; refresh after changing settings.
+
+A blocker makes the automated result **Blocked**; warnings or unknowns make
+it **Needs review**. **Automated checks passed** means only the described
+observations passed; it is never a production approval. The manual checklist
+requires real workload validation, an authorized Queen API smoke test,
+a controlled failover/recovery exercise, hardware and rollback review, and
+owner sign-off. Checkboxes are local self-attestations that reset when the
+assessment is refreshed or closed. Export **queen-production-readiness.json**
+to retain the snapshot, evidence and local attestations for separate review.
+Do not treat the exported report as an approval or distribute it outside the
+authorized infrastructure team without reviewing its internal identifiers.

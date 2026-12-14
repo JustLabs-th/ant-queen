@@ -1,6 +1,15 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { NodeRegistryPanel } from "./node-registry";
+import { EngineManagementPanel } from "./engine-management";
+import { CapacityManagementPanel } from "./capacity-management";
+import { MaintenancePanel } from "./maintenance-management";
+import { OperationsPanel } from "./operations-management";
+import { RoutingManagementPanel } from "./routing-management";
+import { InfrastructureSetupWizard } from "./setup-wizard";
+import { ConfigurationManagementPanel } from "./configuration-management";
+import { ProductionReadinessPanel } from "./production-readiness";
 
 type GPU = {
   name: string;
@@ -29,6 +38,7 @@ type NodeSample = {
   id: string;
   kind: "gb10" | "nvidia";
   status: string;
+  error?: string;
   observed_at: string;
   cpu_pct: number | null;
   memory_total_mib: number | null;
@@ -56,8 +66,17 @@ const number = (value: number | null, unit = "") =>
 const memory = (used: number | null, total: number | null) =>
   used == null || total == null ? "—" : number(used / 1024) + " / " + number(total / 1024, " GiB");
 
-export function InfrastructurePanel({ generation, owner }: { generation: number; owner: boolean }) {
+export function InfrastructurePanel({
+  generation,
+  owner,
+  onCatalogChange,
+}: {
+  generation: number;
+  owner: boolean;
+  onCatalogChange: () => void;
+}) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     const c = new AbortController();
@@ -84,19 +103,44 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
     };
   }, [generation]);
 
+  if (setupOpen && owner)
+    return (
+      <InfrastructureSetupWizard
+        generation={generation}
+        samples={snapshot?.nodes ?? []}
+        onCatalogChange={onCatalogChange}
+        onClose={() => setSetupOpen(false)}
+      />
+    );
   if (error)
     return (
-      <p role="alert" className="error">
-        {error}
-      </p>
+      <div className="stack-panels">
+        <p role="alert" className="error">
+          {error}
+        </p>
+        <ProductionReadinessPanel generation={generation} />
+        <EngineManagementPanel
+          generation={generation}
+          owner={owner}
+          onCatalogChange={onCatalogChange}
+        />
+      </div>
     );
   if (!snapshot) return <p role="status">Connecting to infrastructure collector…</p>;
   if (!snapshot.enabled)
     return (
-      <section className="panel">
-        <h2>Infrastructure collector is not configured</h2>
-        <p>See docs/infrastructure.md to connect the optional monitoring service.</p>
-      </section>
+      <div className="stack-panels">
+        <section className="panel">
+          <h2>Infrastructure collector is not configured</h2>
+          <p>See docs/infrastructure.md to connect the optional monitoring service.</p>
+        </section>
+        <ProductionReadinessPanel generation={generation} />
+        <EngineManagementPanel
+          generation={generation}
+          owner={owner}
+          onCatalogChange={onCatalogChange}
+        />
+      </div>
     );
   return (
     <div className="stack-panels">
@@ -107,8 +151,33 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
           {snapshot.nodes.length} nodes online · GPU monitoring
         </p>
       </section>
+      {owner && (
+        <section className="panel" aria-label="Infrastructure onboarding">
+          <h2>Set up infrastructure</h2>
+          <p>Guided onboarding for a direct inference engine or a managed replica pool.</p>
+          <button type="button" className="primary" onClick={() => setSetupOpen(true)}>
+            Open setup wizard
+          </button>
+        </section>
+      )}
+      <ProductionReadinessPanel generation={generation} />
+      <OperationsPanel generation={generation} owner={owner} />
+      <MaintenancePanel generation={generation} owner={owner} />
+      <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
+      <EngineManagementPanel
+        generation={generation}
+        owner={owner}
+        onCatalogChange={onCatalogChange}
+      />
       <ClusterPanel generation={generation} owner={owner} />
-      <ReplicaPanel generation={generation} owner={owner} />
+      <ReplicaPanel generation={generation} owner={owner} onCatalogChange={onCatalogChange} />
+      <RoutingManagementPanel generation={generation} owner={owner} />
+      <ConfigurationManagementPanel
+        generation={generation}
+        owner={owner}
+        onChange={onCatalogChange}
+      />
+      <CapacityManagementPanel generation={generation} owner={owner} />
       <AnalyticsPanel generation={generation} />
       {snapshot.nodes.map((node) => (
         <section className="panel" key={node.id}>
@@ -118,6 +187,7 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
             <strong>{node.status}</strong>
             {node.status !== "pending" && " · " + new Date(node.observed_at).toLocaleString()}
           </p>
+          {node.error && <p className="error">{node.error}</p>}
           <p>
             CPU: {number(node.cpu_pct, "%")} ·{" "}
             {node.kind === "gb10" ? "Unified memory" : "System RAM"}:{" "}
@@ -207,14 +277,42 @@ type Replica = {
   cordoned?: boolean;
   can_start: boolean;
   can_stop: boolean;
+  can_restart?: boolean;
+  managed_profile?: boolean;
   benchmark_model?: string;
   benchmarking?: boolean;
   error?: string;
 };
-type ReplicaAction = "resume" | "drain" | "start" | "stop" | "benchmark";
+type ReplicaAction = "resume" | "drain" | "start" | "stop" | "restart" | "benchmark";
+type DeploymentProfile = {
+  id: string;
+  node: string;
+  pool: string;
+  engine: string;
+  origin: string;
+  registered: boolean;
+  can_start: boolean;
+  can_stop: boolean;
+  weight: number;
+  max_in_flight: number;
+  state: string;
+  can_remove: boolean;
+};
+type DeploymentView = { enabled: boolean; profiles: DeploymentProfile[] };
 
-function ReplicaPanel({ generation, owner }: { generation: number; owner: boolean }) {
+function ReplicaPanel({
+  generation,
+  owner,
+  onCatalogChange,
+}: {
+  generation: number;
+  owner: boolean;
+  onCatalogChange: () => void;
+}) {
   const [replicas, setReplicas] = useState<Replica[]>([]);
+  const [deployments, setDeployments] = useState<DeploymentView | null>(null);
+  const [providerDraft, setProviderDraft] = useState<{ pool: string; name: string } | null>(null);
+  const [notice, setNotice] = useState("");
   const [registry, setRegistry] = useState<EngineDescriptor[]>([]);
   useEffect(() => {
     const c = new AbortController();
@@ -247,6 +345,14 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
           setError(String(e));
         }
       }
+      try {
+        const data = await api<DeploymentView>("/infrastructure/deployment-profiles", {
+          signal: c.signal,
+        });
+        if (!c.signal.aborted) setDeployments(Array.isArray(data.profiles) ? data : null);
+      } catch {
+        if (!c.signal.aborted) setDeployments(null);
+      }
       if (!c.signal.aborted) timer = setTimeout(poll, 3000);
     }
     void poll();
@@ -258,9 +364,9 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
 
   async function act(replica: Replica, action: ReplicaAction) {
     if (
-      (action === "stop" || action === "drain") &&
+      ["stop", "drain", "restart"].includes(action) &&
       !window.confirm(
-        `${action === "stop" ? "Stop" : "Drain"} ${replica.id}? This may reduce pool capacity.`,
+        `${action} ${replica.id}? This may reduce pool capacity. Restart requires fresh idle checks and an explicit resume after completion.`,
       )
     ) {
       return;
@@ -291,6 +397,61 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
     }
   }
 
+  async function setDeployment(profile: DeploymentProfile, register: boolean) {
+    if (
+      !window.confirm(
+        register
+          ? `Register ${profile.id} as drained? No engine command will run.`
+          : `Unregister ${profile.id}? The remote engine is not stopped or removed.`,
+      )
+    )
+      return;
+    setBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      await api("/infrastructure/deployment-profiles/" + encodeURIComponent(profile.id), {
+        method: register ? "PUT" : "DELETE",
+      });
+      setNotice(
+        register
+          ? "Replica registered as drained. Wait for readiness, then explicitly resume."
+          : "Replica unregistered; the remote engine was not changed.",
+      );
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusy(false);
+      setRefresh((v) => v + 1);
+    }
+  }
+  async function createPoolProvider() {
+    if (!providerDraft) return;
+    setBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      await api("/infrastructure/pool-providers/" + encodeURIComponent(providerDraft.name), {
+        method: "PUT",
+        body: JSON.stringify({ pool: providerDraft.pool }),
+      });
+      setNotice(
+        `Pool provider ${providerDraft.name} created. Create or deliberately remap aliases in Models, then grant access in Policies.`,
+      );
+      setProviderDraft(null);
+      onCatalogChange();
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusy(false);
+      setRefresh((v) => v + 1);
+    }
+  }
+  const pools = Array.from(new Set(replicas.map((r) => r.pool)));
+  const modelIDs = (pool: string) =>
+    Array.from(
+      new Set(replicas.filter((r) => r.pool === pool && r.ready).flatMap((r) => r.models)),
+    );
   return (
     <section className="panel" aria-label="Model replicas">
       <h2>Model replicas</h2>
@@ -315,6 +476,108 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
         <p role="alert" className="error">
           {actionError}
         </p>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      <h3>Deployment profiles</h3>
+      <p>
+        Profiles reserve dedicated Fleet endpoints and operator-configured launch scripts. No
+        arbitrary shell commands, package installs or container definitions can be submitted here.
+      </p>
+      {!deployments?.enabled && (
+        <p>
+          Deployment registry is disabled or unavailable. Existing configured replicas continue to
+          work.
+        </p>
+      )}
+      {deployments?.profiles.map((profile) => (
+        <div key={profile.id}>
+          <h4>
+            {profile.id} · {profile.engine}
+          </h4>
+          <p>
+            {profile.node} · Pool {profile.pool} · <code>{profile.origin}</code> · {profile.state}
+          </p>
+          <p>
+            Weight {profile.weight} · Capacity {profile.max_in_flight || "unlimited"} ·{" "}
+            {profile.can_start ? "Start script" : "No start script"} ·{" "}
+            {profile.can_stop ? "Stop script" : "No stop script"}
+          </p>
+          {owner && (
+            <button
+              type="button"
+              disabled={busy || (profile.registered && !profile.can_remove)}
+              onClick={() => void setDeployment(profile, !profile.registered)}
+            >
+              {profile.registered ? "Unregister replica" : "Register replica"}
+            </button>
+          )}
+        </div>
+      ))}
+      {owner && pools.length > 0 && (
+        <div>
+          <h3>Pool provider</h3>
+          <p>
+            Route through Fleet using a separate routing credential. Existing direct aliases are
+            never moved automatically.
+          </p>
+          {!providerDraft ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setProviderDraft({ pool: pools[0], name: "" })}
+            >
+              Create pool provider
+            </button>
+          ) : (
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void createPoolProvider();
+              }}
+            >
+              <fieldset disabled={busy}>
+                <label className="field">
+                  Pool
+                  <select
+                    value={providerDraft.pool}
+                    onChange={(e) => setProviderDraft({ ...providerDraft, pool: e.target.value })}
+                  >
+                    {pools.map((pool) => (
+                      <option key={pool}>{pool}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  Pool provider name
+                  <input
+                    value={providerDraft.name}
+                    maxLength={64}
+                    onChange={(e) => setProviderDraft({ ...providerDraft, name: e.target.value })}
+                    required
+                  />
+                </label>
+              </fieldset>
+              <p>Discovered model IDs: {modelIDs(providerDraft.pool).join(" · ") || "None yet"}</p>
+              <div className="actions">
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={
+                    busy ||
+                    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(providerDraft.name) ||
+                    !pools.includes(providerDraft.pool)
+                  }
+                >
+                  Save pool provider
+                </button>
+                <button type="button" disabled={busy} onClick={() => setProviderDraft(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
       {!error && replicas.length === 0 && (
         <p>No replica pools configured. Existing providers are unaffected.</p>
@@ -367,7 +630,9 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
               </button>{" "}
               <button
                 type="button"
-                disabled={busy || r.cordoned || r.state !== "drained"}
+                disabled={
+                  busy || r.cordoned || r.state !== "drained" || (r.managed_profile && !r.ready)
+                }
                 onClick={() => void act(r, "resume")}
               >
                 Resume
@@ -394,6 +659,21 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
                   onClick={() => void act(r, "start")}
                 >
                   Start
+                </button>
+              )}{" "}
+              {r.can_restart && (
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    r.cordoned ||
+                    r.state !== "drained" ||
+                    r.in_flight !== 0 ||
+                    !r.capabilities?.idle_metrics
+                  }
+                  onClick={() => void act(r, "restart")}
+                >
+                  Restart
                 </button>
               )}{" "}
               {r.can_stop && (
@@ -753,7 +1033,7 @@ function HistoryChart({
 type ClusterNode = {
   id: string;
   cluster: string;
-  state: "available" | "draining" | "drained";
+  state: "available" | "draining" | "drained" | "monitoring";
   replicas: string[];
   pools: string[];
   in_flight: number;
@@ -857,7 +1137,7 @@ function ClusterPanel({ generation, owner }: { generation: number; owner: boolea
                       Replicas: {node.replicas.join(", ") || "None managed"} · Pools:{" "}
                       {node.pools.join(", ") || "None"}
                     </p>
-                    {node.state !== "available" && (
+                    {node.state !== "available" && node.state !== "monitoring" && (
                       <p>
                         {node.idle_observed
                           ? "Managed engines observed idle; verify before servicing."
@@ -866,6 +1146,7 @@ function ClusterPanel({ generation, owner }: { generation: number; owner: boolea
                     )}
                     {owner &&
                       topology.enabled &&
+                      node.state !== "monitoring" &&
                       (node.state === "available" ? (
                         <button
                           type="button"

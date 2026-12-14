@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -39,8 +40,15 @@ type Config struct {
 	KnownHosts string `json:"known_hosts"`
 	Nodes []Node `json:"nodes"`
 	Replicas []ReplicaConfig `json:"replicas,omitempty"`
+	DeploymentProfiles []ReplicaConfig `json:"deployment_profiles,omitempty"`
+	DeploymentRegistryPath string `json:"deployment_registry_path,omitempty"`
+	RoutingPolicies map[string]RoutingPolicy `json:"routing_policies,omitempty"`
+	RoutingPolicyPath string `json:"routing_policy_path,omitempty"`
+	ConfigurationManagementPath string `json:"configuration_management_path,omitempty"`
 	Analytics *AnalyticsConfig `json:"analytics,omitempty"`
 	ClusterManagement *ClusterConfig `json:"cluster_management,omitempty"`
+	NodeRegistryPath string `json:"node_registry_path,omitempty"`
+	NodeRegistryCIDRs []string `json:"node_registry_cidrs,omitempty"`
 }
 
 var nodeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -66,8 +74,8 @@ func LoadConfig(path string) (Config, error) {
 	d.DisallowUnknownFields()
 	if err = d.Decode(&c); err != nil { return c, err }
 	if err = d.Decode(new(any)); err != io.EOF { return c, errors.New("expected exactly one JSON config") }
-	if c.SSHKey == "" || c.KnownHosts == "" || len(c.Nodes) == 0 || len(c.Nodes) > 64 {
-		return c, errors.New("ssh_key, known_hosts and 1–64 nodes required")
+	if c.SSHKey == "" || c.KnownHosts == "" || (len(c.Nodes) == 0 && c.NodeRegistryPath == "") || len(c.Nodes) > 64 {
+		return c, errors.New("ssh_key, known_hosts and 1–64 nodes or an enabled node registry required")
 	}
 	seen := map[string]bool{}
 	for _, n := range c.Nodes {
@@ -83,8 +91,13 @@ func LoadConfig(path string) (Config, error) {
 			if _, err := Origin(n.EngineURL); err != nil { return c, fmt.Errorf("invalid engine origin for %s", n.ID) }
 		}
 	}
+	if _, err := registrySettings(c); err != nil { return c, err }
 	if err := validateCluster(c); err != nil { return c, err }
 	if err := validateReplicas(c); err != nil { return c, err }
+	if err := validateDeploymentPath(c); err != nil { return c, err }
+	if err := validateRoutingSettings(c); err != nil { return c, err }
+	if err := validateConfigurationPath(c); err != nil { return c, err }
+	if abs,err:=filepath.Abs(path); err==nil && (c.DeploymentRegistryPath==abs || c.RoutingPolicyPath==abs || c.ConfigurationManagementPath==abs) { return c,errors.New("registry must not overwrite config") }
 	if err := c.Analytics.defaults(); err != nil { return c, err }
 	return c, nil
 }
@@ -113,6 +126,8 @@ type Sample struct {
 	Kind string `json:"kind"`
 	Diagnostics *Diagnostics `json:"diagnostics,omitempty"`
 	Status string `json:"status"`
+	Error string `json:"error,omitempty"`
+	registryRevision string // Internal history lineage; not exposed over telemetry.
 	ObservedAt time.Time `json:"observed_at"`
 	CPU *float64 `json:"cpu_pct"`
 	MemoryTotal *float64 `json:"memory_total_mib"`
@@ -249,6 +264,7 @@ type Collector struct {
 	Client *http.Client
 	mu sync.RWMutex
 	samples []Sample
+	Registry *NodeRegistry
 }
 
 func New(c Config) *Collector {
@@ -263,6 +279,7 @@ func (c *Collector) Snapshot() Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	samples := append([]Sample{}, c.samples...)
+	samples = append(samples, c.Registry.Samples()...)
 	for i := range samples {
 		if !samples[i].ObservedAt.IsZero() && time.Since(samples[i].ObservedAt) > 45*time.Second {
 			samples[i].Status = "stale"
@@ -293,9 +310,9 @@ func (c *Collector) collect(ctx context.Context, n Node) Sample {
 	cmd := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
 		"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile="+c.Config.KnownHosts, "-o", "ConnectTimeout=4",
 		"-i", c.Config.SSHKey, "-l", n.User, "--", n.Host, script)
-	var out boundOutput
-	cmd.Stdout = &out
-	if err := cmd.Run(); err == nil { s = ParseSample(n, out.String(), time.Now().UTC()) }
+	var out, stderr boundOutput
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err == nil { s = ParseSample(n, out.String(), time.Now().UTC()); if s.Status == "degraded" { s.Error = "SSH connected, but CPU, memory or GPU readings are incomplete" } } else { s.Error = sshFailure(ctx, stderr.String()).Error() }
 	if n.EngineURL != "" { s.Engine = probeEngine(ctx, c.Client, n.EngineURL, n.EngineType, os.Getenv(n.APIKeyEnv)) }
 	return s
 }
@@ -304,6 +321,7 @@ func (c *Collector) collect(ctx context.Context, n Node) Sample {
 func (c *Collector) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 8)
+	if c.Registry.enabled() { wg.Add(1); go func(){ defer wg.Done(); c.Registry.Run(ctx,limit) }() }
 	for i, n := range c.Config.Nodes {
 		wg.Add(1)
 		go func(i int, n Node) {

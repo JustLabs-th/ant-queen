@@ -28,21 +28,25 @@ func main() {
 		log.Fatal(err)
 	}
 	routingToken := os.Getenv("QUEEN_INFRASTRUCTURE_ROUTING_TOKEN")
-	if len(config.Replicas) > 0 && (len(routingToken) < 32 || routingToken == token) {
+	if len(config.Replicas)+len(config.DeploymentProfiles) > 0 && (len(routingToken) < 32 || routingToken == token) {
 		log.Fatal("replicas require a distinct QUEEN_INFRASTRUCTURE_ROUTING_TOKEN of at least 32 characters")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	collector := infrastructure.New(config)
+	registry, err := infrastructure.NewNodeRegistry(config)
+	if err != nil { log.Fatal(err) }
+	collector.Registry = registry
 	fleet, err := infrastructure.NewFleet(ctx, config)
 	if err != nil {
 		log.Fatal(err)
 	}
-	analytics, err := infrastructure.NewAnalytics(config)
+	analytics, err := infrastructure.NewAnalytics(config, registry)
 	if err != nil { log.Fatal(err) }
 	go analytics.Run(ctx, collector, fleet)
 	go collector.Run(ctx)
 	go fleet.Run(ctx)
+	go fleet.RunRoutingTelemetry(ctx,collector)
 	server := &http.Server{
 		Addr: *listen, Handler: infrastructure.Handler(collector, fleet, token, routingToken, analytics),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second,

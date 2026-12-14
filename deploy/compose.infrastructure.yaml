@@ -5,3 +5,6 @@ services:
     environment:
       QUEEN_INFRASTRUCTURE_URL: ${QUEEN_INFRASTRUCTURE_URL:?Set collector origin}
       QUEEN_INFRASTRUCTURE_TOKEN: ${QUEEN_INFRASTRUCTURE_TOKEN:?Set collector token}
+      # Optional: same distinct routing credential configured in the collector.
+      # Required only for the Create pool provider wizard; never use the management token.
+      QUEEN_INFRASTRUCTURE_ROUTING_TOKEN: ${QUEEN_INFRASTRUCTURE_ROUTING_TOKEN:-}

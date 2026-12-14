@@ -14,10 +14,12 @@ type UIProvider struct {
 	Type       string
 	BaseURL    string
 	Configured bool
+	EngineKind string
+	EngineNode string
 }
 
 func (s *Store) UIProviders(ctx context.Context) ([]UIProvider, error) {
-	rows, e := s.DB.Query(ctx, `SELECT name,type,base_url,api_key_sealed IS NOT NULL FROM providers ORDER BY name`)
+	rows, e := s.DB.Query(ctx, `SELECT name,type,base_url,api_key_sealed IS NOT NULL,engine_kind,engine_node FROM providers ORDER BY name`)
 	if e != nil {
 		return nil, e
 	}
@@ -25,7 +27,7 @@ func (s *Store) UIProviders(ctx context.Context) ([]UIProvider, error) {
 	out := []UIProvider{}
 	for rows.Next() {
 		var p UIProvider
-		if e = rows.Scan(&p.Name, &p.Type, &p.BaseURL, &p.Configured); e != nil {
+		if e = rows.Scan(&p.Name, &p.Type, &p.BaseURL, &p.Configured, &p.EngineKind, &p.EngineNode); e != nil {
 			return nil, e
 		}
 		out = append(out, p)
@@ -63,24 +65,35 @@ func (s *Store) PutUIProvider(ctx context.Context, name, typ, baseURL string, ap
 		}
 		sealed = b
 	}
-	_, e := s.DB.Exec(ctx, `INSERT INTO providers(name,type,base_url,api_key_sealed) VALUES($1,$2,$3,$4)
+	tag, e := s.DB.Exec(ctx, `INSERT INTO providers(name,type,base_url,api_key_sealed) VALUES($1,$2,$3,$4)
 ON CONFLICT(name) DO UPDATE SET type=EXCLUDED.type,base_url=EXCLUDED.base_url,
- api_key_sealed=COALESCE(EXCLUDED.api_key_sealed,providers.api_key_sealed),updated_at=now()`, name, typ, baseURL, sealed)
+ api_key_sealed=COALESCE(EXCLUDED.api_key_sealed,providers.api_key_sealed),updated_at=now()
+ WHERE providers.engine_kind='' OR (providers.type=EXCLUDED.type AND providers.base_url=EXCLUDED.base_url)`, name, typ, baseURL, sealed)
+	if e==nil && tag.RowsAffected()==0 {return ErrInUse}
 	return e
 }
 
 // DeleteUIProvider removes a provider unless a model alias still references it.
 func (s *Store) DeleteUIProvider(ctx context.Context, name string) error {
+	tx,e:=s.DB.Begin(ctx)
+	if e!=nil {return e}
+	defer tx.Rollback(ctx)
+	var found string
+	e=tx.QueryRow(ctx,`SELECT name FROM providers WHERE name=$1 FOR UPDATE`,name).Scan(&found)
+	if e==pgx.ErrNoRows {return ErrNotFound}
+	if e!=nil {return e}
 	var used bool
-	if e := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM model_aliases WHERE config->>'provider'=$1)`, name).Scan(&used); e != nil {
-		return e
-	}
-	if used {
-		return ErrInUse
-	}
-	t, e := s.DB.Exec(ctx, `DELETE FROM providers WHERE name=$1`, name)
-	if e == nil && t.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return e
+	if e:=tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM model_aliases WHERE config->>'provider'=$1)`,name).Scan(&used);e!=nil {return e}
+	if used {return ErrInUse}
+	if _,e=tx.Exec(ctx,`DELETE FROM providers WHERE name=$1`,name);e!=nil {return e}
+	return tx.Commit(ctx)
+}
+
+// CreatePoolProvider is insert-only, using the same encrypted provider catalog.
+func (s *Store) CreatePoolProvider(ctx context.Context,name,baseURL,key string) error {
+	sealed,err:=s.Cipher.Seal([]byte(key),"provider:"+name)
+	if err!=nil { return err }
+	tag,err:=s.DB.Exec(ctx,`INSERT INTO providers(name,type,base_url,api_key_sealed) VALUES($1,'openai',$2,$3) ON CONFLICT DO NOTHING`,name,baseURL,sealed)
+	if err==nil && tag.RowsAffected()==0 { return ErrInUse }
+	return err
 }
