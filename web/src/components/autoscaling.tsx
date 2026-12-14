@@ -87,8 +87,8 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
     plan.window_minutes >= 5 &&
     plan.window_minutes <= 120;
   async function act(action: "start" | "stop") {
-    if (!owner || !pool || busy || !ack || (action === "start" ? !valid || running : !running))
-      return;
+    const allowed = action === "start" ? valid && !running : running;
+    if (!owner || !pool || busy || !ack || !allowed) return;
     setBusy(true);
     setError("");
     try {
@@ -111,11 +111,9 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
   return (
     <section className="panel" aria-label="Auto scaling and capacity">
       <h2>Auto scaling and capacity</h2>
-      <p>
-        Adjust routing membership of already running, dedicated single-model replicas. No engine
-        start, stop, provisioning or routing-limit changes. The original active replicas are never
-        automatically drained.
-      </p>
+      <p>Adjust routing membership of dedicated warm replicas.</p>
+      <p>No engine start, stop, provisioning or routing-limit changes.</p>
+      <p>Original active replicas are never automatically drained.</p>
       {!pools && <p>Scaling controller unavailable or older version.</p>}
       {pools?.length === 0 && <p>No configured replica pools.</p>}
       {!!pools?.length && (
@@ -149,7 +147,9 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
           <h3>Scaling window: {run.state}</h3>
           <p>{run.message}</p>
           <p>
-            {run.active} active · {run.capacity} effective slots · {run.in_flight} in-flight ·{" "}
+            {run.active} active · {run.capacity} slots · {run.in_flight} in-flight
+          </p>
+          <p>
             {run.waiting} waiting · {run.utilization_percent.toFixed(1)}% load
           </p>
           <p>Expires: {new Date(run.expires_at).toLocaleString()}</p>

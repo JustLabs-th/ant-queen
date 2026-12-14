@@ -192,7 +192,7 @@ export function InfrastructurePanel({
       <PlacementPlannerPanel generation={generation} owner={owner} />
       <ActivationWizardPanel generation={generation} owner={owner} />
       <RolloutPanel generation={generation} owner={owner} />
-        <AutoscalingPanel generation={generation} owner={owner} />
+      <AutoscalingPanel generation={generation} owner={owner} />
       <OperationsPanel generation={generation} owner={owner} />
       <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
