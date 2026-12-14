@@ -1,5 +1,21 @@
 # Verification · 2026-11-01
 
+## ant-drones 0.3.41 · 2026-12-14
+
+Released as `v0.3.41` to `JustLabs-th/ant-code-releases` (repo `ant` at `ef3ed3a` on `main`: "Version 0.3.41" after
+"Bundle Codex 0.175"). The Owner ran `scripts/release.ps1` themselves, since it reads the signing key; Claude prepared
+the commits and the notes and did not touch the key.
+
+- **What it carries since 0.3.40:** driving an ant-worker whose Codex runs on queen as the person; worker jobs on the
+  Workers page (make, run now with the run followed, pause, runs and answers, webhook secret); queen's address from a
+  machine's `queen.toml`; the worker's method allow-list; Codex 0.175 (the package's SHA-256 matches OpenAI's release).
+- **Checked:** before the release, `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `tsc` and the 17
+  node tests passed. After it: the release is Latest with the installer (168 MB) and `latest-enterprise.json`; the
+  installer's SHA-256 on GitHub equals the one built (`4bc087ac…`); the manifest names 0.3.41, the release's own URL
+  and a signature; the installer downloads (200).
+- **Not checked:** installing 0.3.41, and an installed 0.3.40 updating itself to it; the Workers and Jobs pages in the
+  installed app against production.
+
 ## Production setup for the edge worker · 2026-12-14
 
 Changes made through the Admin API as the Owner (in their Chrome, signed in), no deploy:
