@@ -43,6 +43,23 @@ const fields: { key: keyof Plan; label: string }[] = [
 ];
 
 export function AutoscalingPanel({ generation, owner }: { generation: number; owner: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="panel" aria-label="Auto scaling and capacity">
+      <div className="side-head">
+        <h2>Auto scaling and capacity</h2>
+        <button type="button" onClick={() => setOpen((v) => !v)}>
+          {open ? "Close autoscaling" : "Open autoscaling"}
+        </button>
+      </div>
+      <p>Adjust routing membership of dedicated warm replicas.</p>
+      <p>No engine start, stop, provisioning or routing-limit changes.</p>
+      <p>Original active replicas are never automatically drained.</p>
+      {open && <AutoscalingControls generation={generation} owner={owner} />}
+    </section>
+  );
+}
+function AutoscalingControls({ generation, owner }: { generation: number; owner: boolean }) {
   const [pools, setPools] = useState<Pool[] | null>(null);
   const [selected, setSelected] = useState("");
   const [plan, setPlan] = useState<Plan>(defaults);
@@ -132,17 +149,14 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
     }
   }
   return (
-    <section className="panel" aria-label="Auto scaling and capacity">
-      <h2>Auto scaling and capacity</h2>
-      <p>Adjust routing membership of dedicated warm replicas.</p>
-      <p>No engine start, stop, provisioning or routing-limit changes.</p>
-      <p>Original active replicas are never automatically drained.</p>
+    <>
       {!pools && <p>Scaling controller unavailable or older version.</p>}
       {pools?.length === 0 && <p>No configured replica pools.</p>}
       {!!pools?.length && (
         <label className="field">
           Scaling pool
           <select
+            aria-label="Scaling pool"
             value={selected}
             disabled={busy}
             onChange={(e) => {
@@ -226,6 +240,6 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
           {error}
         </p>
       )}
-    </section>
+    </>
   );
 }

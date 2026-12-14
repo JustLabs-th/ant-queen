@@ -12,6 +12,12 @@ for (const owner of [true, false]) {
         const path = new URL(req.url()).pathname.split("/infrastructure/")[1];
         let result: unknown = [];
         if (path === "nodes" || path === "node-registry") result = { enabled: true, nodes: [] };
+        else if (path === "engine-providers")
+          result = { inventory_available: true, nodes: [], kinds: [], engines: [] };
+        else if (path === "analytics")
+          result = { enabled: false, series: [], alerts: [], benchmarks: [] };
+        else if (path === "topology") result = { enabled: false, min_ready_replicas: 1, nodes: [] };
+        else if (path === "deployment-profiles") result = { enabled: false, profiles: [] };
         else if (
           path === "autoscaling" ||
           path === "autoscaling/coding/start" ||
@@ -67,7 +73,10 @@ for (const owner of [true, false]) {
       await page.goto("/admin");
       await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
       const panel = page.getByRole("region", { name: "Auto scaling and capacity" });
-      await panel.getByRole("combobox", { name: "Scaling pool" }).selectOption("coding");
+      await panel.getByRole("button", { name: "Open autoscaling" }).click();
+      await panel
+        .getByRole("combobox", { name: "Scaling pool", exact: true })
+        .selectOption("coding");
       const enable = panel.getByRole("button", { name: "Enable autoscaling" });
       if (!owner) {
         await expect(panel.getByText(/Admin observation only/)).toBeVisible();
