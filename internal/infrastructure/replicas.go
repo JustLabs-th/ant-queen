@@ -33,6 +33,9 @@ type ReplicaConfig struct {
 	Start      string `json:"start_script,omitempty"`
 	Stop       string `json:"stop_script,omitempty"`
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
+	BenchmarkMaxConcurrency int `json:"benchmark_max_concurrency,omitempty"`
+	BenchmarkMaxPromptBytes int `json:"benchmark_max_prompt_bytes,omitempty"`
+	BenchmarkMaxOutputTokens int `json:"benchmark_max_output_tokens,omitempty"`
 	Weight int `json:"weight,omitempty"`
 	MaxInFlight int `json:"max_in_flight,omitempty"`
 }
@@ -57,6 +60,7 @@ func validateReplicas(c Config) error {
 		ids[r.ID] = true
 		if r.Weight < 0 || r.Weight > 100 || r.MaxInFlight < 0 || r.MaxInFlight > 10000 { return fmt.Errorf("invalid replica capacity for %s", r.ID) }
 		if len(r.BenchmarkModel)>512 { return fmt.Errorf("invalid benchmark model for %s",r.ID) }
+		if err:=validateCapacityLimits(r); err!=nil { return fmt.Errorf("invalid capacity benchmark limits for %s: %w",r.ID,err) }
 		if !engines.Valid(replicaEngine(n, r)) { return fmt.Errorf("unknown engine for replica %s", r.ID) }
 		u, err := Origin(replicaOrigin(n, r))
 		if err != nil {
@@ -138,6 +142,7 @@ type replica struct {
 	requireReady bool
 	latencies map[latencyKey]latencySample
 	admissions uint64
+	benchmarkSlots int
 }
 
 // Fleet is the optional internal transport and lifecycle controller. A request holds

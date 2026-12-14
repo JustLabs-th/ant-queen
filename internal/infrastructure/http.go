@@ -137,6 +137,20 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if !ok { http.Error(w,"unknown history series",404); return }
 		writeJSON(w,points)
 	}))
+	mux.HandleFunc("GET /capacity-benchmarks", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w,a.CapacityView(f))
+	}))
+	mux.HandleFunc("POST /capacity-benchmarks/{id}", authorize(managementToken, func(w http.ResponseWriter,r *http.Request) {
+		var plan CapacityPlan
+		id:=r.PathValue("id")
+		if !nodeID.MatchString(id) || DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&plan)!=nil || ValidateCapacityPlan(plan)!=nil {
+			http.Error(w,"invalid capacity benchmark plan",400);return
+		}
+		if err:=a.StartCapacityBenchmark(f,id,plan);err!=nil {http.Error(w,err.Error(),409);return}
+		w.Header().Set("Content-Type","application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted":true})
+	}))
 	mux.HandleFunc("POST /benchmarks/{id}", authorize(managementToken, func(w http.ResponseWriter,r *http.Request) {
 		if err:=a.StartBenchmark(f,r.PathValue("id")); err!=nil { http.Error(w,err.Error(),409); return }
 		w.Header().Set("Content-Type","application/json")

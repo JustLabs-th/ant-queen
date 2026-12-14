@@ -23,9 +23,11 @@ type AnalyticsConfig struct {
 	KVRatio float64 `json:"kv_ratio,omitempty"`
 	WaitingRequests float64 `json:"waiting_requests,omitempty"`
 	Benchmark bool `json:"benchmark,omitempty"`
+	CapacityBenchmark bool `json:"capacity_benchmark,omitempty"`
 }
 func (c *AnalyticsConfig) defaults() error {
 	if c == nil { return nil }
+	if c.CapacityBenchmark && !c.Benchmark { return errors.New("capacity benchmark requires benchmark opt-in") }
 	if c.HistoryPath != "" && (!filepath.IsAbs(c.HistoryPath) || filepath.Clean(c.HistoryPath) != c.HistoryPath || c.HistoryPath == "/") {
 		return errors.New("analytics history_path must be an absolute file path")
 	}
@@ -93,6 +95,7 @@ type Analytics struct {
 	events []Alert
 	storageError string
 	benchmarks []Benchmark
+	capacityRuns []CapacityRun
 	benchmarkRunning bool
 	lastBenchmark time.Time
 }

@@ -19,6 +19,7 @@ const benchmarkTokens=64
 type BenchmarkSample struct {
 	LatencyMS float64 `json:"latency_ms"`
 	FirstOutputMS *float64 `json:"first_output_ms"`
+	InputTokens *int64 `json:"input_tokens"`
 	OutputTokens *int64 `json:"output_tokens"`
 	TokensPerSecond *float64 `json:"tokens_per_second"`
 	Error string `json:"error,omitempty"`
@@ -37,13 +38,19 @@ type Benchmark struct {
 // Benchmark reserves a single explicitly opted-in idle replica. Normal
 // inference cannot enter this replica while reserved; Drain still waits for
 // the admission and prevents any further benchmark sample from starting.
-func (f *Fleet) reserveBenchmark(id string) (*replica,error) {
+func (f *Fleet) reserveBenchmark(id string) (*replica,error) { return f.reserveBenchmarkSlots(id,1,nil) }
+
+func (f *Fleet) reserveBenchmarkSlots(id string,slots int,plan *CapacityPlan) (*replica,error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _,r:=range f.replicas {
 		if r.view.ID!=id || !r.visible() { continue }
 		v:=&r.view
-		if f.poolAtCapacity(v.Pool) { return nil,errors.New("pool admission limit reached") }
+		if slots<1 || slots>capacityMaxConcurrency {return nil,errors.New("invalid benchmark reservation")}
+		p:=f.policy(v.Pool)
+		if p.MaxInFlight>0 && f.poolInFlight(v.Pool)+slots>p.MaxInFlight { return nil,errors.New("pool admission limit reached") }
+		if r.spec.MaxInFlight>0 && slots>r.spec.MaxInFlight { return nil,errors.New("replica admission limit reached") }
+		if plan!=nil && !capacityPlanAllowed(r.spec,*plan) {return nil,errors.New("capacity benchmark exceeds operator limits")}
 		if f.replicaRoutingReason(r,time.Now())!="" { return nil,errors.New("replica unavailable under routing policy") }
 		if r.spec.BenchmarkModel=="" || f.cordoned[v.Node] || v.State!="active" || !ready(*v,time.Now()) || v.InFlight!=0 || v.Benchmarking || !v.Capabilities.Idle {
 			return nil,errors.New("benchmark requires an opted-in, ready, idle replica with request gauges")
@@ -51,7 +58,8 @@ func (f *Fleet) reserveBenchmark(id string) (*replica,error) {
 		for _,m:=range v.Models {
 			if m==r.spec.BenchmarkModel {
 				v.Benchmarking=true
-				v.InFlight++
+				r.benchmarkSlots=slots
+				v.InFlight+=slots
 				return r,nil
 			}
 		}
@@ -63,7 +71,8 @@ func (f *Fleet) endBenchmark(r *replica) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r.view.Benchmarking=false
-	r.view.InFlight--
+	r.view.InFlight-=r.benchmarkSlots
+	r.benchmarkSlots=0
 	if f.cordoned[r.view.Node] && r.view.InFlight == 0 { clearIdleObservation(r) }
 	if r.view.State=="draining" && r.view.InFlight==0 { r.view.State="drained" }
 }
@@ -115,8 +124,11 @@ func (a *Analytics) runBenchmark(f *Fleet,r *replica) {
 		if s.Error!="" { return }
 	}
 }
-func (f *Fleet) benchmarkRequest(ctx context.Context,r *replica) (s BenchmarkSample) {
-	ctx,cancel:=context.WithTimeout(ctx,20*time.Second)
+func (f *Fleet) benchmarkRequest(ctx context.Context,r *replica) BenchmarkSample {
+	return f.benchmarkRequestWith(ctx,r,"List ten common fruits and describe each in a short phrase.",benchmarkTokens,20*time.Second)
+}
+func (f *Fleet) benchmarkRequestWith(ctx context.Context,r *replica,prompt string,maxTokens int,timeout time.Duration) (s BenchmarkSample) {
+	ctx,cancel:=context.WithTimeout(ctx,timeout)
 	defer cancel()
 	start:=time.Now()
 	defer func(){
@@ -129,8 +141,8 @@ func (f *Fleet) benchmarkRequest(ctx context.Context,r *replica) (s BenchmarkSam
 	// No user prompt, extra parameters, retries, or arbitrary URL. This
 	// synthetic operator test never enters the customer request capture path.
 	b,_:=json.Marshal(map[string]any{
-		"model":r.spec.BenchmarkModel,"messages":[]map[string]string{{"role":"user","content":"List ten common fruits and describe each in a short phrase."}},
-		"max_tokens":benchmarkTokens,"temperature":0,"stream":true,"stream_options":map[string]bool{"include_usage":true},
+		"model":r.spec.BenchmarkModel,"messages":[]map[string]string{{"role":"user","content":prompt}},
+		"max_tokens":maxTokens,"temperature":0,"stream":true,"stream_options":map[string]bool{"include_usage":true},
 	})
 	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,r.origin.String()+"/v1/chat/completions",bytes.NewReader(b))
 	if err!=nil { s.Error="benchmark request invalid"; return }
@@ -152,15 +164,18 @@ func (f *Fleet) benchmarkRequest(ctx context.Context,r *replica) (s BenchmarkSam
 		if done { return errors.New("unexpected data after completion") }
 		var payload struct{
 			Error json.RawMessage `json:"error"`
-			Usage *struct{ Completion *int64 `json:"completion_tokens"` } `json:"usage"`
+			Usage *struct{ Prompt *int64 `json:"prompt_tokens"`; Completion *int64 `json:"completion_tokens"` } `json:"usage"`
 		}
 		if json.Unmarshal(data,&payload)!=nil || (len(payload.Error)>0 && !bytes.Equal(payload.Error,[]byte("null"))) { return errors.New("invalid engine stream") }
 		if s.FirstOutputMS==nil && provider.HasOutput(data) {
 			v:=float64(time.Since(start))/float64(time.Millisecond); s.FirstOutputMS=&v
 		}
-		if payload.Usage!=nil && payload.Usage.Completion!=nil {
+		if payload.Usage!=nil {
 			u:=provider.ParseUsage(data,"openai")
-			if u.Known { v:=u.Output; s.OutputTokens=&v }
+			if u.Known {
+				if payload.Usage.Completion!=nil {v:=u.Output;s.OutputTokens=&v}
+				if payload.Usage.Prompt!=nil {v:=u.Input;s.InputTokens=&v}
+			}
 		}
 		return nil
 	})

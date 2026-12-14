@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { NodeRegistryPanel } from "./node-registry";
 import { EngineManagementPanel } from "./engine-management";
+import { CapacityManagementPanel } from "./capacity-management";
 import { RoutingManagementPanel } from "./routing-management";
 
 type GPU = {
@@ -142,6 +143,7 @@ export function InfrastructurePanel({
       <ClusterPanel generation={generation} owner={owner} />
       <ReplicaPanel generation={generation} owner={owner} onCatalogChange={onCatalogChange} />
       <RoutingManagementPanel generation={generation} owner={owner} />
+      <CapacityManagementPanel generation={generation} owner={owner} />
       <AnalyticsPanel generation={generation} />
       {snapshot.nodes.map((node) => (
         <section className="panel" key={node.id}>

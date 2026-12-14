@@ -214,3 +214,63 @@ Set optional `routing_policy_path` to a separate absolute file in an existing pr
 Controller management endpoints: `GET /routing`, `GET /routing/{pool}/preview?model=<url-encoded-id>&stream=true|false`, `PUT /routing/{pool}` with `{"revision":"<current revision>","policy":{...}}`. Gateway equivalents are under `/admin/api/infrastructure`. Read access is Admin/Owner; editing is Owner-only, CSRF-protected, strictly decoded and audited. Routing credentials cannot access these endpoints. Metrics/counters are ephemeral and reset on controller restart; persisted policy survives. Existing V4.3 start/drain/restart semantics and distinct management/routing tokens remain unchanged.
 
 For migration from a V4.2 direct provider to a pool, register a second dedicated same-model replica first if available, then create a pool provider and deliberately migrate aliases. For a single direct engine without a spare, plan a maintenance window, remove/remap its direct aliases and remove the direct provider after traffic has drained, then register the profile and create the pool provider. Fleet's lifecycle/exclusivity contract still applies.
+
+### V4.5 — Capacity benchmark and advisory planning
+
+Capacity benchmarking extends the existing Quick Benchmark without changing its
+three-request workload or enabling it by default. Use
+`configs/infrastructure.capacity.example.json` as a starting point: set
+`analytics.benchmark` and `analytics.capacity_benchmark` to true, and opt each
+target in with its exact advertised `benchmark_model` and all three
+`benchmark_max_concurrency`, `benchmark_max_prompt_bytes`, and
+`benchmark_max_output_tokens` limits. Follow the deployment registry's
+definition reconciliation procedure when changing registered profiles.
+
+From Admin → Infrastructure → Capacity benchmark, an Owner selects an idle
+replica and a synthetic prompt size in bytes, generation token limit, maximum
+concurrency and first-output/total latency targets. Inspect the load limits and
+confirm before starting. Management API: GET `/capacity-benchmarks` and POST
+`/capacity-benchmarks/{id}` with a strict JSON plan (see fields below); the Admin
+proxy prefixes `/admin/api/infrastructure`, enforces the existing Owner/CSRF
+write policy and audits the attempt before forwarding. Inference credentials
+cannot invoke these endpoints.
+
+```json
+{"max_concurrency":4,"prompt_bytes":4096,"output_tokens":128,"first_output_target_ms":2000,"latency_target_ms":15000}
+```
+
+* Bound concurrency to 1–8, prompt bytes to 256–262144, output to 16–512 tokens,
+  and prompt bytes per wave to 1 MiB. Latency targets are 100–60000 ms with
+  total latency at least first output latency. All plans are additionally
+  bounded by operator limits and existing replica/pool admission ceilings.
+* Reserve all requested slots from Queen's shared routing admission path.
+  The target must be ready, active, not cordoned, have observed idle gauges
+  and advertise the benchmark model. Quick and Capacity benchmarks share one
+  running job and a cooldown. Only the controller-owned engine origin and
+  credential are used; prompt text is synthetic and never customer input.
+* Test 1, 2, 4, … up to the exact requested maximum, two waves per stage.
+  At most 30 generation requests; per-request deadline 60 s, suite deadline
+  8 minutes. Check fresh idle gauges and applicable queue/KV limits before each
+  wave; drain prevents future waves and waits for the reserved wave to finish.
+  Stop increasing load on failure, unavailable usage, short output or latency
+  violation. Use a maintenance window: clients bypassing Queen cannot be
+  reserved or isolated by Queen.
+* Each stage reports successful requests, engine-reported prompt token range,
+  worst time to first streamed output (TTFT proxy; not tokenizer-level TTFT),
+  worst total latency and aggregate generated tokens / measured wave duration.
+  Passing requires both waves, successful outputs and explicit valid usage,
+  at least 80% of requested output tokens, and both latency targets. Missing
+  metrics remain unknown, never estimated.
+* Recommendations use the latest run per unchanged replica definition/epoch
+  within 24 hours. Select the next-lower **measured passing** stage for
+  headroom where available; otherwise use the only measured passing stage.
+  Suggested integer weights compare measured aggregate throughput relative to
+  the slowest comparable replica (1–100), only for the same pool, exact model,
+  requested prompt/output sizes and latency targets, with engine-reported
+  prompt token counts within 5% across the comparison group. No policy or
+  admission limits are changed automatically. A failed/interrupted run is not
+  used for recommendations. Review workload, hardware and results before
+  manually changing operator limits. This is a bounded synthetic probe, not
+  a production traffic/SLO guarantee, a sustained soak test or a 1M-context test.
+* Latest 16 runs are retained in controller memory; restart clears them.
+  No database migration or hardware test is implied by the mocked CI tests.
