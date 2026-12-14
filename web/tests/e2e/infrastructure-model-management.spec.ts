@@ -153,7 +153,7 @@ test("model center imports exact pool and direct models with explicit metadata",
     await form.getByLabel("Max output tokens", { exact: true }).fill("512");
     await form.getByLabel("Context window (tokens)", { exact: true }).fill("8192");
     await form.getByLabel("Quantization", { exact: true }).fill("FP8");
-    await form.getByLabel("Images", { exact: true }).selectOption("no");
+    await form.getByRole("combobox", { name: "Images", exact: true }).selectOption("no");
     await form.getByRole("button", { name: "Save alias" }).click();
     await expect(panel.getByText("Alias " + alias + " created.", { exact: false })).toBeVisible();
     await expect(
@@ -167,7 +167,9 @@ test("model center imports exact pool and direct models with explicit metadata",
   await expect(
     panel.getByRole("table", { name: "Queen model aliases" }).getByText("Quantization: FP8"),
   ).toBeVisible();
-  await panel.getByLabel("Registered engine", { exact: true }).selectOption("direct-engine");
+  await panel
+    .getByRole("combobox", { name: "Registered engine", exact: true })
+    .selectOption("direct-engine");
   await panel.getByRole("button", { name: "Discover registered engine models" }).click();
   await panel
     .getByRole("button", { name: "Import direct-model via direct-engine", exact: true })

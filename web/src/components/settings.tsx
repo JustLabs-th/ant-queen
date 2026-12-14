@@ -938,7 +938,11 @@ function Capability({ name, label, value }: { name: string; label: string; value
   return (
     <label className="field">
       {label}
-      <select name={name} defaultValue={value === undefined ? "" : value ? "yes" : "no"}>
+      <select
+        name={name}
+        aria-label={label}
+        defaultValue={value === undefined ? "" : value ? "yes" : "no"}
+      >
         <option value="">Unset</option>
         <option value="yes">Yes</option>
         <option value="no">No</option>

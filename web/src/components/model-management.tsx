@@ -242,7 +242,7 @@ function ModelCenter({
           <h3>Managed pool inventory</h3>
           <label className="field">
             Pool filter
-            <select value={pool} onChange={(e) => setPool(e.target.value)}>
+            <select aria-label="Pool filter" value={pool} onChange={(e) => setPool(e.target.value)}>
               <option value="">All pools</option>
               {view.inventory.pools.map((p) => (
                 <option key={p.pool} value={p.pool}>
@@ -331,6 +331,7 @@ function ModelCenter({
               <label className="field">
                 Registered engine
                 <select
+                  aria-label="Registered engine"
                   value={direct}
                   disabled={busy || !!selected}
                   onChange={(e) => {
@@ -420,7 +421,11 @@ function ModelCenter({
           <h3>Queen aliases and metadata</h3>
           <label className="field">
             Alias mapping status
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <select
+              aria-label="Alias mapping status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
               <option value="">All statuses</option>
               {Object.entries(labels).map(([value, label]) => (
                 <option value={value} key={value}>
