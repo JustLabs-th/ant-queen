@@ -243,6 +243,39 @@ func (a jobsAPI) Create(w http.ResponseWriter, r *http.Request) {
 	respond(w, out)
 }
 
+// Update is PUT /v1/jobs/{id}: the owner changes what a job does and when (not its worker or trigger: make it again
+// for those). Queen checks the job as it does a new one.
+func (a jobsAPI) Update(w http.ResponseWriter, r *http.Request) {
+	job, ok := a.ownedJob(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name             string `json:"name"`
+		Description      string `json:"description"`
+		Schedule         string `json:"schedule"`
+		TimeZone         string `json:"time_zone"`
+		Prompt           string `json:"prompt"`
+		Folder           string `json:"folder"`
+		Model            string `json:"model"`
+		TimeLimitMinutes int    `json:"time_limit_minutes"`
+		Notify           string `json:"notify"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	job, e := a.store.UpdateJob(r.Context(), job.ID, store.JobEdit{
+		Name: in.Name, Description: in.Description, Schedule: in.Schedule, TimeZone: in.TimeZone, Prompt: in.Prompt,
+		Folder: in.Folder, Model: in.Model, TimeLimit: time.Duration(in.TimeLimitMinutes) * time.Minute, Notify: in.Notify,
+	}, time.Now())
+	if e != nil {
+		http.Error(w, e.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = a.store.Audit(r.Context(), job.OwnerID, "job.update", "job:"+job.ID, r.Header.Get("X-Request-ID"))
+	respond(w, jobViewOf(job))
+}
+
 // Pause is POST /v1/jobs/{id}/pause and Resume /resume: the owner stops or restarts a job's runs. Resuming does not
 // make up the runs missed meanwhile.
 func (a jobsAPI) Pause(w http.ResponseWriter, r *http.Request)  { a.setEnabled(w, r, false) }

@@ -76,6 +76,25 @@ func NormalizeJob(j Job) (Job, error) {
 	return j, j.validate()
 }
 
+// JobEdit is what an owner may change in a job. The worker and the trigger stay: a job moves to another worker or
+// from a schedule to a webhook by being made again, so its secret and its runs stay with what they were for.
+type JobEdit struct {
+	Name, Description, Schedule, TimeZone, Prompt, Folder, Model, Notify string
+	TimeLimit                                                            time.Duration
+}
+
+// EditJob applies `edit` to `current` and checks the result as NormalizeJob does. What the edit does not cover (the
+// id, worker, owner, trigger, whether it is enabled) stays.
+func EditJob(current Job, edit JobEdit) (Job, error) {
+	next := current
+	next.Name, next.Description, next.Prompt, next.Folder, next.Model = edit.Name, edit.Description, edit.Prompt, edit.Folder, edit.Model
+	next.Schedule, next.TimeZone, next.TimeLimit, next.Notify = edit.Schedule, edit.TimeZone, edit.TimeLimit, edit.Notify
+	if current.Trigger == JobOnWebhook {
+		next.Schedule, next.TimeZone = "", ""
+	}
+	return NormalizeJob(next)
+}
+
 func (j Job) validate() error {
 	switch {
 	case j.Name == "" || utf8.RuneCountInString(j.Name) > maxJobName:

@@ -117,6 +117,32 @@ func TestPeopleManageTheirJobsAndAreMailedAfterARun(t *testing.T) {
 		t.Fatalf("resume: %d %s", status, b6)
 	}
 
+	// The owner edits it: what it does and when; the worker and trigger stay. Someone else cannot.
+	edit := `{"name":"Evening","schedule":"0 18 * * *","prompt":"Report again.","time_limit_minutes":15,"notify":"always","worker_id":"x"}`
+	if status, _, _ := f.call("PUT", "/v1/jobs/"+morning, person, edit, false); status != 400 {
+		t.Fatalf("the worker is not part of an edit: %d", status)
+	}
+	edit = `{"name":"Evening","schedule":"0 18 * * *","prompt":"Report again.","time_limit_minutes":15,"notify":"always"}`
+	if status, _, _ := f.call("PUT", "/v1/jobs/"+morning, other, edit, false); status != 404 {
+		t.Fatalf("someone else edits it: %d", status)
+	}
+	if status, b, _ := f.call("PUT", "/v1/jobs/"+morning, person, `{"name":"x","schedule":"later","prompt":"x"}`, false); status != 400 || !strings.Contains(string(b), "cron") {
+		t.Fatalf("an edit that cannot run: %d %s", status, b)
+	}
+	status, b9, _ := f.call("PUT", "/v1/jobs/"+morning, person, edit, false)
+	var edited struct {
+		Name, Schedule, Prompt, Notify string
+		WorkerID                       string `json:"worker_id"`
+		Trigger                        string
+		TimeLimitMinutes               int        `json:"time_limit_minutes"`
+		NextRunAt                      *time.Time `json:"next_run_at"`
+	}
+	if e := json.Unmarshal(b9, &edited); status != 200 || e != nil || edited.Name != "Evening" || edited.Schedule != "0 18 * * *" ||
+		edited.Prompt != "Report again." || edited.Notify != "always" || edited.TimeLimitMinutes != 15 || edited.WorkerID != wk.ID ||
+		edited.Trigger != "schedule" || edited.NextRunAt == nil || edited.NextRunAt.UTC().Hour() != 11 {
+		t.Fatalf("edit: %d %s", status, b9)
+	}
+
 	// Admins see every job and can pause and remove any.
 	status, b7, _ := f.call("GET", "/admin/api/jobs", svc, "", false)
 	if status != 200 || strings.Count(string(b7), `"id":"job_`) != 2 {

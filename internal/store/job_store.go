@@ -79,6 +79,26 @@ func (s *Store) Jobs(ctx context.Context, ownerID string) ([]Job, error) {
 	return out, rows.Err()
 }
 
+// UpdateJob applies an owner's edit (EditJob) and schedules the job's next run from `now`. A run already going
+// keeps the job as it was when it started.
+func (s *Store) UpdateJob(ctx context.Context, id string, edit JobEdit, now time.Time) (Job, error) {
+	current, err := s.Job(ctx, id)
+	if err != nil {
+		return Job{}, err
+	}
+	j, err := EditJob(current, edit)
+	if err != nil {
+		return Job{}, err
+	}
+	next, err := nextRunAt(j, now)
+	if err != nil {
+		return Job{}, err
+	}
+	return scanJob(s.DB.QueryRow(ctx, `UPDATE jobs SET name=$2, description=$3, schedule=$4, time_zone=$5, prompt=$6, folder=$7,
+ model=$8, time_limit_seconds=$9, notify=$10, next_run_at=$11, updated_at=now() WHERE id=$1 RETURNING `+jobColumns,
+		id, j.Name, j.Description, j.Schedule, j.TimeZone, j.Prompt, j.Folder, j.Model, int(j.TimeLimit/time.Second), j.Notify, next))
+}
+
 // SetJobEnabled pauses or resumes a job; resuming schedules its next run after `now`, so missed runs are not made up.
 func (s *Store) SetJobEnabled(ctx context.Context, id string, enabled bool, now time.Time) (Job, error) {
 	j, err := s.Job(ctx, id)
