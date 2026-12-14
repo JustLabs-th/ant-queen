@@ -63,7 +63,6 @@ type ScalingRun struct {
 	Events []ScalingEvent `json:"events"`
 	members map[string]scalingMember
 	policyRevision string
-	lastSample time.Time
 	lastAction time.Time
 	direction int
 	samples int
@@ -74,6 +73,7 @@ type scalingMember struct {
 	state string
 	capacity int
 	added bool
+ observedAt time.Time
 }
 type ScalingPool struct {
 	Pool string `json:"pool"`
@@ -120,6 +120,7 @@ func (f *Fleet) scalingMemberReady(r *replica,model string,now time.Time) bool {
 	return r.visible() && r.origin!=nil && !f.cordoned[v.Node] && !activationOwned(r) &&
 		!f.rolloutOwned(r) && !v.Benchmarking && v.Ready && freshAt(v.ObservedAt,now,freshness) &&
 		activationExactModel(v.Models,model) && validGauge(v.Metrics.Running,false) && validGauge(v.Metrics.Waiting,false) &&
+ *v.Metrics.Running<=640000 && *v.Metrics.Waiting<=640000 &&
 		f.replicaTuning(r).MaxInFlight>0 && (v.State=="active" || (v.State=="drained" && v.InFlight==0 && v.Metrics.Idle()))
 }
 func (f *Fleet) ScalingAction(pool,action string,req ScalingRequest)(ScalingView,int,error) {
@@ -152,7 +153,8 @@ func (f *Fleet) ScalingAction(pool,action string,req ScalingRequest)(ScalingView
 	if len(run.members)!=len(req.Origins) || len(run.members)<p.MaxReplicas || run.Active<p.MinReplicas || run.Active>p.MaxReplicas {
 		return ScalingView{},409,errors.New("initial active or standby inventory outside plan bounds")
 	}
-	if f.scaling==nil {f.scaling=map[string]*ScalingRun{}}
+	if limit:=f.policy(pool).MaxInFlight;limit>0 {run.Capacity=min(run.Capacity,limit)}
+ if f.scaling==nil {f.scaling=map[string]*ScalingRun{}}
 	f.scaling[pool]=run
 	return f.scalingPoolsLocked(),200,nil
 }
@@ -163,6 +165,7 @@ func scalingDirection(p ScalingPlan,util,waiting float64) int {
 }
 func (f *Fleet) reconcileScaling(now time.Time) {
 	f.mu.Lock();defer f.mu.Unlock()
+ if now.IsZero() {now=time.Now().UTC()}
 	for _,run:=range f.scaling {if run.State=="running" {f.reconcileScalingLocked(run,now)}}
 }
 func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
@@ -175,7 +178,8 @@ func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
 	var standby,removable []*replica
 	active,capacity,seen,inFlight:=0,0,0,0
 	var load,waiting float64
-	var sample time.Time
+	allNew:=true
+ var readyActive int
 	for _,r:=range f.replicas {
 		v:=r.view
 		if !r.visible() || v.Pool!=run.Pool {continue}
@@ -185,9 +189,12 @@ func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
 			v.State!=m.state || f.replicaTuning(r).MaxInFlight!=m.capacity || !f.scalingMemberReady(r,run.Model,now) {
 			stop("Replica membership, health, metrics, tuning or ownership changed; reauthorize");return
 		}
-		if sample.IsZero() || v.ObservedAt.Before(sample) {sample=v.ObservedAt}
+		if !v.ObservedAt.After(m.observedAt) {allNew=false}
 		if v.State=="active" {
 			active++;capacity+=m.capacity;inFlight+=v.InFlight
+   // Ignore temporary in-flight saturation, but preserve readiness and pressure gates.
+   candidate:=*r;candidate.view.InFlight=0
+   if f.replicaRoutingReason(&candidate,now)=="" {readyActive++}
 			load+=max(float64(v.InFlight),*v.Metrics.Running)
 			waiting+=*v.Metrics.Waiting
 			if m.added && v.InFlight==0 && v.Metrics.Idle() {removable=append(removable,r)}
@@ -203,8 +210,11 @@ func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
 	limit:=f.policy(run.Pool).MaxInFlight
 	if limit>0 {run.Capacity=min(capacity,limit)}
 	run.UtilizationPercent=100*load/float64(run.Capacity)
-	if !sample.After(run.lastSample) {return}
-	run.lastSample=sample
+	if !allNew {return}
+ for _,r:=range f.replicas {
+  if !r.visible() || r.view.Pool!=run.Pool {continue}
+  m:=run.members[r.view.ID];m.observedAt=r.view.ObservedAt;run.members[r.view.ID]=m
+ }
 	dir:=scalingDirection(p,run.UtilizationPercent,waiting)
 	if dir!=run.direction {run.direction,run.samples=dir,0}
 	run.samples=min(3,run.samples+1)
@@ -221,7 +231,10 @@ func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
 		for _,r:=range removable {
 			remaining:=capacity-run.members[r.view.ID].capacity
 			if limit>0 {remaining=min(remaining,limit)}
-			if remaining>0 && 100*load/float64(remaining)<float64(p.HighPercent) {chosen,action=r,"drain";break}
+			candidate:=*r;candidate.view.InFlight=0
+   remainingReady:=readyActive
+   if f.replicaRoutingReason(&candidate,now)=="" {remainingReady--}
+   if remainingReady>=p.MinReplicas && remaining>0 && 100*load/float64(remaining)<float64(p.HighPercent) {chosen,action=r,"drain";break}
 		}
 	}
 	if chosen==nil {run.Message="No safe scaling action within replica and pool limits";return}

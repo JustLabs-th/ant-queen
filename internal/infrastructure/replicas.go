@@ -295,7 +295,7 @@ func (f *Fleet) Run(ctx context.Context) {
 		go func(){
 			defer wg.Done()
 			ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
-			for {select {case <-ctx.Done():return;case now:=<-ticker.C:f.reconcileScaling(now)}}
+			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{})}}
 		}()
 	}
 	for _, r := range f.replicas {

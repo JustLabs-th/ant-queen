@@ -830,13 +830,15 @@ fresh running/waiting gauges and idle standbys. Choose min/max active counts (at
 minimum), separate low/high utilization thresholds, 30–600 second cooldown and 5–120 minute
 window. Enable only after explicit acknowledgement. Admins can observe but cannot mutate.
 
-The controller samples every five seconds using distinct fresh observations. It computes load
+The controller samples every five seconds and counts an observation round only after every
+member has published a strictly newer sample than in the previous counted round. It computes load
 from the larger of gateway in-flight and observed running requests per active replica, divides
 by effective capacity (sum of configured replica caps capped by pool limit), and observes waiting
 requests. Three successive samples and the cooldown are required for a single resume/drain.
 Scale-out is bounded by actual warm standby and the existing pool cap. Scale-in only removes a
 replica resumed during that window, only when idle, and preserves the minimum and post-removal
-headroom. Original active replicas are never auto-drained. Existing inference is not cancelled.
+headroom, including the minimum number of remaining replicas satisfying readiness and
+queue/KV pressure gates (ignoring temporary in-flight saturation). Original active replicas are never auto-drained. Existing inference is not cancelled.
 Maintenance, canary, stale/missing metrics, configuration changes, ownership or inventory changes
 suspend automation; expiration or explicit stop preserves current membership. The window and last
 32 transition events are in memory; restart does not restore automation or resume traffic.
@@ -848,3 +850,7 @@ GET /admin/api/infrastructure/autoscaling; Owner POST /admin/api/infrastructure/
 The start draft includes acknowledge and plan (min_replicas, max_replicas, high_percent,
 low_percent, cooldown_seconds, window_minutes); stop includes acknowledge and the current run_id.
 The gateway validates dedicated origins and records an audit attempt before forwarding.
+Each start/stop requires a separate UI acknowledgement tied to the current pool, plan and window.
+Engine running/waiting gauges above 640,000 are treated as invalid and suspend automation.
+Load is a request-slot proxy, not measured GPU utilization, KV cache capacity or token throughput.
+KV pressure gates remain enforced by existing routing policy; no separate GPU utilization scaling trigger is introduced.

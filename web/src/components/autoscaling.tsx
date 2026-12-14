@@ -46,19 +46,29 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
   const [pools, setPools] = useState<Pool[] | null>(null);
   const [selected, setSelected] = useState("");
   const [plan, setPlan] = useState<Plan>(defaults);
-  const [ack, setAck] = useState(false);
+  const [ack, setAck] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
+    if (busy) return;
     const c = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function poll() {
       try {
         const v = await api<{ pools: Pool[] }>(endpoint, { signal: c.signal });
-        if (!c.signal.aborted) setPools(Array.isArray(v?.pools) ? v.pools : null);
+        if (!c.signal.aborted) {
+          if (Array.isArray(v?.pools)) setPools(v.pools);
+          else {
+            setPools(null);
+            setAck("");
+          }
+        }
       } catch {
-        if (!c.signal.aborted) setPools(null);
+        if (!c.signal.aborted) {
+          setPools(null);
+          setAck("");
+        }
       }
       if (!c.signal.aborted) timer = setTimeout(poll, 5000);
     }
@@ -67,10 +77,20 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
       c.abort();
       clearTimeout(timer);
     };
-  }, [generation, refresh]);
+  }, [generation, refresh, busy]);
   const pool = pools?.find((p) => p.pool === selected);
   const run = pool?.run;
   const running = run?.state === "running";
+  const confirmation = JSON.stringify([
+    generation,
+    selected,
+    run?.id,
+    run?.state,
+    pool?.active,
+    pool?.replicas,
+    plan,
+  ]);
+  const acknowledged = ack === confirmation;
   const valid =
     !!pool &&
     Object.values(plan).every(Number.isInteger) &&
@@ -88,8 +108,9 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
     plan.window_minutes <= 120;
   async function act(action: "start" | "stop") {
     const allowed = action === "start" ? valid && !running : running;
-    if (!owner || !pool || busy || !ack || !allowed) return;
+    if (!owner || !pool || busy || !acknowledged || !allowed) return;
     setBusy(true);
+    setAck("");
     setError("");
     try {
       const path = endpoint + "/" + encodeURIComponent(pool.pool) + "/" + action;
@@ -99,11 +120,13 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
           action === "start" ? { acknowledge: true, plan } : { acknowledge: true, run_id: run?.id },
         ),
       });
+      if (!Array.isArray(v?.pools)) throw new Error("Scaling action result not confirmed.");
       setPools(v.pools);
     } catch (e) {
       setError(String(e));
+      setPools(null);
     } finally {
-      setAck(false);
+      setAck("");
       setBusy(false);
       setRefresh((n) => n + 1);
     }
@@ -130,7 +153,7 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
                 min_replicas: Math.max(1, p?.active ?? 1),
                 max_replicas: Math.min(p?.replicas ?? 2, (p?.active ?? 1) + 1),
               });
-              setAck(false);
+              setAck("");
             }}
           >
             <option value="">Select pool</option>
@@ -171,22 +194,27 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
                 {f.label}
                 <input
                   type="number"
-                  value={plan[f.key]}
+                  value={Number.isNaN(plan[f.key]) ? "" : plan[f.key]}
                   disabled={busy}
                   onChange={(e) => {
-                    setPlan((p) => ({ ...p, [f.key]: Number(e.target.value) }));
-                    setAck(false);
+                    setPlan((p) => ({ ...p, [f.key]: e.target.valueAsNumber }));
+                    setAck("");
                   }}
                 />
               </label>
             ))}
           <label>
-            <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={acknowledged}
+              disabled={busy}
+              onChange={(e) => setAck(e.target.checked ? confirmation : "")}
+            />
             I authorize {running ? "stopping automation" : "bounded automatic routing changes"}.
           </label>
           <button
             type="button"
-            disabled={!ack || busy || (!running && !valid)}
+            disabled={!acknowledged || busy || (!running && !valid)}
             onClick={() => void act(running ? "stop" : "start")}
           >
             {running ? "Stop autoscaling" : "Enable autoscaling"}
