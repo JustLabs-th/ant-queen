@@ -1,5 +1,29 @@
 # Verification · 2026-11-01
 
+## ant-drones 0.3.42 and queen `5368fce` · 2026-12-14
+
+**Queen `5368fce`** ("Let a job's owner edit it", PR #25) is deployed: production's `VERSION` is `5368fce`, and a job's
+owner can edit it (name, schedule, time zone, prompt, folder, time limit, e-mail).
+
+**ant-drones 0.3.42** is released as `v0.3.42` to `JustLabs-th/ant-code-releases` (repo `ant` at `0d81602` on `main`).
+The Owner ran `scripts/release.ps1` themselves, since it reads the signing key; Claude prepared the commits and the
+notes and did not touch the key.
+
+- **What it carries since 0.3.41:** workers as places in the chat (the sidebar's Workers section, a worker's past
+  chats, rename and archive, the same chat view as for a folder); a Worker jobs page of its own with a form dialog that
+  uses the Scheduled page's choices; job editing; a command that exits non-zero is no longer shown red; an approval in
+  a worker's chat can be answered. The Workers page is removed.
+- **Checked:** before the release, `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `tsc` and the
+  22 node tests passed. After it: the release is not a draft and has the installer (168 MB) and
+  `latest-enterprise.json` (naming 0.3.42); the installer on GitHub has the same SHA-256 as the one built (`36b42843…`).
+- **Tried in Drones (a dev build of the same code) against production:** a worker's chat answered a whole turn; a job
+  made on the Worker jobs page and run with Run now ran on `edge-jetson` and completed with the agent's answer and its
+  thread recorded; a worker's chat was renamed and archived. `edge-jetson` runs a worker built from the new allow-list
+  (previous binary kept as `~/.local/bin/ant-worker.prev`).
+- **Not checked:** installing 0.3.42 and an installed 0.3.41 updating itself to it; the same flows in the installed
+  app rather than the dev build; the 503 "Request logging is unavailable" that one worker chat got once at 06:43 UTC
+  (it did not return; queen does not log why its capture start failed, see `gateway.go`).
+
 ## ant-drones 0.3.41 · 2026-12-14
 
 Released as `v0.3.41` to `JustLabs-th/ant-code-releases` (repo `ant` at `ef3ed3a` on `main`: "Version 0.3.41" after
