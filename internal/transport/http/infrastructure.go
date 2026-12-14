@@ -89,6 +89,12 @@ func (a *Admin) infrastructureAction(w http.ResponseWriter, r *http.Request) {
 	if !a.audit(w, r, "infrastructure."+action, id) {
 		return
 	}
+	// New controllers expose the dedicated origin. Reject known direct
+	// provider bypasses before lifecycle commands. Existing older controllers
+	// retain the legacy behavior for their operator-owned static replicas.
+	if action=="start" || action=="stop" || action=="restart" {
+		if !a.checkReplicaLifecycle(w,r,id) { return }
+	}
 	infrastructureControlProxy(w, r, "/replicas/"+id+"/"+action)
 }
 

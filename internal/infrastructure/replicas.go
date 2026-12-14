@@ -41,7 +41,7 @@ var scriptPath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`)
 var envName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 func validateReplicas(c Config) error {
-	if len(c.Replicas) > 64 {
+	if len(c.Replicas)+len(c.DeploymentProfiles) > 64 {
 		return errors.New("at most 64 replicas are supported")
 	}
 	nodes := map[string]Node{}
@@ -49,7 +49,7 @@ func validateReplicas(c Config) error {
 		nodes[n.ID] = n
 	}
 	ids, origins := map[string]bool{}, map[string]bool{}
-	for _, r := range c.Replicas {
+	for _, r := range allReplicaSpecs(c) {
 		n, ok := nodes[r.Node]
 		if !ok || !nodeID.MatchString(r.ID) || !nodeID.MatchString(r.Pool) || ids[r.ID] {
 			return fmt.Errorf("invalid replica id, pool or node: %q", r.ID)
@@ -115,6 +115,9 @@ type ReplicaView struct {
 	Cordoned bool `json:"cordoned"`
 	CanStart   bool      `json:"can_start"`
 	CanStop    bool      `json:"can_stop"`
+	CanRestart bool `json:"can_restart"`
+	ManagedProfile bool `json:"managed_profile,omitempty"`
+	Origin string `json:"origin,omitempty"`
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
 	Benchmarking bool `json:"benchmarking"`
 	Error      string    `json:"error,omitempty"`
@@ -129,6 +132,10 @@ type replica struct {
 	adapter engines.Adapter
 	epoch  uint64
 	last   uint64
+	profile bool
+	registered bool
+	definition string
+	requireReady bool
 }
 
 // Fleet is the optional internal transport and lifecycle controller. A request holds
@@ -140,6 +147,7 @@ type Fleet struct {
 	nodes []Node
 	cordoned map[string]bool
 	replicas []*replica
+	deploymentPath string
 	seq      uint64
 	probe    *http.Client
 	transport http.RoundTripper
@@ -149,11 +157,12 @@ type Fleet struct {
 
 func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	if err := validateCluster(c); err != nil { return nil, err }
+	if err := validateDeploymentPath(c); err != nil { return nil, err }
 	if err := validateReplicas(c); err != nil {
 		return nil, err
 	}
 	f := &Fleet{
-		ctx: ctx,
+		ctx: ctx, deploymentPath:c.DeploymentRegistryPath,
 		cluster: c.ClusterManagement, nodes: append([]Node(nil), c.Nodes...), cordoned: map[string]bool{},
 		probe: Client(4 * time.Second),
 		transport: &http.Transport{MaxIdleConns: 128, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second},
@@ -161,7 +170,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 			// The remote path is validated at startup. No shell arguments, sudo, or
 			// user-provided command fragments are accepted.
 			cmd := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-				"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile="+c.KnownHosts, "-o", "ConnectTimeout=4",
+				"-o", "IdentitiesOnly=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile="+c.KnownHosts, "-o", "ConnectTimeout=4",
 				"-i", c.SSHKey, "-l", n.User, "--", n.Host, script)
 			return cmd.Run()
 		},
@@ -170,7 +179,8 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	for _, n := range c.Nodes {
 		nodes[n.ID] = n
 	}
-	for _, spec := range c.Replicas {
+	for i, spec := range allReplicaSpecs(c) {
+		profile := i >= len(c.Replicas)
 		n := nodes[spec.Node]
 		u, _ := Origin(replicaOrigin(n, spec))
 		key := ""
@@ -187,11 +197,12 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		// Fail closed after a restart. An operator must explicitly resume an
 		// existing engine or start a managed one before it accepts requests.
 		f.replicas = append(f.replicas, &replica{
-			spec: spec, node: n, origin: u, key: key, adapter:adapter,
+			spec: spec, node: n, origin: u, key: key, adapter:adapter, profile:profile, definition:deploymentDefinition(c,n,spec),
 			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
-				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != "", BenchmarkModel:benchmarkModel},
+				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != "", CanRestart: spec.Start != "" && spec.Stop != "", ManagedProfile:profile, Origin:u.String(), BenchmarkModel:benchmarkModel},
 		})
 	}
+	if err := f.loadDeployments(); err != nil { return nil, err }
 	return f, nil
 }
 
@@ -206,6 +217,7 @@ func (f *Fleet) Views() []ReplicaView {
 	defer f.mu.Unlock()
 	out := make([]ReplicaView, 0, len(f.replicas))
 	for _, r := range f.replicas {
+		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
 		v.Ready = ready(v, time.Now())
@@ -221,7 +233,7 @@ func (f *Fleet) Views() []ReplicaView {
 func (f *Fleet) poll(ctx context.Context, r *replica) {
 	f.mu.Lock()
 	epoch := r.epoch
-	if r.view.State == "starting" || r.view.State == "stopping" {
+	if !r.visible() || changingLifecycle(r.view.State) {
 		f.mu.Unlock()
 		return
 	}
@@ -244,7 +256,7 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r.epoch == epoch {
+	if r.visible() && r.epoch == epoch {
 		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, time.Now().UTC()
 		r.view.Capabilities, r.view.Metrics = caps, metrics
 	}
@@ -377,7 +389,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 }
 
 func ValidReplicaAction(id, action string) bool {
-	return nodeID.MatchString(id) && (action == "drain" || action == "resume" || action == "start" || action == "stop")
+	return nodeID.MatchString(id) && (action == "drain" || action == "resume" || action == "start" || action == "stop" || action == "restart")
 }
 
 // Action changes admission atomically. Start/stop are asynchronous, bounded
@@ -390,7 +402,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	defer f.mu.Unlock()
 	var r *replica
 	for _, candidate := range f.replicas {
-		if candidate.view.ID == id {
+		if candidate.view.ID == id && candidate.visible() {
 			r = candidate
 			break
 		}
@@ -399,7 +411,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 		return 404, errors.New("replica not found")
 	}
 	v := &r.view
-	if f.cordoned[v.Node] && (action == "resume" || action == "start") { return 409, errors.New("node is cordoned for maintenance") }
+	if f.cordoned[v.Node] && (action == "resume" || action == "start" || action == "restart") { return 409, errors.New("node is cordoned for maintenance") }
 	switch action {
 	case "drain":
 		if v.State != "active" && v.State != "draining" && v.State != "drained" {
@@ -413,20 +425,26 @@ func (f *Fleet) Action(id, action string) (int, error) {
 		if v.State != "drained" {
 			return 409, errors.New("replica must be drained")
 		}
+		if (r.profile || r.requireReady) && !ready(*v,time.Now()) { return 409,errors.New("wait for fresh engine readiness before resume") }
+		r.requireReady=false
 		v.State = "active"
-	case "start", "stop":
+	case "start", "stop", "restart":
 		if (v.State != "drained" && !(action == "start" && v.State == "stopped")) || v.InFlight != 0 {
 			return 409, errors.New("replica must be drained with no active requests")
 		}
 		script := r.spec.Start
-		if action == "stop" {
+		if action == "stop" || action == "restart" {
 			script = r.spec.Stop
 		}
+		if action == "restart" && r.spec.Start == "" { return 409, errors.New("restart requires start and stop scripts") }
 		if script == "" {
 			return 409, errors.New("lifecycle script is not configured")
 		}
 		if action == "start" {
 			v.State = "starting"
+		} else if action == "restart" {
+			v.State = "restarting"
+			r.requireReady = true
 		} else {
 			v.State = "stopping"
 		}
@@ -449,24 +467,27 @@ func (f *Fleet) lifecycle(r *replica, action, script string) {
 	ctx, cancel := context.WithTimeout(f.ctx, 90*time.Second)
 	defer cancel()
 	msg := ""
-	if action == "stop" {
+	if action == "stop" || action == "restart" {
 		// Check the engine itself as well as Queen's admissions. Cancelled streams
 		// can remain active upstream briefly. Unknown or busy engine: refuse stop.
 		if !f.idle(ctx, r) {
-			msg = "stop refused: engine busy or request metrics unavailable"
+			msg = "stop/restart refused: engine busy or request metrics unavailable"
 		} else {
 			select {
 			case <-ctx.Done():
-				msg = "stop cancelled"
+				msg = "stop/restart cancelled"
 			case <-time.After(2 * time.Second):
 				if !f.idle(ctx, r) {
-					msg = "stop refused: engine busy or request metrics unavailable"
+					msg = "stop/restart refused: engine busy or request metrics unavailable"
 				}
 			}
 		}
 	}
 	if msg == "" && f.run(ctx, r.node, script) != nil {
 		msg = "lifecycle script failed or timed out; inspect the node"
+	}
+	if msg == "" && action == "restart" {
+		if ctx.Err() != nil || f.run(ctx, r.node, r.spec.Start) != nil { msg = "restart start step failed or timed out; inspect the node" }
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -477,10 +498,11 @@ func (f *Fleet) lifecycle(r *replica, action, script string) {
 	r.view.Error = msg
 	r.view.State = "drained"
 	if msg == "" {
-		if action == "start" {
+		if action == "start" && !r.profile && !r.requireReady {
 			r.view.State = "active"
-		} else {
+		} else if action == "stop" {
 			r.view.State = "stopped"
 		}
+		// Restart and profile start require an explicit resume after fresh readiness.
 	}
 }

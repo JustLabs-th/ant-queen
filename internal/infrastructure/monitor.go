@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -39,6 +40,8 @@ type Config struct {
 	KnownHosts string `json:"known_hosts"`
 	Nodes []Node `json:"nodes"`
 	Replicas []ReplicaConfig `json:"replicas,omitempty"`
+	DeploymentProfiles []ReplicaConfig `json:"deployment_profiles,omitempty"`
+	DeploymentRegistryPath string `json:"deployment_registry_path,omitempty"`
 	Analytics *AnalyticsConfig `json:"analytics,omitempty"`
 	ClusterManagement *ClusterConfig `json:"cluster_management,omitempty"`
 	NodeRegistryPath string `json:"node_registry_path,omitempty"`
@@ -88,6 +91,8 @@ func LoadConfig(path string) (Config, error) {
 	if _, err := registrySettings(c); err != nil { return c, err }
 	if err := validateCluster(c); err != nil { return c, err }
 	if err := validateReplicas(c); err != nil { return c, err }
+	if err := validateDeploymentPath(c); err != nil { return c, err }
+	if abs,err:=filepath.Abs(path); err==nil && c.DeploymentRegistryPath==abs { return c,errors.New("deployment registry must not overwrite config") }
 	if err := c.Analytics.defaults(); err != nil { return c, err }
 	return c, nil
 }

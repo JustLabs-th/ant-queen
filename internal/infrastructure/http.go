@@ -85,6 +85,18 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if err != nil { http.Error(w, err.Error(), status); return }
 		writeJSON(w, map[string]bool{"accepted":true})
 	}))
+	mux.HandleFunc("GET /deployment-profiles", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, f.Deployments())
+	}))
+	for _, method := range []string{"PUT","DELETE"} {
+		mux.HandleFunc(method+" /deployment-profiles/{id}", authorize(managementToken, func(w http.ResponseWriter,r *http.Request) {
+			// No browser-supplied deployment config or payload is accepted.
+			if r.ContentLength != 0 || len(r.TransferEncoding)!=0 { http.Error(w,"deployment request must have no body",400);return }
+			status,err:=f.SetDeployment(r.PathValue("id"),r.Method=="PUT")
+			if err!=nil { http.Error(w,err.Error(),status);return }
+			writeJSON(w,map[string]bool{"accepted":true})
+		}))
+	}
 	mux.HandleFunc("GET /replicas", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Views())
 	}))
@@ -113,6 +125,13 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted":true})
 	}))
 	if routingToken != managementToken {
+		mux.HandleFunc("GET /pools/{pool}/v1/models", authorize(routingToken,func(w http.ResponseWriter,r *http.Request) {
+			ids,ok:=f.PoolModels(r.PathValue("pool"))
+			if !ok { http.Error(w,"pool not found",404);return }
+			data:=make([]map[string]string,0,len(ids))
+			for _,id:=range ids { data=append(data,map[string]string{"id":id,"object":"model"}) }
+			writeJSON(w,map[string]any{"object":"list","data":data})
+		}))
 		mux.HandleFunc("POST /pools/{pool}/v1/chat/completions", authorize(routingToken, func(w http.ResponseWriter, r *http.Request) {
 			f.Route(w, r, r.PathValue("pool"))
 		}))

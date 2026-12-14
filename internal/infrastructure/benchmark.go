@@ -41,7 +41,7 @@ func (f *Fleet) reserveBenchmark(id string) (*replica,error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _,r:=range f.replicas {
-		if r.view.ID!=id { continue }
+		if r.view.ID!=id || !r.visible() { continue }
 		v:=&r.view
 		if r.spec.BenchmarkModel=="" || f.cordoned[v.Node] || v.State!="active" || !ready(*v,time.Now()) || v.InFlight!=0 || v.Benchmarking || !v.Capabilities.Idle {
 			return nil,errors.New("benchmark requires an opted-in, ready, idle replica with request gauges")

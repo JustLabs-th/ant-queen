@@ -139,7 +139,7 @@ export function InfrastructurePanel({
         onCatalogChange={onCatalogChange}
       />
       <ClusterPanel generation={generation} owner={owner} />
-      <ReplicaPanel generation={generation} owner={owner} />
+      <ReplicaPanel generation={generation} owner={owner} onCatalogChange={onCatalogChange} />
       <AnalyticsPanel generation={generation} />
       {snapshot.nodes.map((node) => (
         <section className="panel" key={node.id}>
@@ -239,14 +239,42 @@ type Replica = {
   cordoned?: boolean;
   can_start: boolean;
   can_stop: boolean;
+  can_restart?: boolean;
+  managed_profile?: boolean;
   benchmark_model?: string;
   benchmarking?: boolean;
   error?: string;
 };
-type ReplicaAction = "resume" | "drain" | "start" | "stop" | "benchmark";
+type ReplicaAction = "resume" | "drain" | "start" | "stop" | "restart" | "benchmark";
+type DeploymentProfile = {
+  id: string;
+  node: string;
+  pool: string;
+  engine: string;
+  origin: string;
+  registered: boolean;
+  can_start: boolean;
+  can_stop: boolean;
+  weight: number;
+  max_in_flight: number;
+  state: string;
+  can_remove: boolean;
+};
+type DeploymentView = { enabled: boolean; profiles: DeploymentProfile[] };
 
-function ReplicaPanel({ generation, owner }: { generation: number; owner: boolean }) {
+function ReplicaPanel({
+  generation,
+  owner,
+  onCatalogChange,
+}: {
+  generation: number;
+  owner: boolean;
+  onCatalogChange: () => void;
+}) {
   const [replicas, setReplicas] = useState<Replica[]>([]);
+  const [deployments, setDeployments] = useState<DeploymentView | null>(null);
+  const [providerDraft, setProviderDraft] = useState<{ pool: string; name: string } | null>(null);
+  const [notice, setNotice] = useState("");
   const [registry, setRegistry] = useState<EngineDescriptor[]>([]);
   useEffect(() => {
     const c = new AbortController();
@@ -279,6 +307,14 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
           setError(String(e));
         }
       }
+      try {
+        const data = await api<DeploymentView>("/infrastructure/deployment-profiles", {
+          signal: c.signal,
+        });
+        if (!c.signal.aborted) setDeployments(Array.isArray(data.profiles) ? data : null);
+      } catch {
+        if (!c.signal.aborted) setDeployments(null);
+      }
       if (!c.signal.aborted) timer = setTimeout(poll, 3000);
     }
     void poll();
@@ -290,9 +326,9 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
 
   async function act(replica: Replica, action: ReplicaAction) {
     if (
-      (action === "stop" || action === "drain") &&
+      ["stop", "drain", "restart"].includes(action) &&
       !window.confirm(
-        `${action === "stop" ? "Stop" : "Drain"} ${replica.id}? This may reduce pool capacity.`,
+        `${action} ${replica.id}? This may reduce pool capacity. Restart requires fresh idle checks and an explicit resume after completion.`,
       )
     ) {
       return;
@@ -323,6 +359,61 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
     }
   }
 
+  async function setDeployment(profile: DeploymentProfile, register: boolean) {
+    if (
+      !window.confirm(
+        register
+          ? `Register ${profile.id} as drained? No engine command will run.`
+          : `Unregister ${profile.id}? The remote engine is not stopped or removed.`,
+      )
+    )
+      return;
+    setBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      await api("/infrastructure/deployment-profiles/" + encodeURIComponent(profile.id), {
+        method: register ? "PUT" : "DELETE",
+      });
+      setNotice(
+        register
+          ? "Replica registered as drained. Wait for readiness, then explicitly resume."
+          : "Replica unregistered; the remote engine was not changed.",
+      );
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusy(false);
+      setRefresh((v) => v + 1);
+    }
+  }
+  async function createPoolProvider() {
+    if (!providerDraft) return;
+    setBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      await api("/infrastructure/pool-providers/" + encodeURIComponent(providerDraft.name), {
+        method: "PUT",
+        body: JSON.stringify({ pool: providerDraft.pool }),
+      });
+      setNotice(
+        `Pool provider ${providerDraft.name} created. Create or deliberately remap aliases in Models, then grant access in Policies.`,
+      );
+      setProviderDraft(null);
+      onCatalogChange();
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusy(false);
+      setRefresh((v) => v + 1);
+    }
+  }
+  const pools = Array.from(new Set(replicas.map((r) => r.pool)));
+  const modelIDs = (pool: string) =>
+    Array.from(
+      new Set(replicas.filter((r) => r.pool === pool && r.ready).flatMap((r) => r.models)),
+    );
   return (
     <section className="panel" aria-label="Model replicas">
       <h2>Model replicas</h2>
@@ -347,6 +438,108 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
         <p role="alert" className="error">
           {actionError}
         </p>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      <h3>Deployment profiles</h3>
+      <p>
+        Profiles reserve dedicated Fleet endpoints and operator-configured launch scripts. No
+        arbitrary shell commands, package installs or container definitions can be submitted here.
+      </p>
+      {!deployments?.enabled && (
+        <p>
+          Deployment registry is disabled or unavailable. Existing configured replicas continue to
+          work.
+        </p>
+      )}
+      {deployments?.profiles.map((profile) => (
+        <div key={profile.id}>
+          <h4>
+            {profile.id} · {profile.engine}
+          </h4>
+          <p>
+            {profile.node} · Pool {profile.pool} · <code>{profile.origin}</code> · {profile.state}
+          </p>
+          <p>
+            Weight {profile.weight} · Capacity {profile.max_in_flight || "unlimited"} ·{" "}
+            {profile.can_start ? "Start script" : "No start script"} ·{" "}
+            {profile.can_stop ? "Stop script" : "No stop script"}
+          </p>
+          {owner && (
+            <button
+              type="button"
+              disabled={busy || (profile.registered && !profile.can_remove)}
+              onClick={() => void setDeployment(profile, !profile.registered)}
+            >
+              {profile.registered ? "Unregister replica" : "Register replica"}
+            </button>
+          )}
+        </div>
+      ))}
+      {owner && pools.length > 0 && (
+        <div>
+          <h3>Pool provider</h3>
+          <p>
+            Route through Fleet using a separate routing credential. Existing direct aliases are
+            never moved automatically.
+          </p>
+          {!providerDraft ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setProviderDraft({ pool: pools[0], name: "" })}
+            >
+              Create pool provider
+            </button>
+          ) : (
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void createPoolProvider();
+              }}
+            >
+              <fieldset disabled={busy}>
+                <label className="field">
+                  Pool
+                  <select
+                    value={providerDraft.pool}
+                    onChange={(e) => setProviderDraft({ ...providerDraft, pool: e.target.value })}
+                  >
+                    {pools.map((pool) => (
+                      <option key={pool}>{pool}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  Pool provider name
+                  <input
+                    value={providerDraft.name}
+                    maxLength={64}
+                    onChange={(e) => setProviderDraft({ ...providerDraft, name: e.target.value })}
+                    required
+                  />
+                </label>
+              </fieldset>
+              <p>Discovered model IDs: {modelIDs(providerDraft.pool).join(" · ") || "None yet"}</p>
+              <div className="actions">
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={
+                    busy ||
+                    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(providerDraft.name) ||
+                    !pools.includes(providerDraft.pool)
+                  }
+                >
+                  Save pool provider
+                </button>
+                <button type="button" disabled={busy} onClick={() => setProviderDraft(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
       {!error && replicas.length === 0 && (
         <p>No replica pools configured. Existing providers are unaffected.</p>
@@ -399,7 +592,9 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
               </button>{" "}
               <button
                 type="button"
-                disabled={busy || r.cordoned || r.state !== "drained"}
+                disabled={
+                  busy || r.cordoned || r.state !== "drained" || (r.managed_profile && !r.ready)
+                }
                 onClick={() => void act(r, "resume")}
               >
                 Resume
@@ -426,6 +621,21 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
                   onClick={() => void act(r, "start")}
                 >
                   Start
+                </button>
+              )}{" "}
+              {r.can_restart && (
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    r.cordoned ||
+                    r.state !== "drained" ||
+                    r.in_flight !== 0 ||
+                    !r.capabilities?.idle_metrics
+                  }
+                  onClick={() => void act(r, "restart")}
+                >
+                  Restart
                 </button>
               )}{" "}
               {r.can_stop && (

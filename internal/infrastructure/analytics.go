@@ -105,7 +105,7 @@ func NewAnalytics(c Config, registries ...*NodeRegistry) (*Analytics,error) {
 	if err:=cfg.defaults(); err!=nil { return nil,err }
 	a.config=&cfg
 	for _, n:=range c.Nodes { a.series[seriesKey("node",n.ID)]=Series{Kind:"node",ID:n.ID} }
-	for _, r:=range c.Replicas { a.series[seriesKey("replica",r.ID)]=Series{Kind:"replica",ID:r.ID} }
+	for _, r:=range allReplicaSpecs(c) { a.series[seriesKey("replica",r.ID)]=Series{Kind:"replica",ID:r.ID} }
 	if len(registries)>0 { a.syncManaged(registries[0].Samples()) }
 	if cfg.HistoryPath != "" {
 		if err:=a.load(); err!=nil { return nil,fmt.Errorf("load analytics history: %w",err) }
@@ -211,7 +211,9 @@ func (a *Analytics) record(now time.Time,nodes []Sample,replicas []ReplicaView) 
 		a.evaluate("node",n.ID,"node_unavailable","Node offline or stale",n.Status!="pending",n.Status=="offline"||n.Status=="stale",now)
 		a.evaluate("node",n.ID,"gpu_temperature","GPU temperature exceeds threshold",p.Temperature!=nil,p.Temperature!=nil && *p.Temperature>=a.config.TemperatureC,now)
 	}
+	seenReplicas:=map[string]bool{}
 	for _,r:=range replicas {
+		seenReplicas[r.ID]=true
 		p:=Point{At:now,Status:r.State,InFlight:&r.InFlight}
 		if r.State=="active" && !r.Ready { p.Status="unready" }
 		if r.Ready { p.Running,p.Waiting,p.KV,p.Generated=r.Metrics.Running,r.Metrics.Waiting,r.Metrics.KVCache,r.Metrics.GeneratedTokens }
@@ -221,6 +223,13 @@ func (a *Analytics) record(now time.Time,nodes []Sample,replicas []ReplicaView) 
 		active:=r.State=="active"
 		a.evaluate("replica",r.ID,"kv_pressure","KV cache exceeds threshold",!active||p.KV!=nil,active&&p.KV!=nil&&*p.KV>=a.config.KVRatio,now)
 		a.evaluate("replica",r.ID,"queue_pressure","Waiting requests exceed threshold",!active||p.Waiting!=nil,active&&p.Waiting!=nil&&*p.Waiting>=a.config.WaitingRequests,now)
+	}
+	for _,series:=range a.series {
+		if series.Kind!="replica" || seenReplicas[series.ID] { continue }
+		a.appendPoint("replica",series.ID,Point{At:now,Status:"unregistered"})
+		for _,rule:=range []string{"replica_unready","kv_pressure","queue_pressure"} {
+			a.evaluate("replica",series.ID,rule,"",true,false,now)
+		}
 	}
 }
 func (a *Analytics) appendPoint(kind,id string,p Point) {

@@ -40,7 +40,7 @@ func lessLoaded(a, b *replica) bool {
 // Caller holds f.mu; an admission cap includes streaming requests and benchmarks.
 func (f *Fleet) available(r *replica, now time.Time) bool {
 	v := r.view
-	return !f.cordoned[v.Node] && v.State == "active" && !v.Benchmarking && ready(v, now) &&
+	return r.visible() && !f.cordoned[v.Node] && v.State == "active" && !v.Benchmarking && ready(v, now) &&
 		(r.spec.MaxInFlight == 0 || v.InFlight < r.spec.MaxInFlight)
 }
 
@@ -80,7 +80,7 @@ func (f *Fleet) Topology() ClusterView {
 		idle := true
 		pools := map[string]bool{}
 		for _, r := range f.replicas {
-			if r.view.Node != n.ID { continue }
+			if r.view.Node != n.ID || !r.visible() { continue }
 			v.Replicas = append(v.Replicas, r.view.ID)
 			if !pools[r.view.Pool] { pools[r.view.Pool] = true; v.Pools = append(v.Pools, r.view.Pool) }
 			v.InFlight += r.view.InFlight
@@ -93,7 +93,7 @@ func (f *Fleet) Topology() ClusterView {
 			v.State = "drained"
 			if v.InFlight > 0 { v.State = "draining" }
 			for _, r := range f.replicas {
-				if r.view.Node == n.ID && (r.view.State == "starting" || r.view.State == "stopping" || r.view.State == "draining") { v.State = "draining" }
+				if r.visible() && r.view.Node == n.ID && (changingLifecycle(r.view.State) || r.view.State == "draining") { v.State = "draining" }
 			}
 			v.IdleObserved = v.State == "drained" && idle && len(v.Replicas)>0
 		}
@@ -118,7 +118,7 @@ func (f *Fleet) NodeAction(id, action string) (int, error) {
 	if !found { return 404, errors.New("node not found") }
 	if action == "uncordon" {
 		for _, r := range f.replicas {
-			if r.view.Node == id && (r.view.InFlight != 0 || r.view.State == "starting" || r.view.State == "stopping" || r.view.State == "draining") {
+			if r.visible() && r.view.Node == id && (r.view.InFlight != 0 || changingLifecycle(r.view.State) || r.view.State == "draining") {
 				return 409, errors.New("node still draining or changing lifecycle")
 			}
 		}
@@ -130,8 +130,8 @@ func (f *Fleet) NodeAction(id, action string) (int, error) {
 	now := time.Now()
 	for _, r := range f.replicas {
 		v := r.view
-		if v.Node != id { continue }
-		if v.State == "starting" || v.State == "stopping" { return 409, errors.New("node has a lifecycle operation in progress") }
+		if v.Node != id || !r.visible() { continue }
+		if changingLifecycle(v.State) { return 409, errors.New("node has a lifecycle operation in progress") }
 		if v.State != "active" { continue }
 		// Discovery failure is not permission to remove an unknown model.
 		if !ready(v, now) || len(v.Models) == 0 { return 409, errors.New("active replica model discovery is unavailable or stale") }
@@ -148,7 +148,7 @@ func (f *Fleet) NodeAction(id, action string) (int, error) {
 	}
 	f.cordoned[id] = true
 	for _, r := range f.replicas {
-		if r.view.Node != id { continue }
+		if r.view.Node != id || !r.visible() { continue }
 		clearIdleObservation(r)
 		if r.view.State == "active" {
 			r.view.State = "draining"

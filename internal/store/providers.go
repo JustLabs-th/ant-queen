@@ -88,3 +88,12 @@ func (s *Store) DeleteUIProvider(ctx context.Context, name string) error {
 	if _,e=tx.Exec(ctx,`DELETE FROM providers WHERE name=$1`,name);e!=nil {return e}
 	return tx.Commit(ctx)
 }
+
+// CreatePoolProvider is insert-only, using the same encrypted provider catalog.
+func (s *Store) CreatePoolProvider(ctx context.Context,name,baseURL,key string) error {
+	sealed,err:=s.Cipher.Seal([]byte(key),"provider:"+name)
+	if err!=nil { return err }
+	tag,err:=s.DB.Exec(ctx,`INSERT INTO providers(name,type,base_url,api_key_sealed) VALUES($1,'openai',$2,$3) ON CONFLICT DO NOTHING`,name,baseURL,sealed)
+	if err==nil && tag.RowsAffected()==0 { return ErrInUse }
+	return err
+}

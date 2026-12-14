@@ -28,7 +28,7 @@ func main() {
 		log.Fatal(err)
 	}
 	routingToken := os.Getenv("QUEEN_INFRASTRUCTURE_ROUTING_TOKEN")
-	if len(config.Replicas) > 0 && (len(routingToken) < 32 || routingToken == token) {
+	if len(config.Replicas)+len(config.DeploymentProfiles) > 0 && (len(routingToken) < 32 || routingToken == token) {
 		log.Fatal("replicas require a distinct QUEEN_INFRASTRUCTURE_ROUTING_TOKEN of at least 32 characters")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
