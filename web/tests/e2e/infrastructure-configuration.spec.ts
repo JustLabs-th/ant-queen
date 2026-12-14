@@ -138,17 +138,20 @@ test("configuration editor validates exact changes, exports, imports and rolls b
 
   await panel.getByRole("button", { name: "Import settings JSON" }).click();
   // Invalid imported schema is rejected before any write (mock rejects invalid inventory).
-  await panel
-    .getByLabel("Configuration JSON", { exact: true })
-    .fill(
-      JSON.stringify({ ...fixture.baseline, replicas: { spark: { weight: 0, max_in_flight: 4 } } }),
-    );
+  const importEditor = panel.getByRole("textbox", { name: "Configuration JSON", exact: true });
+  const invalidJSON = JSON.stringify({
+    ...fixture.baseline,
+    replicas: { spark: { weight: 0, max_in_flight: 4 } },
+  });
+  await importEditor.fill(invalidJSON);
   await panel.getByRole("button", { name: "Validate and preview diff" }).click();
   await expect(panel.getByRole("alert")).toContainText("invalid replica tuning");
+  await expect(importEditor).toHaveValue(invalidJSON);
+  await expect(importEditor).toBeEnabled();
   expect(fixture.writes()).toBe(1);
   const imported = structuredClone(fixture.baseline);
   imported.replicas.spark.weight = 8;
-  await panel.getByLabel("Configuration JSON", { exact: true }).fill(JSON.stringify(imported));
+  await importEditor.fill(JSON.stringify(imported));
   await panel.getByRole("button", { name: "Validate and preview diff" }).click();
   await panel.getByRole("button", { name: "Apply reviewed configuration" }).click();
   await expect(panel.getByText("cccccccccccc (current)")).toBeVisible();

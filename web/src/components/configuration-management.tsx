@@ -512,9 +512,11 @@ function ConfigurationEditor({
                   }}
                 />
               </label>
-              <label className="field">
-                Configuration JSON
+              <div className="field">
+                <label htmlFor="queen-configuration-json">Configuration JSON</label>
                 <textarea
+                  id="queen-configuration-json"
+                  aria-label="Configuration JSON"
                   rows={12}
                   disabled={busy || stale}
                   value={raw}
@@ -524,7 +526,7 @@ function ConfigurationEditor({
                   }}
                   placeholder="Paste a complete exported version 1 snapshot"
                 />
-              </label>
+              </div>
               <p>
                 Import replaces only admission settings, and must include every existing pool and
                 replica. No node, credential or executable fields are accepted.
