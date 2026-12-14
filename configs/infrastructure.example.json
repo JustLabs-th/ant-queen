@@ -1,0 +1,20 @@
+{
+  "ssh_key": "/home/operator/.ssh/infra_readonly",
+  "known_hosts": "/home/operator/.ssh/known_hosts",
+  "nodes": [
+    {
+      "id": "dgx-spark",
+      "kind": "gb10",
+      "host": "192.0.2.10",
+      "user": "monitor",
+      "engine_url": "http://192.0.2.10:8000"
+    },
+    {
+      "id": "rtx-5090-01",
+      "kind": "nvidia",
+      "host": "192.0.2.11",
+      "user": "monitor",
+      "engine_url": "http://192.0.2.11:8000"
+    }
+  ]
+}

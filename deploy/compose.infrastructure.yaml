@@ -1,0 +1,7 @@
+# Optional override for Queen; the collector remains a separately managed process.
+# Use a TLS-protected internal origin reachable from the gateway container.
+services:
+  gateway:
+    environment:
+      QUEEN_INFRASTRUCTURE_URL: ${QUEEN_INFRASTRUCTURE_URL:?Set collector origin}
+      QUEEN_INFRASTRUCTURE_TOKEN: ${QUEEN_INFRASTRUCTURE_TOKEN:?Set collector token}

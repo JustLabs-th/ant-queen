@@ -178,6 +178,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/users/{id}/roles", a.PersonRoles)
 			r.Get("/email", a.Email)
 			r.Get("/workers", a.Workers)
+			r.Get("/infrastructure/nodes", infrastructureHandler())
 			r.Get("/worker-access", a.WorkerAccess)
 			r.Delete("/worker-access/{id}", a.rechecking(a.RevokeWorkerAccess))
 			r.Put("/workers/{id}/instructions", a.rechecking(a.PutWorkerInstructions))
