@@ -620,6 +620,16 @@ export function ModelsPanel({
                       Up to {formatNumber(m.max_input_tokens)} in,{" "}
                       {formatNumber(m.max_output_tokens)} out
                     </small>
+                    {(m.context_window_tokens || m.quantization) && (
+                      <small>
+                        Declared:{" "}
+                        {m.context_window_tokens
+                          ? formatNumber(m.context_window_tokens) + " context"
+                          : "Context unset"}
+                        {" · "}
+                        {m.quantization || "Quantization unset"}
+                      </small>
+                    )}
                   </td>
                   <td className="num">
                     ${m.input_usd_per_million} / ${m.output_usd_per_million}
@@ -706,16 +716,18 @@ export function ModelsPanel({
   );
 }
 
-function ModelEditor({
+export function ModelEditor({
   name,
   model,
   providers,
+  fixedMapping = false,
   onCancel,
   onSave,
 }: {
   name: string;
   model?: Model;
   providers: string[];
+  fixedMapping?: boolean;
   onCancel: () => void;
   onSave: (name: string, m: Model) => Promise<void>;
 }) {
@@ -740,6 +752,10 @@ function ModelEditor({
             ...stated("thinking", d.get("thinking")),
             ...positive("thinking_budget", d.get("thinking_budget")),
             ...positive("default_max_tokens", d.get("default_max_tokens")),
+            ...positive("context_window_tokens", d.get("context_window_tokens")),
+            ...(String(d.get("quantization") || "").trim()
+              ? { quantization: String(d.get("quantization")).trim() }
+              : {}),
           });
         } finally {
           setBusy(false);
@@ -782,6 +798,7 @@ function ModelEditor({
           spellCheck={false}
           placeholder="gpt-4o-mini…"
           defaultValue={model?.model}
+          readOnly={fixedMapping}
         />
       </label>
       <div className="form-pair">
@@ -793,7 +810,9 @@ function ModelEditor({
             inputMode="numeric"
             min="1"
             required
-            defaultValue={model?.max_input_tokens ?? 32768}
+            defaultValue={
+              fixedMapping ? model?.max_input_tokens || "" : (model?.max_input_tokens ?? 32768)
+            }
           />
         </label>
         <label className="field">
@@ -804,11 +823,41 @@ function ModelEditor({
             inputMode="numeric"
             min="1"
             required
-            defaultValue={model?.max_output_tokens ?? 4096}
+            defaultValue={
+              fixedMapping ? model?.max_output_tokens || "" : (model?.max_output_tokens ?? 4096)
+            }
           />
         </label>
       </div>
       <small className="hint">The input bound reserves quota before a request runs.</small>
+      <fieldset className="stack">
+        <legend>Declared deployment metadata (optional)</legend>
+        <small className="hint">
+          Operator-supplied, not verified by the engine. The input and output limits together must
+          fit a declared context window.
+        </small>
+        <label className="field">
+          Context window (tokens)
+          <input
+            name="context_window_tokens"
+            type="number"
+            min="1"
+            max="11000000"
+            step="1"
+            placeholder="Unknown"
+            defaultValue={model?.context_window_tokens || ""}
+          />
+        </label>
+        <label className="field">
+          Quantization
+          <input
+            name="quantization"
+            maxLength={64}
+            placeholder="Unknown (e.g. FP8 or Q4_K_M)"
+            defaultValue={model?.quantization || ""}
+          />
+        </label>
+      </fieldset>
       <div className="form-pair">
         <label className="field">
           Input USD per 1M tokens

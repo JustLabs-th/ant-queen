@@ -573,3 +573,67 @@ assessment is refreshed or closed. Export **queen-production-readiness.json**
 to retain the snapshot, evidence and local attestations for separate review.
 Do not treat the exported report as an approval or distribute it outside the
 authorized infrastructure team without reviewing its internal identifiers.
+
+## V4.11 — Model management center
+
+Open **Admin → Infrastructure → Model management center**. Admin and Owner
+can inspect Queen aliases, registered engine providers, and exact model IDs from
+managed replica pools. Owners can explicitly discover a registered direct
+engine and import a fresh exact model, or import an eligible model using an
+existing managed pool provider. If a pool has no provider, create one in the
+existing deployment setup first. Existing Models settings remain the source
+of truth for editing existing aliases and their prices, limits, and client
+capabilities.
+
+The controller's management-only `GET /model-inventory` uses existing
+replica observations (20-second freshness) and actual admission gates,
+including drain, cordon, queue/KV, capacity, and active benchmarks. It lists
+up to 128 distinct pool/model pairs with their observed replica IDs, engine
+kinds, eligible replica and node counts. Missing/stale observations or
+truncation mean unknown coverage, not proof of model absence. Unregistered
+profiles do not count. No engine probes, inference, downloads, loads, unloads,
+or lifecycle changes are triggered by this snapshot.
+
+The gateway's Admin/Owner `GET /admin/api/infrastructure/model-inventory`
+combines these observations with the existing catalog. Credential values and
+endpoint URLs are not returned. A pool alias marked eligible has observed
+eligible replicas, not verified model behavior or authentication. Direct engines
+are discovered explicitly through the existing Owner-only discovery endpoint;
+external providers are outside the pool assessment. Older/unreachable
+controllers retain catalog visibility but show unknown pool evidence.
+
+Owner-only `POST /admin/api/infrastructure/pool-model-aliases` accepts
+`{"alias":"my-coder","model":{...}}` with the existing model configuration
+shape. The API checks the stored provider and distinct routing key, validates
+the exact model via the pool's authenticated read-only models endpoint, and
+rechecks eligibility from a current controller snapshot. It locks the UI
+provider row version for the insert; changed/deleted providers and duplicate
+aliases are rejected. Operator-defined aliases are protected. Existing direct
+engine imports use their existing verification and insert-only endpoint.
+An alias creation never changes routing, grants policies, updates other
+aliases or verifies that a future request will be admitted.
+
+Optional metadata is stored in the existing model configuration JSON/YAML:
+
+```yaml
+models:
+  my-coder:
+    provider: coding-pool
+    model: qwen/coder
+    max_input_tokens: 4096
+    max_output_tokens: 512
+    context_window_tokens: 8192
+    quantization: FP8
+    images: false
+    input_usd_per_million: 0
+    output_usd_per_million: 0
+```
+
+Context window and quantization are operator declarations, not inferred
+from the model name or advertised as verified engine capabilities. If context
+is declared, it must accommodate the sum of the configured input and output
+limits; leave it unset when unknown. Existing optional images, PDF, and
+thinking declarations retain their tri-state behavior. The metadata is
+descriptive and does not change engine context configuration, request
+enforcement, model storage or the public model API contract. No database
+migration is needed. Live workload and authorization acceptance are separate.
