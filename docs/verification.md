@@ -1,5 +1,20 @@
 # Verification · 2026-11-01
 
+## Production setup for the edge worker · 2026-12-14
+
+Changes made through the Admin API as the Owner (in their Chrome, signed in), no deploy:
+
+- **First Drones Policy published.** Production had none, so no worker session, job or Drones on a person's machine
+  could get a Codex policy. The starter for the company and the roles `Administrator` and `user`: `workspace-write`,
+  approvals `on-request`, network off, web search off, commands on, no rules, no instructions. Decision note recorded
+  with the release.
+- **edge-jetson re-enrolled with agent role `Administrator`.** A worker's agent role is set only at enrollment, so the
+  edge machine (192.168.89.73) enrolled again as `wk_ma7kia5b3t6lifhp` (same home, Codex and folder; the service
+  restarted on the new credential) and the old `wk_6wgwkdx26oya5ytw` was revoked. The Owner's own access is granted
+  by label `edge-jetson`, so it covers the new worker.
+- **Checked:** the new worker online with agent role `Administrator`, the old one revoked and offline, the release
+  active. Not checked: a session or a job on the new worker from a person's Drones.
+
 ## Worker jobs: queen `1f411a6` · 2026-12-11
 
 One deploy to `jmagent@192.168.100.13`, built from `git archive 1f411a6` (the head of JustLabs-th/ant-queen#24 after its
