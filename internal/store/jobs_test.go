@@ -122,3 +122,30 @@ func TestARunNeverAsksAndWorksOnlyInTheWorkspaceWithoutDeleting(t *testing.T) {
 		t.Fatal("the session's own policy is not changed")
 	}
 }
+
+func TestAnEditChangesWhatTheOwnerMayChangeAndKeepsTheRest(t *testing.T) {
+	current, err := NormalizeJob(scheduledJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.ID, current.Enabled = "job_1", true
+	edited, err := EditJob(current, JobEdit{Name: " Evening ", Schedule: "0 18 * * *", Prompt: "Report again.", TimeLimit: 10 * time.Minute, Notify: "always"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited.Name != "Evening" || edited.Schedule != "0 18 * * *" || edited.TimeZone != DefaultJobTimeZone || edited.TimeLimit != 10*time.Minute ||
+		edited.Notify != "always" || edited.Prompt != "Report again." {
+		t.Fatalf("edited = %+v", edited)
+	}
+	if edited.ID != "job_1" || edited.WorkerID != current.WorkerID || edited.OwnerID != current.OwnerID || edited.Trigger != JobOnSchedule || !edited.Enabled {
+		t.Fatalf("what the edit does not cover stays: %+v", edited)
+	}
+	if _, err := EditJob(current, JobEdit{Name: "x", Schedule: "soon", Prompt: "x"}); err == nil {
+		t.Fatal("an edit that cannot run is refused")
+	}
+	webhook := current
+	webhook.Trigger, webhook.Schedule, webhook.TimeZone = JobOnWebhook, "", ""
+	if got, err := EditJob(webhook, JobEdit{Name: "x", Schedule: "0 8 * * *", TimeZone: "UTC", Prompt: "x"}); err != nil || got.Schedule != "" || got.TimeZone != "" {
+		t.Fatalf("a webhook job gets no schedule from an edit: %+v %v", got, err)
+	}
+}

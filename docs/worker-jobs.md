@@ -245,5 +245,15 @@ the edge machine (Jetson, Linux aarch64, Codex 0.175) in its own home, reaching 
 - On the worker, the run's thread (`turn_context`) had approval `never`, `workspace-write` and the worker's folder
   as `cwd`; the rules file had the 12 job rules and the company's `git push`.
 - Not checked: the e-mail (the test queen had no mail settings: completed runs of jobs set to "failure" and
-  "never" send none), a run reaching its time limit with a real turn, and editing a job (there is no edit yet:
-  remove and make it again).
+  "never" send none), a run reaching its time limit with a real turn.
+
+### Editing a job (2026-12-14)
+
+- `PUT /v1/jobs/{id}` (the owner) changes the name, description, schedule and time zone, prompt, folder, model, time
+  limit and e-mail. The worker and the trigger stay (`store.EditJob`): moving a job to another worker, or between a
+  schedule and a webhook, is removing it and making it again, so a webhook secret and the runs stay with what they
+  were for. The next run is scheduled from the edit; a run already going keeps the job as it was.
+- ant-drones: an Edit button opens the job's form filled in, with the worker and the trigger locked; the model and
+  description, which the form does not show, are sent back unchanged.
+- Tests: `EditJob` (unit); through the real router, an edit by the owner (next run moved), by someone else (404),
+  one that cannot run (400) and one that names the worker (400); Drones: the form from a job and the edit's body.

@@ -123,6 +123,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			api := jobsAPI{store: s, auth: auth, runner: runner}
 			r.Get("/v1/jobs", api.List)
 			r.Post("/v1/jobs", api.Create)
+			r.Put("/v1/jobs/{id}", api.Update)
 			r.Delete("/v1/jobs/{id}", api.Delete)
 			r.Post("/v1/jobs/{id}/pause", api.Pause)
 			r.Post("/v1/jobs/{id}/resume", api.Resume)
