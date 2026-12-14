@@ -1,0 +1,11 @@
+{
+  "ssh_key": "/home/operator/.ssh/infra_readonly",
+  "known_hosts": "/home/operator/.ssh/known_hosts",
+  "nodes": [],
+  "node_registry_path": "/var/lib/queen-infrastructure/nodes.json",
+  "node_registry_cidrs": ["192.0.2.0/24"],
+  "analytics": {},
+  "cluster_management": {
+    "diagnostics": true
+  }
+}

@@ -127,3 +127,30 @@ Copy `configs/infrastructure.cluster.example.json` as an operator-owned example.
 - Management API: `GET /topology`, `POST /nodes/{id}/{cordon|uncordon}`. Queen Admin API proxies topology and Owner-only audited CSRF-protected actions. Routing credentials cannot access management endpoints. No new provider protocol, service, migrations or dependencies. Use one controller for a pool and exclusive engine access as before.
 
 Tests cover weighted concurrent selection, caps, model and freshness checks, redundancy, maintenance while requests are held, fresh idle observations, explicit reactivation, management-token separation, config bounds and diagnostic parsing. Verify physical network/driver readings against each production node and exercise maintenance on a test pool before use.
+
+## V4.1 — UI-managed compute nodes (opt-in)
+
+Use `configs/infrastructure.nodes.example.json` or add these operator-owned settings to the existing infrastructure configuration:
+
+```json
+{
+  "node_registry_path": "/var/lib/queen-infrastructure/nodes.json",
+  "node_registry_cidrs": ["192.0.2.0/24"]
+}
+```
+
+The example range is documentation-only; replace it with the dedicated GPU management subnet(s) or individual /32 (IPv4) or /128 (IPv6) targets. Create the registry directory owned by the controller's unprivileged service account with permissions **0700**; it must be on persistent local storage. The registry file is atomically replaced with mode 0600 and is never overwritten if loading fails. Use one controller and one registry file; back up the registry with the controller configuration. Existing JSON-defined nodes and replicas are unchanged and shown as config-owned/read-only. An enabled registry permits starting with an empty `nodes` list. Total static and UI nodes are capped at 64.
+
+### Add a node
+
+1. On the GPU host, configure the dedicated read-only SSH account with the public key corresponding to the controller-owned `ssh_key`. Install OpenSSH and NVIDIA drivers; `nvidia-smi` must work without sudo. The controller needs `ssh` and `ssh-keyscan`. Ensure SSH restrictions permit the fixed monitoring command (and diagnostics if enabled), not an arbitrary shell. Keep the controller SSH private key out of the gateway/UI. Use a separate narrowly authorized account/server configuration if lifecycle scripts are already in use; the dynamic registry never runs them.
+2. Open Admin → Infrastructure → Compute nodes → Add node (Owner only). Set immutable node ID, literal canonical IP, SSH port, SSH username and cluster; choose Auto detect or an explicit hardware type. Only explicitly allowlisted unicast addresses are permitted. DNS names, link-local/loopback addresses, arbitrary engine URLs, private keys, and command fragments are not accepted in this workflow. Restrict network egress in addition to the application allowlist.
+3. Discover the Ed25519 SSH host fingerprint. **This candidate is not trusted until verified**. On the intended machine's console or through an independently trusted channel, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`. Paste the matching SHA256 fingerprint into the confirmation field. Do not copy an unverified candidate as confirmation. A changed key requires explicit independent verification; no automatic trust-on-first-use.
+4. Test connection. The controller rescans, compares the fingerprint, and uses an isolated pinned known-hosts file with strict host key checking. It reads fixed CPU, memory and NVIDIA GPU data and identifies GB10 vs discrete GPU from the detected GPU model names (mixed unified/discrete GPU hosts and hosts without NVIDIA GPUs are not supported). No inference, package installs, sudo, agent forwarding, or lifecycle commands are run. Authentication, network and telemetry errors are sanitized and displayed.
+5. Save node. The controller repeats the verification and persists the record before publishing it; polling starts automatically without a restart. The wizard does not pass credentials, private keys, environment variable names or shell commands. Edits and deletes require the current revision to prevent stale browser writes. Deleting removes monitoring only, never stops engines or removes software. Config-owned IDs and addresses cannot be overridden by registry changes.
+
+Nodes added through the registry appear in current GPU telemetry, topology (monitor-only), and existing analytics/alerts when enabled; new history appears after the next one-minute sampling interval. Every saved revision begins a new history lineage, so a changed/reused ID never inherits another host's measurements. Removing a node removes its managed series at the next sampling interval; existing static history is unchanged. History remains subject to the existing retention/persistence configuration. The registry is for monitoring and inventory: engine endpoints, API credentials, replica/pool configuration and lifecycle control remain operator-owned config until subsequent versions. Windows and push-based agents are not part of V4.1.
+
+Management-token-only controller API: `GET /node-registry`, `POST /node-registry/test` (without fingerprint discovers only; with independently confirmed fingerprint performs the read-only check), `PUT /node-registry/{id}`, `DELETE /node-registry/{id}`. Admin/Owner may read via Queen; only Owner may test, save, or remove (existing CSRF protection and audit-before-action). Routing tokens are rejected. HTTP inputs are strictly decoded with a small limit, test concurrency is bounded, and polling shares the existing 8-collection budget. Old controller versions without the registry endpoint can continue serving telemetry; update the optional collector to use the new registry UI.
+
+The tests use synthetic SSH/key fixtures, disk persistence, race-aware polling, API token separation, strict request parsing, and browser wizard flow. Before operational use, test real Ed25519 host keys and hardware discovery against a test GPU host. No live host onboarding or deployment is part of this feature.

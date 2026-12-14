@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -92,6 +93,10 @@ func (a *Admin) infrastructureAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func infrastructureControlProxy(w http.ResponseWriter, r *http.Request, route string) {
+	infrastructureProxy(w, r, route, nil, 5*time.Second)
+}
+
+func infrastructureProxy(w http.ResponseWriter, r *http.Request, route string, body io.Reader, timeout time.Duration) {
 	w.Header().Set("Cache-Control", "no-store")
 	u, err := infrastructure.Origin(os.Getenv("QUEEN_INFRASTRUCTURE_URL"))
 	token := os.Getenv("QUEEN_INFRASTRUCTURE_TOKEN")
@@ -99,13 +104,14 @@ func infrastructureControlProxy(w http.ResponseWriter, r *http.Request, route st
 		http.Error(w, "infrastructure collector configuration invalid", http.StatusServiceUnavailable)
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, u.String()+route, nil)
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, u.String()+route, body)
 	if err != nil {
 		http.Error(w, "infrastructure collector unavailable", http.StatusBadGateway)
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	res, err := infrastructure.Client(5*time.Second).Do(req)
+	if body != nil { req.Header.Set("Content-Type","application/json") }
+	res, err := infrastructure.Client(timeout).Do(req)
 	if err != nil {
 		http.Error(w, "infrastructure collector unavailable", http.StatusBadGateway)
 		return
@@ -171,4 +177,46 @@ func (a *Admin) infrastructureNodeAction(w http.ResponseWriter, r *http.Request)
 	if !infrastructure.ValidNodeAction(id, action) { http.Error(w, "invalid node action", 400); return }
 	if !a.audit(w, r, "infrastructure.node."+action, id) { return }
 	infrastructureControlProxy(w, r, "/nodes/"+id+"/"+action)
+}
+
+func infrastructureNodeRegistry(w http.ResponseWriter,r *http.Request) {
+	if os.Getenv("QUEEN_INFRASTRUCTURE_URL")=="" {
+		respond(w,infrastructure.NodeRegistryView{Nodes:[]infrastructure.NodeRecord{}})
+		return
+	}
+	infrastructureControlProxy(w,r,"/node-registry")
+}
+
+// Owner + existing CSRF middleware authorize all requests that perform active
+// connection tests or change the registry. Forward only a bounded typed body.
+func (a *Admin) infrastructureNodeRegistryWrite(w http.ResponseWriter,r *http.Request) {
+	id:=chi.URLParam(r,"id")
+	var body any
+	route,action:="/node-registry/test","test"
+	if r.Method==http.MethodPost {
+		d:=new(infrastructure.NodeDraft)
+		if infrastructure.DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),d)!=nil || !infrastructureID.MatchString(d.ID) {
+			http.Error(w,"invalid node request",400);return
+		}
+		id=d.ID
+		body=d
+	} else {
+		if !infrastructureID.MatchString(id) {http.Error(w,"invalid node ID",400);return}
+		route="/node-registry/"+id
+		switch r.Method {
+		case http.MethodPut:
+			d:=new(infrastructure.NodeDraft)
+			if infrastructure.DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),d)!=nil || d.ID!=id {http.Error(w,"invalid node request",400);return}
+			body,action=d,"save"
+		case http.MethodDelete:
+			d:=new(infrastructure.NodeRevision)
+			if infrastructure.DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),d)!=nil {http.Error(w,"invalid node request",400);return}
+			body,action=d,"delete"
+		default: http.Error(w,"invalid node registry method",400);return
+		}
+	}
+	if !a.audit(w,r,"infrastructure.registry."+action,id) {return}
+	b,err:=json.Marshal(body)
+	if err!=nil {http.Error(w,"invalid node request",400);return}
+	infrastructureProxy(w,r,route,bytes.NewReader(b),20*time.Second)
 }

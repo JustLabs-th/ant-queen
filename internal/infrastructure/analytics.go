@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"strings"
 	"time"
 )
 
@@ -86,6 +87,7 @@ type Analytics struct {
 	mu sync.Mutex
 	config *AnalyticsConfig
 	series map[string]Series
+	managed map[string]string
 	points map[string][]Point
 	alerts map[string]*alertTrack
 	events []Alert
@@ -96,14 +98,15 @@ type Analytics struct {
 }
 func seriesKey(kind,id string) string { return kind+"/"+id }
 
-func NewAnalytics(c Config) (*Analytics,error) {
-	a := &Analytics{series:map[string]Series{},points:map[string][]Point{},alerts:map[string]*alertTrack{},events:[]Alert{},benchmarks:[]Benchmark{}}
+func NewAnalytics(c Config, registries ...*NodeRegistry) (*Analytics,error) {
+	a := &Analytics{series:map[string]Series{},managed:map[string]string{},points:map[string][]Point{},alerts:map[string]*alertTrack{},events:[]Alert{},benchmarks:[]Benchmark{}}
 	if c.Analytics == nil { return a,nil }
 	cfg := *c.Analytics
 	if err:=cfg.defaults(); err!=nil { return nil,err }
 	a.config=&cfg
 	for _, n:=range c.Nodes { a.series[seriesKey("node",n.ID)]=Series{Kind:"node",ID:n.ID} }
 	for _, r:=range c.Replicas { a.series[seriesKey("replica",r.ID)]=Series{Kind:"replica",ID:r.ID} }
+	if len(registries)>0 { a.syncManaged(registries[0].Samples()) }
 	if cfg.HistoryPath != "" {
 		if err:=a.load(); err!=nil { return nil,fmt.Errorf("load analytics history: %w",err) }
 	}
@@ -180,7 +183,7 @@ func (a *Analytics) View() AnalyticsView {
 func (a *Analytics) History(kind,id string) ([]Point,bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	k:=seriesKey(kind,id)
+	k:=a.key(kind,id)
 	_,ok:=a.series[k]
 	return append([]Point{},a.points[k]...),ok
 }
@@ -192,6 +195,7 @@ func (a *Analytics) record(now time.Time,nodes []Sample,replicas []ReplicaView) 
 	if a.config==nil { return }
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.syncManaged(nodes)
 	for _,n:=range nodes {
 		p:=Point{At:now,Status:n.Status}
 		if n.Status!="stale" && n.Status!="offline" && n.Status!="pending" {
@@ -220,15 +224,16 @@ func (a *Analytics) record(now time.Time,nodes []Sample,replicas []ReplicaView) 
 	}
 }
 func (a *Analytics) appendPoint(kind,id string,p Point) {
-	k:=seriesKey(kind,id)
+	k:=a.key(kind,id)
 	if _,ok:=a.series[k]; !ok { return }
 	v:=a.points[k]
 	if len(v)>0 && !p.At.After(v[len(v)-1].At) { return }
 	a.points[k]=trimPoints(append(v,p),p.At)
 }
 func (a *Analytics) evaluate(kind,id,rule,message string,known,bad bool,now time.Time) {
-	k:=seriesKey(kind,id)+"/"+rule
-	s,ok:=a.series[seriesKey(kind,id)]
+	base:=a.key(kind,id)
+	k:=base+"/"+rule
+	s,ok:=a.series[base]
 	if !ok { return }
 	t:=a.alerts[k]
 	if t==nil { t=&alertTrack{}; a.alerts[k]=t }
@@ -261,4 +266,29 @@ func (a *Analytics) Run(ctx context.Context,c *Collector,f *Fleet) {
 			a.save()
 		}
 	}
+}
+
+// Each saved registry revision has its own lineage, so deleting or changing an
+// IP cannot attribute previous hardware history to a different machine.
+// Caller holds a.mu (or is constructing the unpublished Analytics).
+func (a *Analytics) key(kind,id string) string {
+	if kind=="node" { if key,ok:=a.managed[id];ok {return key} }
+	return seriesKey(kind,id)
+}
+func (a *Analytics) syncManaged(nodes []Sample) {
+	next:=map[string]string{}
+	for _,n:=range nodes {
+		if validRevision(n.registryRevision) {next[n.ID]="managed/"+n.ID+"/"+n.registryRevision}
+	}
+	for id,key:=range a.managed {
+		if next[id]==key {continue}
+		delete(a.series,key)
+		delete(a.points,key)
+		for k:=range a.alerts {if strings.HasPrefix(k,key+"/") {delete(a.alerts,k)}}
+		events:=a.events[:0]
+		for _,e:=range a.events {if e.Series.Kind!="node" || e.Series.ID!=id {events=append(events,e)}}
+		a.events=events
+	}
+	for id,key:=range next {a.series[key]=Series{Kind:"node",ID:id}}
+	a.managed=next
 }

@@ -31,11 +31,54 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 	mux.HandleFunc("GET /nodes", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, c.Snapshot())
 	}))
+	mux.HandleFunc("GET /node-registry", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, c.Registry.View())
+	}))
+	read := func(w http.ResponseWriter, r *http.Request, v any) bool {
+		if err := DecodeNodeJSON(http.MaxBytesReader(w, r.Body, 8192), v); err != nil {
+			http.Error(w, "invalid node request", 400)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("POST /node-registry/test", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		var d NodeDraft
+		if !read(w, r, &d) { return }
+		if !c.Registry.enabled() { http.Error(w, "node registry is disabled", 409); return }
+		v, err := c.Registry.Test(r.Context(), d)
+		if err != nil { http.Error(w, err.Error(), 409); return }
+		writeJSON(w, v)
+	}))
+	mux.HandleFunc("PUT /node-registry/{id}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		var d NodeDraft
+		if !read(w, r, &d) { return }
+		if d.ID != r.PathValue("id") || !nodeID.MatchString(d.ID) { http.Error(w, "invalid node ID", 400); return }
+		if !c.Registry.enabled() { http.Error(w, "node registry is disabled", 409); return }
+		v, err := c.Registry.Save(r.Context(), d)
+		if err != nil { http.Error(w, err.Error(), 409); return }
+		writeJSON(w, v)
+	}))
+	mux.HandleFunc("DELETE /node-registry/{id}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		var d NodeRevision
+		if !read(w, r, &d) { return }
+		id := r.PathValue("id")
+		if !nodeID.MatchString(id) { http.Error(w, "invalid node ID", 400); return }
+		if !c.Registry.enabled() { http.Error(w, "node registry is disabled", 409); return }
+		if err := c.Registry.Delete(id,d.Revision); err != nil { http.Error(w, err.Error(), 409); return }
+		writeJSON(w, map[string]bool{"accepted":true})
+	}))
 	mux.HandleFunc("GET /engines", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, engines.Registry())
 	}))
 	mux.HandleFunc("GET /topology", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, f.Topology())
+		v := f.Topology()
+		for _, n := range c.Registry.View().Nodes {
+			if n.Source != "registry" { continue }
+			group := n.Cluster
+			if group == "" { group = "default" }
+			v.Nodes = append(v.Nodes, ClusterNode{ID:n.ID, Cluster:group, State:"monitoring", Replicas:[]string{}, Pools:[]string{}})
+		}
+		writeJSON(w, v)
 	}))
 	mux.HandleFunc("POST /nodes/{id}/{action}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
 		status, err := f.NodeAction(r.PathValue("id"), r.PathValue("action"))

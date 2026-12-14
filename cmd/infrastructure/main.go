@@ -34,11 +34,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	collector := infrastructure.New(config)
+	registry, err := infrastructure.NewNodeRegistry(config)
+	if err != nil { log.Fatal(err) }
+	collector.Registry = registry
 	fleet, err := infrastructure.NewFleet(ctx, config)
 	if err != nil {
 		log.Fatal(err)
 	}
-	analytics, err := infrastructure.NewAnalytics(config)
+	analytics, err := infrastructure.NewAnalytics(config, registry)
 	if err != nil { log.Fatal(err) }
 	go analytics.Run(ctx, collector, fleet)
 	go collector.Run(ctx)

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"ant-queen/internal/infrastructure"
 )
@@ -63,4 +64,26 @@ func TestReplicaControlProxy(t *testing.T) {
 	if w.Code != http.StatusAccepted || w.Body.String() != `{"accepted":true}` {
 		t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())
 	}
+}
+
+func TestInfrastructureNodeRegistryTypedProxy(t *testing.T) {
+	token:=strings.Repeat("m",32)
+	s:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		var d infrastructure.NodeDraft
+		if r.Method!="POST" || r.URL.Path!="/node-registry/test" ||
+			r.Header.Get("Authorization")!="Bearer "+token || r.Header.Get("Cookie")!="" ||
+			r.Header.Get("Content-Type")!="application/json" || infrastructure.DecodeNodeJSON(r.Body,&d)!=nil || d.ID!="gpu" {
+			t.Error("invalid proxied request")
+		}
+		_,_=w.Write([]byte(`{"verified":false}`))
+	}))
+	defer s.Close()
+	t.Setenv("QUEEN_INFRASTRUCTURE_URL",s.URL)
+	t.Setenv("QUEEN_INFRASTRUCTURE_TOKEN",token)
+	req:=httptest.NewRequest("POST","/infrastructure/node-registry/test",nil)
+	req.Header.Set("Cookie","secret")
+	req.Header.Set("Authorization","Bearer browser")
+	w:=httptest.NewRecorder()
+	infrastructureProxy(w,req,"/node-registry/test",strings.NewReader(`{"id":"gpu"}`),time.Second)
+	if w.Code!=200 || w.Body.String()!=`{"verified":false}` {t.Fatalf("bad response %d %s",w.Code,w.Body.String())}
 }

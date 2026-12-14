@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { NodeRegistryPanel } from "./node-registry";
 
 type GPU = {
   name: string;
@@ -29,6 +30,7 @@ type NodeSample = {
   id: string;
   kind: "gb10" | "nvidia";
   status: string;
+  error?: string;
   observed_at: string;
   cpu_pct: number | null;
   memory_total_mib: number | null;
@@ -107,6 +109,7 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
           {snapshot.nodes.length} nodes online · GPU monitoring
         </p>
       </section>
+      <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
       <ClusterPanel generation={generation} owner={owner} />
       <ReplicaPanel generation={generation} owner={owner} />
       <AnalyticsPanel generation={generation} />
@@ -118,6 +121,7 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
             <strong>{node.status}</strong>
             {node.status !== "pending" && " · " + new Date(node.observed_at).toLocaleString()}
           </p>
+          {node.error && <p className="error">{node.error}</p>}
           <p>
             CPU: {number(node.cpu_pct, "%")} ·{" "}
             {node.kind === "gb10" ? "Unified memory" : "System RAM"}:{" "}
@@ -753,7 +757,7 @@ function HistoryChart({
 type ClusterNode = {
   id: string;
   cluster: string;
-  state: "available" | "draining" | "drained";
+  state: "available" | "draining" | "drained" | "monitoring";
   replicas: string[];
   pools: string[];
   in_flight: number;
@@ -857,7 +861,7 @@ function ClusterPanel({ generation, owner }: { generation: number; owner: boolea
                       Replicas: {node.replicas.join(", ") || "None managed"} · Pools:{" "}
                       {node.pools.join(", ") || "None"}
                     </p>
-                    {node.state !== "available" && (
+                    {node.state !== "available" && node.state !== "monitoring" && (
                       <p>
                         {node.idle_observed
                           ? "Managed engines observed idle; verify before servicing."
@@ -866,6 +870,7 @@ function ClusterPanel({ generation, owner }: { generation: number; owner: boolea
                     )}
                     {owner &&
                       topology.enabled &&
+                      node.state !== "monitoring" &&
                       (node.state === "available" ? (
                         <button
                           type="button"
