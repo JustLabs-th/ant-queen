@@ -9,6 +9,7 @@ const paths = {
   people:
     "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8",
   workers: "M4 4h16v10H4zM8 20h8M12 14v6M8 9h.01M12 9h4",
+  infrastructure: "M3 4h18v6H3zM3 14h18v6H3zM8 7h.01M8 17h.01M12 7h5M12 17h5",
   audit:
     "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8",
   providers: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",

@@ -1,0 +1,64 @@
+// infrastructure is Queen's optional GPU monitoring and model replica controller.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"ant-queen/internal/infrastructure"
+)
+
+func main() {
+	path := flag.String("config", "configs/infrastructure.example.json", "operator-owned node configuration")
+	listen := flag.String("listen", "127.0.0.1:4190", "private HTTP listener")
+	flag.Parse()
+	token := os.Getenv("QUEEN_INFRASTRUCTURE_TOKEN")
+	if len(token) < 32 {
+		log.Fatal("QUEEN_INFRASTRUCTURE_TOKEN must contain at least 32 characters")
+	}
+	config, err := infrastructure.LoadConfig(*path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	routingToken := os.Getenv("QUEEN_INFRASTRUCTURE_ROUTING_TOKEN")
+	if len(config.Replicas) > 0 && (len(routingToken) < 32 || routingToken == token) {
+		log.Fatal("replicas require a distinct QUEEN_INFRASTRUCTURE_ROUTING_TOKEN of at least 32 characters")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	collector := infrastructure.New(config)
+	fleet, err := infrastructure.NewFleet(ctx, config)
+	if err != nil {
+		log.Fatal(err)
+	}
+	analytics, err := infrastructure.NewAnalytics(config)
+	if err != nil { log.Fatal(err) }
+	go analytics.Run(ctx, collector, fleet)
+	go collector.Run(ctx)
+	go fleet.Run(ctx)
+	server := &http.Server{
+		Addr: *listen, Handler: infrastructure.Handler(collector, fleet, token, routingToken, analytics),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second,
+		// SSE generation may last minutes. Route has its own request deadline.
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ctx.Done()
+		drain, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		_ = server.Shutdown(drain)
+	}()
+	log.Printf("infrastructure controller listening on %s", *listen)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	<-done
+}

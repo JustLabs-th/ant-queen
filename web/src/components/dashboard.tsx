@@ -7,6 +7,7 @@ import { ConnectorsPanel, KeysPanel, ModelsPanel, ProvidersPanel } from "./setti
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
 import { WorkersPanel } from "./workers";
+import { InfrastructurePanel } from "./infrastructure";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
 import { PoliciesPanel } from "./policies";
@@ -22,6 +23,7 @@ type View =
   | "policies"
   | "people"
   | "workers"
+  | "infrastructure"
   | "audit"
   | "providers"
   | "models"
@@ -54,6 +56,10 @@ const pages: Record<View, { name: string; description: string }> = {
     name: "Workers",
     description: "Edge machines that run an ant-worker, and who may drive them.",
   },
+  infrastructure: {
+    name: "Infrastructure",
+    description: "Read-only GPU nodes, memory and inference engine health.",
+  },
   audit: {
     name: "Audit log",
     description: "Administrative actions and payload access, newest first.",
@@ -76,6 +82,7 @@ const pages: Record<View, { name: string; description: string }> = {
 const groups: { name: string; views: View[]; admin?: boolean }[] = [
   { name: "Traffic", views: ["overview", "requests", "playground"] },
   { name: "Access", views: ["keys", "policies", "people", "workers", "audit"], admin: true },
+  { name: "Infrastructure", views: ["infrastructure"], admin: true },
   { name: "Setup", views: ["providers", "models", "connectors"] },
   { name: "Settings", views: ["settings"], admin: true },
 ];
@@ -339,6 +346,8 @@ export function Dashboard() {
             <UsersPanel key={generation} currentID={me.id} canEdit={owner} />
           ) : view === "workers" ? (
             <WorkersPanel canEdit={owner} canInstruct={admin} generation={generation} />
+          ) : view === "infrastructure" ? (
+            <InfrastructurePanel generation={generation} owner={owner} />
           ) : (
             <AuditPanel key={generation} />
           )}
