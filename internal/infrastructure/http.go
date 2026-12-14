@@ -165,7 +165,14 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if err!=nil { http.Error(w,err.Error(),status); return }
 		writeJSON(w,map[string]bool{"accepted":true})
 	}))
-	mux.HandleFunc("GET /autoscaling",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+	mux.HandleFunc("GET /scheduling",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request){writeJSON(w,f.SchedulingView())}))
+ mux.HandleFunc("PUT /scheduling/{pool}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request){
+  var u SchedulingUpdate
+  if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&u)!=nil{http.Error(w,"invalid scheduling update",400);return}
+  status,err:=f.UpdateScheduling(r.PathValue("pool"),u);if err!=nil{http.Error(w,err.Error(),status);return}
+  writeJSON(w,map[string]bool{"accepted":true})
+ }))
+ mux.HandleFunc("GET /autoscaling",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
 		writeJSON(w,f.ScalingView())
 	}))
 	mux.HandleFunc("POST /autoscaling/{pool}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {

@@ -154,17 +154,28 @@ func (f *Fleet) routingCandidate(r *replica,model string,stream bool,now time.Ti
 // without metrics cannot gain an unfair zero. Exact model/stream separation
 // avoids comparing the header latency of different workloads.
 func (f *Fleet) chooseLocked(pool,model string,stream bool,now time.Time) (*replica,RoutingDecision) {
-	p:=f.policy(pool)
+	return f.chooseWorkloadLocked(pool,model,stream,now,nil)
+}
+func (f *Fleet) chooseWorkloadLocked(pool,model string,stream bool,now time.Time,work *schedulingWork) (*replica,RoutingDecision) {
+ p:=f.policy(pool)
 	d:=RoutingDecision{Pool:pool,Model:model,Stream:stream,Strategy:p.Strategy,Signals:[]string{"weighted_in_flight"},Candidates:[]RoutingCandidate{},PoolInFlight:f.poolInFlight(pool),PoolMaxInFlight:p.MaxInFlight,ObservedAt:now.UTC()}
 	d.CapacityBlocked=p.MaxInFlight>0 && d.PoolInFlight>=p.MaxInFlight
 	var choices []*replica
 	rollout:=f.rollouts[pool]
 	canarySlot:=f.rolloutSlotLocked(rollout,model,now)
+ if canarySlot && work!=nil {
+  candidate:=f.rolloutReplica(rollout)
+  canarySlot=candidate!=nil && f.workloadReason(candidate,work,now)==""
+  baseline:=false
+  if canarySlot {for _,r:=range f.replicas {if r!=candidate && r.view.Pool==pool && r.view.Node!=candidate.view.Node && f.replicaRoutingReason(r,now)=="" && exactModel(r.view.Models,model) && f.workloadReason(r,work,now)=="" {baseline=true;break}}}
+  canarySlot=canarySlot&&baseline
+ }
 	running,queue,kv,memory,latency:=true,true,true,true,true
 	for _,r:=range f.replicas {
 		if !r.visible() || r.view.Pool!=pool {continue}
 		c:=f.routingCandidate(r,model,stream,now)
-		if d.CapacityBlocked && c.Eligible {c.Eligible=false;c.Reason="pool_capacity"}
+		if c.Eligible && work!=nil {if why:=f.workloadReason(r,work,now);why!=""{c.Eligible=false;c.Reason=why}}
+  if d.CapacityBlocked && c.Eligible {c.Eligible=false;c.Reason="pool_capacity"}
 		if c.Eligible && rollout!=nil && rollout.State=="running" {
 			if r.view.ID==rollout.Candidate && !canarySlot {c.Eligible=false;c.Reason="canary_traffic_gate"}
 			if r.view.ID!=rollout.Candidate && canarySlot {c.Eligible=false;c.Reason="canary_slot"}
@@ -178,7 +189,8 @@ func (f *Fleet) chooseLocked(pool,model string,stream bool,now time.Time) (*repl
 		}
 		d.Candidates=append(d.Candidates,c);choices=append(choices,r)
 	}
-	adaptive:=p.Strategy==AdaptiveRouting
+	adaptive:=p.Strategy==AdaptiveRouting || work!=nil
+ if work!=nil {d.Signals=append(d.Signals,"workload_envelope");d.Strategy="workload_adaptive"}
 	count:=0
 	for _,c:=range d.Candidates {if c.Eligible {count++}}
 	if adaptive && count>0 {
@@ -219,14 +231,17 @@ func (f *Fleet) admitModeTracked(pool,model string,stream bool) (*replica,*rollo
 	best,d:=f.chooseLocked(pool,model,stream,now)
 	stats:=f.routingStats[pool]
 	if best!=nil {
-		f.seq++;best.last=f.seq;best.view.InFlight++;best.admissions++
-		if stats!=nil {stats.Admitted++;stats.LastReplica=best.view.ID}
+		return best,f.commitAdmissionLocked(best,pool,model)
 	} else if stats!=nil {
 		stats.Rejected++
 		if d.CapacityBlocked {stats.CapacityRejected++}
 	}
-	if best!=nil {return best,f.rolloutAdmissionLocked(best,pool,model)}
 	return nil,nil
+}
+func (f *Fleet) commitAdmissionLocked(best *replica,pool,model string)*rolloutTicket {
+ f.seq++;best.last=f.seq;best.view.InFlight++;best.admissions++
+ if stats:=f.routingStats[pool];stats!=nil{stats.Admitted++;stats.LastReplica=best.view.ID}
+ return f.rolloutAdmissionLocked(best,pool,model)
 }
 func (f *Fleet) PreviewRouting(pool,model string,stream bool) (RoutingDecision,bool) {
 	f.mu.Lock();defer f.mu.Unlock()

@@ -854,3 +854,69 @@ Each start/stop requires a separate UI acknowledgement tied to the current pool,
 Engine running/waiting gauges above 640,000 are treated as invalid and suspend automation.
 Load is a request-slot proxy, not measured GPU utilization, KV cache capacity or token throughput.
 KV pressure gates remain enforced by existing routing policy; no separate GPU utilization scaling trigger is introduced.
+
+## V4.17 — Intelligent workload scheduling (opt-in)
+
+The existing fleet admission path remains unchanged unless a pool is explicitly declared in
+`scheduling_policies`. Example operator config (merge into the existing infrastructure JSON;
+IDs and model names must match configured replicas and their exact advertised model):
+
+```json
+{
+  "scheduling_policies": {
+    "coding": {
+      "tuning": { "queue_limit": 8, "wait_ms": 1500, "interactive_bytes": 8192, "interactive_output_tokens": 512 },
+      "max_memory_ratio": 0.95,
+      "max_kv_ratio": 0.90,
+      "replicas": {
+        "spark": { "model": "qwen/coder", "max_request_bytes": 131072, "max_output_tokens": 8192, "context_tokens": 262144 },
+        "gpu5090": { "model": "qwen/coder", "max_request_bytes": 16384, "max_output_tokens": 2048, "context_tokens": 32768 }
+      }
+    }
+  }
+}
+```
+
+These are illustrative operator-declared envelopes, not a hardware certification or a measurement
+of a specific DGX/RTX installation. Every configured replica in an enabled pool must declare
+its exact model, maximum request bytes, output token cap and context budget. Requests must be
+text chat, contain an explicit positive `max_tokens` or `max_completion_tokens` (not both), and
+request one completion. Unknown request fields, duplicate top-level fields and multimodal
+content are rejected on enabled pools; no request parameters are rewritten. JSON body bytes
+plus requested output tokens are a deliberately conservative **proxy**, not exact tokenization;
+templates/tokenizers and engine-specific behavior still require operator validation. The
+model engine remains authoritative for actual context limits. No embedding or semantic
+coding/reasoning classification in this release.
+
+The scheduler first applies existing readiness, drain, cordon, benchmark, replica/pool admission
+and routing pressure gates, then matches configured workload envelopes. Optional scheduling
+memory/KV thresholds fail closed on missing/stale measurements; zero disables the corresponding
+extra gate. Existing adaptive scoring uses in-flight load, fresh queue/KV, node memory pressure
+and header latency where available. Canary slots require both a workload-compatible candidate
+and an eligible compatible baseline on a different node, and never exceed the existing cap.
+Autoscaling continues to control existing warm membership; the scheduler never starts/stops
+engines or changes routing membership.
+
+Interactive class is server-derived from configured request byte and output budget thresholds;
+others are bulk. No client priority header is trusted. A busy pool queues at most 0–64 requests
+and 10–10,000 ms per configured window, with global bounds of 128 queued requests and 32 MiB
+of retained queued request bodies. Per-class FIFO, three interactive admissions then a waiting
+bulk turn. The selected queue head can wait until capacity becomes available or its deadline;
+there is no cross-model bypass of the head, preemption or retry after an upstream send.
+Cancellation releases queue reservations; a queue-full request gets 429, deadline/ unavailable
+503, unsupported input 400, and a known envelope mismatch 422. In-flight requests retain their
+existing lifetime, including SSE.
+
+The Workload scheduling panel opens on demand: Admins can inspect capability, load, queue
+statistics and the last 32 decisions per pool (model ID, request/output size, class, outcome,
+replica, wait duration and bounded rejection reasons; no prompt text or credentials). Owners
+may apply bounded runtime queue tuning with explicit acknowledgement and current revision,
+only when the queue is empty. Capability/pressure gates remain operator-owned in config.
+Runtime tuning, queues and decision histories are in memory and reset on restart.
+GET /scheduling and PUT /scheduling/{pool} use management credentials; Admin proxy GET and
+Owner-only audited PUT under /admin/api/infrastructure/scheduling. Direct providers bypass the
+fleet scheduler; use managed pools and dedicated engine origins.
+
+Scheduler queue depth is not a new auto-scaling trigger; existing engine telemetry and in-flight
+capacity signals remain unchanged. The generic routing preview remains a base routing preview;
+workload-specific decisions appear in scheduling history.

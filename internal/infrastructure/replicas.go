@@ -169,6 +169,8 @@ type Fleet struct {
 	maintenanceRuns []*MaintenanceRun
 	rollouts map[string]*RolloutRun
 	scaling map[string]*ScalingRun
+ scheduler map[string]*schedulingPool
+ schedulerQueued,schedulerBytes int
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -178,7 +180,8 @@ type Fleet struct {
 func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	if err := validateCluster(c); err != nil { return nil, err }
 	if err := validateDeploymentPath(c); err != nil { return nil, err }
-	if err := validateRoutingSettings(c); err != nil { return nil, err }
+	if err := validateScheduling(c); err != nil { return nil, err }
+ if err := validateRoutingSettings(c); err != nil { return nil, err }
 	if err := validateConfigurationPath(c); err != nil { return nil, err }
 	if err := validateReplicas(c); err != nil {
 		return nil, err
@@ -227,6 +230,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	if err := f.loadDeployments(); err != nil { return nil, err }
 	if err := f.initRouting(c); err != nil { return nil, err }
 	if err := f.initConfiguration(c); err != nil { return nil, err }
+ f.initScheduling(c)
 	return f, nil
 }
 
@@ -345,7 +349,9 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 		http.Error(w, "invalid pool", 400)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 32<<20))
+	limit:=int64(32<<20)
+ f.mu.Lock();if f.scheduler[pool]!=nil{limit=schedulingMaxRequest};f.mu.Unlock()
+ body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, limit))
 	if err != nil {
 		http.Error(w, "invalid or oversized request", 400)
 		return
@@ -356,9 +362,9 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 		return
 	}
 	stream:=bytes.Equal(bytes.TrimSpace(in.Stream),[]byte("true"))
-	r,rolloutTicket := f.admitModeTracked(pool, in.Model, stream)
+	r,rolloutTicket,status := f.scheduledAdmission(req.Context(),pool,in.Model,stream,body)
 	if r == nil {
-		http.Error(w, "no ready replica for model", 503)
+		http.Error(w, SchedulingError(status),status)
 		return
 	}
 	defer f.release(r)
