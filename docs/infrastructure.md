@@ -740,3 +740,68 @@ bindings. Verify the operator-managed launch configuration and actual hardware
 before using separate start and resume controls. A network failure during
 confirmation is ambiguous; refresh profile inventory before a new preview.
 The old registration UI/API remains backwards compatible.
+
+## V4.14 — Model activation and verification wizard
+
+Open **Infrastructure → Model activation wizard** after registering a dedicated
+deployment profile as drained. Admin can inspect the sanitized activation view;
+Owner must acknowledge each mutating action. The wizard supports only
+registered operator-owned profiles with `analytics.benchmark: true` and an exact
+`benchmark_model` in the profile, an engine adapter with an idle metrics
+contract, and **exactly one advertised model** matching that configured ID.
+Multi-model deployments and engines without observable idle metrics cannot use
+wizard activation; existing guarded lifecycle controls remain available outside
+a wizard session. No arbitrary model, prompt, script, destination or credentials
+can be submitted from the browser.
+
+1. Select a profile. Preflight requires a registered, drained/stopped idle
+   membership, no active Fleet maintenance or cordon, and the operator opt-in.
+   **Start model (keep drained)** uses the existing operator start script only
+   when a stop script is also configured; choose **Use existing drained engine**
+   for an externally started/already-running engine. No inference is routed.
+2. **Verify health and run smoke test** reserves one slot under the existing
+   Fleet admission lock and pool/replica limits while the target is drained.
+   The engine adapter checks health, the exact single model and live idle
+   request gauges. One existing bounded streaming benchmark request uses
+   the fixed short greeting prompt, max 16 output tokens, 20-second request
+   timeout, 1 MiB response cap, and no retries. It requires actual output and
+   a completed SSE stream. Health, discovery and idle are checked again before
+   releasing the reservation. No customer prompt or generated content is kept.
+   Verification is asynchronous, bounded by a 45-second deadline; failures
+   remain drained, and duplicate verification/lifecycle operations are blocked.
+3. **Enable verified routing** is separate and explicit. It requires a
+   successful verification no older than 60 seconds, the same lifecycle epoch,
+   fresh health/model/idle observations, no cordon/maintenance/active requests,
+   and existing routing-policy/admission checks. It calls the same guarded
+   resume mechanism; it does not create aliases or rewrite pool policy.
+4. **Rollback safely** before routing requests the existing idle-guarded stop
+   only for a start performed by this wizard, including a potentially partial
+   failed start. Busy or unknown engines refuse stop and remain drained.
+   For a session that already opened routing, rollback drains customer
+   admissions and lets existing requests naturally finish; it never stops the
+   engine automatically. An externally started engine can be released from the
+   wizard via Cancel, leaving routing drained. No forced cancellations.
+   A failed stop may require manual node inspection.
+   
+The gateway uses GET `/admin/api/infrastructure/activation` and Owner-only
+POST `/admin/api/infrastructure/activation/{profile}/{action}` for
+`start`, `prepare`, `verify`, `activate`, `rollback`, and `cancel`.
+Every action requires same-origin authorization, explicit acknowledgement,
+a durable audit record and (after session creation) the matching run ID.
+The gateway checks the current dedicated-profile origin against direct
+providers before upstream actions/activation; cancellation and active
+routing-only drain do not contact the engine. The controller endpoints
+GET `/activation` and POST `/activation/{profile}/{action}` use the management
+token only, never the routing token. Registry removal and legacy lifecycle
+actions are rejected while a wizard owns the replica. Nodes may still cordon
+safely; that invalidates verification. Maintenance and routing changes are
+rechecked at each step. Sessions are bounded to one in-memory record per
+registered replica, not a durable scheduler; controller restart discards
+verification and restores all memberships drained, requiring a new session.
+Audit records survive via the existing gateway audit store.
+
+Verification is a bounded functional check, not a throughput benchmark, a
+placement reservation, proof of model quality, or a permanent attestation.
+The operator still reviews actual hardware, model configuration and access
+control, and later observations are subject to existing routing checks. No
+deployment to real hardware is performed by CI.

@@ -124,6 +124,7 @@ type ReplicaView struct {
 	Origin string `json:"origin,omitempty"`
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
 	Benchmarking bool `json:"benchmarking"`
+	ActivationOwned bool `json:"activation_owned,omitempty"`
 	Error      string    `json:"error,omitempty"`
 }
 
@@ -143,6 +144,7 @@ type replica struct {
 	latencies map[latencyKey]latencySample
 	admissions uint64
 	benchmarkSlots int
+	activation *ActivationRun
 }
 
 // Fleet is the optional internal transport and lifecycle controller. A request holds
@@ -240,6 +242,7 @@ func (f *Fleet) Views() []ReplicaView {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
+		v.ActivationOwned=activationOwned(r)
 		v.Ready = ready(v, time.Now())
 		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -420,7 +423,10 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
-	return f.actionLocked(r,action)
+	if activationOwned(r) {return 409,errors.New("activation wizard owns replica; finish or cancel it first")}
+	status,err:=f.actionLocked(r,action)
+	if err==nil {r.activation=nil}
+	return status,err
 }
 
 // Shared legacy and maintenance transition. Caller holds f.mu and has checked ownership.
@@ -524,4 +530,5 @@ func (f *Fleet) lifecycle(r *replica, action, script string) {
 		}
 		// Restart and profile start require an explicit resume after fresh readiness.
 	}
+	activationLifecycleCompleted(r,action,msg)
 }

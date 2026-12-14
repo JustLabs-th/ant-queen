@@ -12,6 +12,7 @@ import { ConfigurationManagementPanel } from "./configuration-management";
 import { ProductionReadinessPanel } from "./production-readiness";
 import { ModelManagementPanel } from "./model-management";
 import { PlacementPlannerPanel } from "./placement-planner";
+import { ActivationWizardPanel } from "./activation-wizard";
 
 type GPU = {
   name: string;
@@ -127,6 +128,7 @@ export function InfrastructurePanel({
           onCatalogChange={onCatalogChange}
         />
         <PlacementPlannerPanel generation={generation} owner={owner} />
+        <ActivationWizardPanel generation={generation} owner={owner} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -149,6 +151,7 @@ export function InfrastructurePanel({
           onCatalogChange={onCatalogChange}
         />
         <PlacementPlannerPanel generation={generation} owner={owner} />
+        <ActivationWizardPanel generation={generation} owner={owner} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -181,6 +184,7 @@ export function InfrastructurePanel({
         onCatalogChange={onCatalogChange}
       />
       <PlacementPlannerPanel generation={generation} owner={owner} />
+      <ActivationWizardPanel generation={generation} owner={owner} />
       <OperationsPanel generation={generation} owner={owner} />
       <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
@@ -301,6 +305,7 @@ type Replica = {
   managed_profile?: boolean;
   benchmark_model?: string;
   benchmarking?: boolean;
+  activation_owned?: boolean;
   error?: string;
 };
 type ReplicaAction = "resume" | "drain" | "start" | "stop" | "restart" | "benchmark";
@@ -611,6 +616,7 @@ function ReplicaPanel({
             {r.node} · {r.engine ?? "vllm"} · <strong>{r.state}</strong> ·{" "}
             {r.ready ? "Engine ready" : "Engine not ready"} · {r.in_flight} in flight{" "}
             {r.benchmarking && " · Benchmarking"}
+            {r.activation_owned && " · Activation wizard owns lifecycle"}
             {r.cordoned && " · Node cordoned"}
             {" · Weight " + (r.weight ?? 1) + " · Capacity " + (r.max_in_flight || "unlimited")}
           </p>
@@ -643,7 +649,7 @@ function ReplicaPanel({
             <div>
               <button
                 type="button"
-                disabled={busy || r.state !== "active"}
+                disabled={busy || r.activation_owned || r.state !== "active"}
                 onClick={() => void act(r, "drain")}
               >
                 Drain
@@ -651,7 +657,11 @@ function ReplicaPanel({
               <button
                 type="button"
                 disabled={
-                  busy || r.cordoned || r.state !== "drained" || (r.managed_profile && !r.ready)
+                  busy ||
+                  r.activation_owned ||
+                  r.cordoned ||
+                  r.state !== "drained" ||
+                  (r.managed_profile && !r.ready)
                 }
                 onClick={() => void act(r, "resume")}
               >
@@ -662,6 +672,7 @@ function ReplicaPanel({
                   type="button"
                   disabled={
                     busy ||
+                    r.activation_owned ||
                     r.state !== "active" ||
                     !r.ready ||
                     r.in_flight !== 0 ||
@@ -675,7 +686,12 @@ function ReplicaPanel({
               {r.can_start && (
                 <button
                   type="button"
-                  disabled={busy || r.cordoned || !["drained", "stopped"].includes(r.state)}
+                  disabled={
+                    busy ||
+                    r.activation_owned ||
+                    r.cordoned ||
+                    !["drained", "stopped"].includes(r.state)
+                  }
                   onClick={() => void act(r, "start")}
                 >
                   Start
@@ -686,6 +702,7 @@ function ReplicaPanel({
                   type="button"
                   disabled={
                     busy ||
+                    r.activation_owned ||
                     r.cordoned ||
                     r.state !== "drained" ||
                     r.in_flight !== 0 ||
@@ -701,6 +718,7 @@ function ReplicaPanel({
                   type="button"
                   disabled={
                     busy ||
+                    r.activation_owned ||
                     r.state !== "drained" ||
                     r.in_flight !== 0 ||
                     r.capabilities?.idle_metrics === false
