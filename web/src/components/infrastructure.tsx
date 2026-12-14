@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { NodeRegistryPanel } from "./node-registry";
+import { EngineManagementPanel } from "./engine-management";
 
 type GPU = {
   name: string;
@@ -110,6 +111,7 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
         </p>
       </section>
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
+      <EngineManagementPanel generation={generation} owner={owner} />
       <ClusterPanel generation={generation} owner={owner} />
       <ReplicaPanel generation={generation} owner={owner} />
       <AnalyticsPanel generation={generation} />

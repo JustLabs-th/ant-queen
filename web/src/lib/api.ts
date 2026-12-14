@@ -89,7 +89,14 @@ export type Catalog = {
   models: Record<string, Model>;
   providers: Record<
     string,
-    { type: string; base_url: string; configured: boolean; source: "config" | "ui" }
+    {
+      type: string;
+      base_url: string;
+      configured: boolean;
+      source: "config" | "ui";
+      engine_kind?: string;
+      engine_node?: string;
+    }
   >;
 };
 export type RequestLog = {

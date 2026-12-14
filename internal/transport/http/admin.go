@@ -237,6 +237,7 @@ func (a *Admin) providerMap(ctx context.Context) (map[string]config.Provider, ma
 		}
 		full[p.Name] = config.Provider{Type: p.Type, BaseURL: p.BaseURL}
 		view[p.Name] = map[string]any{"type": p.Type, "base_url": p.BaseURL, "configured": p.Configured, "source": "ui"}
+		if p.EngineKind!="" {view[p.Name]["engine_kind"],view[p.Name]["engine_node"]=p.EngineKind,p.EngineNode}
 	}
 	return full, view, nil
 }
@@ -289,7 +290,10 @@ func (a *Admin) PutProvider(w http.ResponseWriter, r *http.Request) {
 	if !a.audit(w, r, "provider.update_attempt", name) {
 		return
 	}
-	if e := a.Store.PutUIProvider(r.Context(), name, in.Type, in.BaseURL, in.APIKey); e != nil {
+	if e := a.Store.PutUIProvider(r.Context(), name, in.Type, in.BaseURL, in.APIKey); errors.Is(e,store.ErrInUse) {
+		http.Error(w,"registered engine origin and protocol are immutable; register a new engine instead",409)
+		return
+	} else if e != nil {
 		http.Error(w, "provider update failed", 503)
 		return
 	}

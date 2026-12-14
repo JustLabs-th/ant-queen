@@ -351,7 +351,13 @@ export function ProvidersPanel({
                 <tr key={name}>
                   <td>
                     <strong>{name}</strong>
-                    <small>{p.source === "config" ? "From the config file" : "Added here"}</small>
+                    <small>
+                      {p.engine_kind
+                        ? `Engine: ${p.engine_kind} · ${p.engine_node}`
+                        : p.source === "config"
+                          ? "From the config file"
+                          : "Added here"}
+                    </small>
                   </td>
                   <td>
                     <span className="badge">{p.type}</span>
@@ -513,7 +519,11 @@ function ProviderForm({
       </label>
       <label className="field">
         API format
-        <select value={type} onChange={(e) => setType(e.target.value)}>
+        <select
+          value={type}
+          disabled={!!current?.engine_kind}
+          onChange={(e) => setType(e.target.value)}
+        >
           <option value="openai">OpenAI-compatible</option>
           <option value="anthropic">Anthropic</option>
         </select>
@@ -522,6 +532,7 @@ function ProviderForm({
         Base URL
         <input
           name="base-url"
+          readOnly={!!current?.engine_kind}
           type="url"
           required
           autoComplete="off"
@@ -539,7 +550,11 @@ function ProviderForm({
           autoComplete="off"
           placeholder={current?.configured ? "Leave empty to keep the saved key…" : "sk-…"}
         />
-        <small>For a local endpoint without auth, enter any value, such as “none”.</small>
+        <small>
+          For a local endpoint without auth, enter any value, such as “none”.
+          {current?.engine_kind &&
+            " Registered engine origin is immutable; only the API key can be changed here."}
+        </small>
       </label>
       <div className="actions">
         <button className="primary" disabled={busy}>

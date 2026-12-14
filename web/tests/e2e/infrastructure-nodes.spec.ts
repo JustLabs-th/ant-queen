@@ -25,6 +25,8 @@ test("node wizard requires independent fingerprint confirmation before saving", 
       result = { enabled: true, nodes: nodes.length ? [sample] : [] };
     } else if (path === "node-registry") {
       result = { enabled: true, nodes };
+    } else if (path === "engine-providers") {
+      result = { engines: [], nodes: [], kinds: [], inventory_available: true };
     } else if (path === "topology") {
       result = { enabled: true, min_ready_replicas: 1, nodes: [] };
     } else if (path === "analytics") {
