@@ -18,6 +18,9 @@ test("managed setup explicitly registers, resumes, previews and creates only a p
     if (path === "nodes" || path === "node-registry") result = { enabled: true, nodes: [] };
     else if (path === "engine-providers")
       result = { engines: [], nodes: [], kinds: [], inventory_available: true };
+    else if (path === "analytics")
+      result = { enabled: false, series: [], alerts: [], benchmarks: [] };
+    else if (path === "topology") result = { enabled: false, min_ready_replicas: 1, nodes: [] };
     else if (path === "deployment-profiles")
       result = {
         enabled: true,
@@ -147,12 +150,14 @@ test("setup wizard is not offered to read-only infrastructure admins", async ({ 
   await page.route("**/admin/api/infrastructure/**", async (route) => {
     expect(route.request().method()).toBe("GET");
     const path = new URL(route.request().url()).pathname.split("/infrastructure/")[1];
-    const result =
-      path === "nodes" || path === "node-registry"
-        ? { enabled: true, nodes: [] }
-        : path === "engine-providers"
-          ? { engines: [], nodes: [], kinds: [], inventory_available: true }
-          : [];
+    let result: unknown = [];
+    if (path === "nodes" || path === "node-registry") result = { enabled: true, nodes: [] };
+    else if (path === "engine-providers")
+      result = { engines: [], nodes: [], kinds: [], inventory_available: true };
+    else if (path === "analytics")
+      result = { enabled: false, series: [], alerts: [], benchmarks: [] };
+    else if (path === "topology") result = { enabled: false, min_ready_replicas: 1, nodes: [] };
+    else if (path === "deployment-profiles") result = { enabled: false, profiles: [] };
     await route.fulfill({ json: result });
   });
   await page.goto("/admin");
