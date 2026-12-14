@@ -119,8 +119,11 @@ type CapacityView struct {
 
 func (f *Fleet) capacityTargets() []CapacityTarget {
 	f.mu.Lock();defer f.mu.Unlock()
+	return f.capacityTargetsLocked(time.Now())
+}
+
+func (f *Fleet) capacityTargetsLocked(now time.Time) []CapacityTarget {
 	out:=[]CapacityTarget{}
-	now:=time.Now()
 	for _,r:=range f.replicas {
 		if !r.visible() || r.spec.BenchmarkMaxConcurrency==0 || r.spec.BenchmarkModel=="" {continue}
 		v:=r.view

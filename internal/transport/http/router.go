@@ -183,6 +183,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/infrastructure/topology", infrastructureTopology)
 			r.Get("/infrastructure/replicas", infrastructureReplicas())
 			r.Get("/infrastructure/routing", infrastructureRouting)
+			r.Get("/infrastructure/readiness", a.infrastructureReadiness)
 			r.Get("/infrastructure/configuration", infrastructureConfiguration)
 			r.Get("/infrastructure/configuration/versions/{revision}", infrastructureConfigurationVersion)
 			r.Get("/infrastructure/routing/{pool}/preview", infrastructureRoutingPreview)

@@ -518,3 +518,58 @@ preview requires Owner, reads use existing Admin/Owner permissions, and
 routing credentials cannot access the management endpoints. Gateway forwards
 typed JSON and never forwards browser credentials. No database migration,
 remote commands, automatic deploy or service restart is performed.
+
+## V4.10 — Production readiness center
+
+In Admin → Infrastructure → Production readiness center, open the panel and
+select **Run readiness assessment**. Admin and Owner can read, filter and export
+the same report; no extra role, migration, configuration toggle or lifecycle
+permission is required. Existing engine and provider interfaces are reused.
+
+The management-only controller `GET /readiness` gathers local observations;
+the gateway's `GET /admin/api/infrastructure/readiness` adds provider/model
+catalog checks. The latter returns the report only, not the internal origin
+inventory, raw probe errors, key values, or journal path. The gateway does not
+make upstream inference calls, start a benchmark, drain a node, restart an
+engine, modify catalog records, or persist a manual checklist. A disabled,
+older or unreachable controller produces an unknown result, not a green one.
+
+Checks cover:
+
+- **Health:** node observations within 45 seconds, replica observations within
+  20 seconds, current admission gates, and analytics updates within two
+  minutes; maintenance and active incidents are surfaced.
+- **Compatibility:** the selected registered adapter and observed health,
+  discovery and idle metrics. Generic OpenAI compatibility does not prove safe
+  idle detection or support for model-level features.
+- **Configuration:** current pool policies/replica tuning match inventory; an
+  enabled private version journal must match the loaded digest. Unregistered
+  profiles and unavailable rollback evidence are flagged.
+- **Capacity:** reuse the latest eligible completed capacity benchmark for the
+  exact model, definition and epoch within 24 hours. Compare the effective
+  replica limit with the conservative suggestion (zero means unlimited).
+  The recorded synthetic workload is not an operator-approved production SLO.
+- **Failover:** for each fresh exact model in each pool, count currently
+  eligible replicas and distinct node IDs using the existing drain, cordon,
+  queue, KV-cache, replica/pool capacity and benchmark gates. Estimate
+  surviving replicas after removing the largest eligible node; compare against
+  the configured minimum. This snapshot is not a failover exercise and does
+  not account for shared physical failure domains, retries, or future load.
+  Up to 128 pool/model pairs are included; truncation prevents a clean result.
+- **Catalog:** flag direct Queen providers sharing managed engine origins,
+  pool routes with invalid type/target/credential metadata, missing exact
+  model aliases, and uncovered pools. Outside managed providers are explicitly
+  unassessed; DNS aliases, other clients and stored routing credentials require
+  manual verification. The controller and database observations are not a
+  distributed transaction; refresh after changing settings.
+
+A blocker makes the automated result **Blocked**; warnings or unknowns make
+it **Needs review**. **Automated checks passed** means only the described
+observations passed; it is never a production approval. The manual checklist
+requires real workload validation, an authorized Queen API smoke test,
+a controlled failover/recovery exercise, hardware and rollback review, and
+owner sign-off. Checkboxes are local self-attestations that reset when the
+assessment is refreshed or closed. Export **queen-production-readiness.json**
+to retain the snapshot, evidence and local attestations for separate review.
+Do not treat the exported report as an approval or distribute it outside the
+authorized infrastructure team without reviewing its internal identifiers.

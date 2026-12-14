@@ -9,6 +9,7 @@ import { OperationsPanel } from "./operations-management";
 import { RoutingManagementPanel } from "./routing-management";
 import { InfrastructureSetupWizard } from "./setup-wizard";
 import { ConfigurationManagementPanel } from "./configuration-management";
+import { ProductionReadinessPanel } from "./production-readiness";
 
 type GPU = {
   name: string;
@@ -117,6 +118,7 @@ export function InfrastructurePanel({
         <p role="alert" className="error">
           {error}
         </p>
+        <ProductionReadinessPanel generation={generation} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -132,6 +134,7 @@ export function InfrastructurePanel({
           <h2>Infrastructure collector is not configured</h2>
           <p>See docs/infrastructure.md to connect the optional monitoring service.</p>
         </section>
+        <ProductionReadinessPanel generation={generation} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -157,6 +160,7 @@ export function InfrastructurePanel({
           </button>
         </section>
       )}
+      <ProductionReadinessPanel generation={generation} />
       <OperationsPanel generation={generation} owner={owner} />
       <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
