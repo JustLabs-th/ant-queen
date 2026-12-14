@@ -15,7 +15,7 @@ type Metrics struct {
 	Waiting         *float64 `json:"waiting_requests"`
 	KVCache         *float64 `json:"kv_cache_ratio"`
 	GeneratedTokens *float64 `json:"generated_tokens_total"`
-	// Additional outstanding work (e.g. older vLLM swapped requests).
+	// Additional outstanding work (e.g. older vLLM swapped requests or TensorFold HTTP admissions).
 	outstanding *float64
 }
 
@@ -65,7 +65,7 @@ type contract struct {
 // The generic adapter permits health/discovery but cannot certify idle.
 var registry = map[string]contract{
 	"vllm": {running:"vllm:num_requests_running", waiting:"vllm:num_requests_waiting", cache:"vllm:kv_cache_usage_perc", tokens:"vllm:generation_tokens_total", outstanding:"vllm:num_requests_swapped"},
-	"tensorfold": {running:"tensorfold:requests_running", waiting:"tensorfold:requests_waiting", cache:"tensorfold:kv_cache_usage_ratio", tokens:"tensorfold:generation_tokens_total"},
+	"tensorfold": {running:"tensorfold:requests_running", waiting:"tensorfold:requests_waiting", cache:"tensorfold:kv_cache_usage_ratio", tokens:"tensorfold:generation_tokens_total", outstanding:"tensorfold:http_requests_active"},
 	"sglang": {running:"sglang:num_running_reqs", waiting:"sglang:num_queue_reqs", cache:"sglang:token_usage", tokens:"sglang:generation_tokens_total"},
 	"llama.cpp": {running:"llamacpp:requests_processing", waiting:"llamacpp:requests_deferred", cache:"llamacpp:kv_cache_usage_ratio", tokens:"llamacpp:tokens_predicted_total", singleModel:true},
 	"openai": {},

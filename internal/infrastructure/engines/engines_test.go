@@ -33,6 +33,8 @@ func TestContracts(t *testing.T) {
 	}
 	m, err := Parse("vllm","vllm:num_requests_running 0\nvllm:num_requests_waiting 0\nvllm:num_requests_swapped 1\n")
 	if err != nil || m.Idle() { t.Fatal("swapped work was ignored") }
+	m, err = Parse("tensorfold", "tensorfold:requests_running 0\ntensorfold:requests_waiting 0\ntensorfold:http_requests_active{route=\"chat_completions\"} 1\n")
+	if err != nil || m.Idle() { t.Fatal("active TensorFold HTTP request was ignored") }
 	if _,err := Parse("openai","vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n"); err == nil { t.Fatal("generic adapter must not infer idle") }
 }
 
