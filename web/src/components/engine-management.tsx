@@ -105,9 +105,11 @@ function ProbeResult({ result }: { result: Observation }) {
 export function EngineManagementPanel({
   generation,
   owner,
+  onCatalogChange,
 }: {
   generation: number;
   owner: boolean;
+  onCatalogChange: () => void;
 }) {
   const [view, setView] = useState<View | null>(null);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -176,6 +178,7 @@ export function EngineManagementPanel({
         setDraft(null);
         setTested(null);
         setRefresh((n) => n + 1);
+        onCatalogChange();
       } else setTested(result);
     } catch (e) {
       setActionError(String(e));
@@ -233,6 +236,7 @@ export function EngineManagementPanel({
       );
       setImporting(null);
       setRefresh((n) => n + 1);
+      onCatalogChange();
     } catch (e) {
       setActionError(String(e));
     } finally {
@@ -259,6 +263,7 @@ export function EngineManagementPanel({
       });
       setNotice(`${engine.name} removed from the provider catalog.`);
       setRefresh((n) => n + 1);
+      onCatalogChange();
     } catch (e) {
       setActionError(String(e));
     } finally {

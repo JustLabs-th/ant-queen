@@ -93,3 +93,48 @@ test("register engine and create alias from freshly discovered model", async ({ 
   await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();
   await expect(panel.getByRole("button", { name: "Remove engine" })).toBeDisabled();
 });
+
+test("registered engines remain visible while collector is unavailable", async ({ page }) => {
+  await page.route("**/admin/api/infrastructure/**", async (route) => {
+    const path = new URL(route.request().url()).pathname.split("/infrastructure/")[1];
+    if (path === "nodes") {
+      await route.fulfill({ json: { enabled: false, nodes: [] } });
+    } else if (path === "engine-providers") {
+      await route.fulfill({
+        json: {
+          engines: [
+            {
+              name: "local-coding",
+              node: "gpu",
+              engine: "vllm",
+              base_url: "http://192.0.2.20:8000/v1",
+              configured: true,
+              node_current: false,
+              shadowed: false,
+              updated_at: new Date().toISOString(),
+            },
+          ],
+          nodes: [],
+          kinds: [],
+          inventory_available: false,
+        },
+      });
+    } else await route.fulfill({ json: {} });
+  });
+  await page.route("**/admin/api/models", async (route) =>
+    route.fulfill({
+      json: {
+        models: { "coding-local": { provider: "local-coding", model: "qwen/coder" } },
+        providers: {},
+      },
+    }),
+  );
+  await page.goto("/admin");
+  await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Engine and model management" });
+  await expect(panel.getByRole("heading", { name: "local-coding · vllm" })).toBeVisible();
+  await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Discover models" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "Remove engine" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "Add engine" })).toHaveCount(0);
+});

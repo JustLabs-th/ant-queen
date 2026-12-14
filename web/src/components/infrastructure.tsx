@@ -59,7 +59,15 @@ const number = (value: number | null, unit = "") =>
 const memory = (used: number | null, total: number | null) =>
   used == null || total == null ? "—" : number(used / 1024) + " / " + number(total / 1024, " GiB");
 
-export function InfrastructurePanel({ generation, owner }: { generation: number; owner: boolean }) {
+export function InfrastructurePanel({
+  generation,
+  owner,
+  onCatalogChange,
+}: {
+  generation: number;
+  owner: boolean;
+  onCatalogChange: () => void;
+}) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -89,17 +97,31 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
 
   if (error)
     return (
-      <p role="alert" className="error">
-        {error}
-      </p>
+      <div className="stack-panels">
+        <p role="alert" className="error">
+          {error}
+        </p>
+        <EngineManagementPanel
+          generation={generation}
+          owner={owner}
+          onCatalogChange={onCatalogChange}
+        />
+      </div>
     );
   if (!snapshot) return <p role="status">Connecting to infrastructure collector…</p>;
   if (!snapshot.enabled)
     return (
-      <section className="panel">
-        <h2>Infrastructure collector is not configured</h2>
-        <p>See docs/infrastructure.md to connect the optional monitoring service.</p>
-      </section>
+      <div className="stack-panels">
+        <section className="panel">
+          <h2>Infrastructure collector is not configured</h2>
+          <p>See docs/infrastructure.md to connect the optional monitoring service.</p>
+        </section>
+        <EngineManagementPanel
+          generation={generation}
+          owner={owner}
+          onCatalogChange={onCatalogChange}
+        />
+      </div>
     );
   return (
     <div className="stack-panels">
@@ -111,7 +133,11 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
         </p>
       </section>
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
-      <EngineManagementPanel generation={generation} owner={owner} />
+      <EngineManagementPanel
+        generation={generation}
+        owner={owner}
+        onCatalogChange={onCatalogChange}
+      />
       <ClusterPanel generation={generation} owner={owner} />
       <ReplicaPanel generation={generation} owner={owner} />
       <AnalyticsPanel generation={generation} />

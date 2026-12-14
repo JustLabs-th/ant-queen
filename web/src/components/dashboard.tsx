@@ -347,7 +347,7 @@ export function Dashboard() {
           ) : view === "workers" ? (
             <WorkersPanel canEdit={owner} canInstruct={admin} generation={generation} />
           ) : view === "infrastructure" ? (
-            <InfrastructurePanel generation={generation} owner={owner} />
+            <InfrastructurePanel generation={generation} owner={owner} onCatalogChange={refresh} />
           ) : (
             <AuditPanel key={generation} />
           )}
