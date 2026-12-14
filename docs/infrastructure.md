@@ -920,3 +920,47 @@ fleet scheduler; use managed pools and dedicated engine origins.
 Scheduler queue depth is not a new auto-scaling trigger; existing engine telemetry and in-flight
 capacity signals remain unchanged. The generic routing preview remains a base routing preview;
 workload-specific decisions appear in scheduling history.
+
+### V4.18 — Workload performance and optimization
+
+Capacity benchmark now offers reproducible presets (same existing authenticated
+capacity API, owner confirmation, exact operator-approved model and ceilings):
+
+| Profile | Synthetic prompt bytes | Requested output tokens | First output / total SLO |
+| --- | ---: | ---: | ---: |
+| Interactive | 1,024 | 64 | 5 / 30 s |
+| Generation | 4,096 | 256 | 10 / 60 s |
+| Long-context probe | 65,536 | 128 | 30 / 60 s |
+
+Select a preset and concurrency independently (up to the existing limit of 8,
+operator ceilings and 1 MiB synthetic prompt bytes per wave). The preset never
+silently shrinks to fit hardware; unsupported plans are rejected. Custom runs
+remain supported. These are synthetic workload sizes, not model-specific context
+lengths or model-quality tests. No actual GPU, speculative-decoding or quantization
+benchmark has been run by CI.
+
+The GET /capacity-benchmarks response adds profiles, performance and comparisons
+without changing the POST contract. The latest attempt per replica and exact
+profile is used; a newer failed/interrupted attempt suppresses older evidence for
+that profile. A completed but SLO-limited escalation may retain earlier passing
+stages. Evidence expires after 24 hours, is tied to the replica definition and
+epoch, and disappears if the current operator ceilings no longer allow the plan.
+Each row reports the lower passing concurrency (if available), its sample count,
+nearest-rank p50/p95 first streamed output, p95 total latency, aggregate output
+tokens/s, and measured engine-reported prompt/output token ranges. Small sample
+percentiles are descriptive, not statistically robust production SLOs.
+Pairwise comparisons require a shared passing concurrency, same pool, exact model
+and preset, different nodes, and both observed input and output token ranges
+within 5%; they use the largest shared comparable level. No cross-model ranking.
+
+The report displays whether the synthetic serialized request would fit the
+current declared V4.17 scheduling envelope and its current classification.
+That is a static check, not a runtime admission guarantee. No scheduler tuning,
+weights, context limits, or autoscaling settings are automatically applied.
+Existing benchmark reservation, opt-in, rate/cooldown, SSE and output checks
+remain. Capacity benchmark reservations and later waves reject a pool with active
+canary rollout, auto scaling or queued scheduler workloads, and check the
+declared workload and fresh pressure guards for the synthetic request. A wave
+already committed finishes under existing drain semantics. Quick benchmarks
+also reject active rollout, scaling and queued workloads. History is bounded and
+in memory; results reset on controller restart.

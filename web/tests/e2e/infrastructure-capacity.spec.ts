@@ -40,6 +40,49 @@ test("owner runs bounded capacity benchmark and sees advisory result", async ({ 
             ready: true,
           },
         ],
+        profiles: [
+          { id: "interactive", label: "Interactive", plan: { ...plan, max_concurrency: 1 } },
+          {
+            id: "generation",
+            label: "Generation",
+            plan: {
+              ...plan,
+              max_concurrency: 1,
+              prompt_bytes: 4096,
+              output_tokens: 256,
+              first_output_target_ms: 10000,
+              latency_target_ms: 60000,
+            },
+          },
+        ],
+        performance: starts
+          ? [
+              {
+                profile: "interactive",
+                run_id: "run",
+                replica: "gpu",
+                node: "spark",
+                engine: "vllm",
+                pool: "coding",
+                model: "qwen",
+                finished_at: new Date().toISOString(),
+                highest_passing: 2,
+                suggested_concurrency: 1,
+                samples: 2,
+                p50_first_output_ms: 100,
+                p95_first_output_ms: 200,
+                p95_latency_ms: 1200,
+                output_tokens_per_second: 64,
+                prompt_tokens_min: 200,
+                prompt_tokens_max: 201,
+                output_tokens_min: 64,
+                output_tokens_max: 64,
+                scheduler_envelope: "fits_declared_envelope",
+                scheduler_class: "interactive",
+              },
+            ]
+          : [],
+        comparisons: [],
         runs: starts
           ? [
               {
@@ -96,6 +139,10 @@ test("owner runs bounded capacity benchmark and sees advisory result", async ({ 
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   const panel = page.getByRole("region", { name: "Capacity benchmark" });
   await panel.getByLabel("Benchmark replica").selectOption("gpu");
+  await panel.getByLabel("Workload profile", { exact: true }).selectOption("generation");
+  await expect(panel.getByLabel("Output token limit")).toHaveValue("256");
+  await expect(panel.getByRole("button", { name: "Start capacity benchmark" })).toBeDisabled();
+  await panel.getByLabel("Workload profile", { exact: true }).selectOption("interactive");
   await panel.getByLabel("Maximum concurrency").fill("2");
   page.once("dialog", (dialog) => dialog.accept());
   await panel.getByRole("button", { name: "Start capacity benchmark" }).click();
@@ -103,5 +150,11 @@ test("owner runs bounded capacity benchmark and sees advisory result", async ({ 
   await expect(panel.getByText("Capacity benchmark accepted.", { exact: false })).toBeVisible();
   await expect(panel.getByText("Passed", { exact: true })).toBeVisible();
   await expect(panel.getByRole("columnheader", { name: "Suggested max in-flight" })).toBeVisible();
+  const performance = panel.getByRole("region", { name: "Performance optimization" });
+  await expect(performance.getByText("Fits declared envelope · interactive")).toBeVisible();
+  await performance.getByLabel("Compare workload profile").selectOption("generation");
+  await expect(performance.getByText("No current passing profile measurements.")).toBeVisible();
+  await performance.getByLabel("Compare workload profile").selectOption("interactive");
+  await expect(performance.getByText("Fits declared envelope · interactive")).toBeVisible();
   await expect(panel.getByRole("button", { name: "Start capacity benchmark" })).toBeDisabled();
 });
