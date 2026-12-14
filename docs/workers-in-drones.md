@@ -1,6 +1,6 @@
 # Workers in Drones: a worker is a place you chat in
 
-Status: **concept for discussion**, nothing built. Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an
+Status: **built** (slices 1–4 in `ant`; slice 5 is checked on the edge machine, see section 6). Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an
 edge machine, **ant-queen** is this gateway. Builds on `worker-codex.md` and `worker-jobs.md`.
 
 ## 1. What is hard today
@@ -9,7 +9,7 @@ The Workers page is a second, smaller chat beside Drones' own:
 
 - **Finding and starting**: open the Workers page, type a folder into a box, press Start session, and only then
   chat. Nothing is remembered: closing the page loses the session, and there is no list of past chats on a worker.
-- **Chatting**: the worker's chat has none of the normal chat's parts (threads in the sidebar, history, the model
+- **Chatting** (before this work): the worker's chat has none of the normal chat's parts (threads in the sidebar, history, the model
   picker, attachments, the work log, the side panel). It looks and behaves like a different app.
 - **Jobs**: making, listing, running and reading jobs are all stacked under the worker list on the same page.
 
@@ -44,12 +44,15 @@ work log and model picker. Only where the agent runs differs, and the header say
   all their workers, with a job's runs and answers on its own panel, and the form in a dialog.
 - The Workers page goes away.
 
+What was built differs from the sketch in two small ways: the jobs entry is named **Worker jobs** (so it is not
+mistaken for the Scheduled page, which runs tasks on this computer), and a worker's chat offers no folder picker.
+
 ## 3. Decisions proposed
 
 | # | Question | Proposal |
 |---|---|---|
 | 1 | How does the chat reach a worker? | Drones' chat client (`lib/codex.ts`) is given a **transport**: this computer's Codex, or a session on a worker through queen. One client per place; the chat views do not change. |
-| 2 | What may a worker session do? | The allow-list (`ant_codex::policy`) adds `thread/list`, `thread/read` and `thread/resume`, so past chats can be listed and opened. `thread/resume` opens a thread, so the policy is applied and checked on it as on `thread/start`. Nothing that runs outside a thread (`command/exec`, `fs/*`, `config/*`) is added. |
+| 2 | What may a worker session do? | The allow-list (`ant_codex::policy`, `WORKER_METHODS`) adds `thread/list`, `thread/read` and `thread/resume`, so past chats can be listed and opened, and `thread/name/set` and `thread/archive` so a chat can be renamed and put away (and `account/read`). `thread/resume` opens a thread, so the policy is applied and checked on it as on `thread/start`. Nothing that runs outside a thread (`command/exec`, `fs/*`, `config/*`) is added. |
 | 3 | When is a worker session opened? | When a worker's chat is opened, and kept while Drones runs; one session per worker, its threads opened in it as needed. Closed when Drones quits or the person signs out. |
 | 4 | Offline worker | It stays in the sidebar, greyed, with its chats from the last time; opening one says the worker is offline. |
 | 5 | What the header says | The worker, the folder, online or not, and "runs on the worker, under your company's policy", so nobody mistakes it for this computer. |
@@ -64,9 +67,20 @@ work log and model picker. Only where the agent runs differs, and the header say
 4. **Jobs page**: its own page, list, runs panel and form dialog; the Workers page removed.
 5. **End to end** with the edge machine.
 
-## 5. Open questions for you
+## 5. Open questions, and what was assumed
 
-1. Should a worker's chat let the person pick another folder on the worker (decision 2 keeps the worker's own folder
-   by default), or always use the worker's folder?
-2. Is "one session per worker, kept while Drones runs" right, or should it close after some idle time to free the
-   worker's 16-session limit?
+1. **Folder:** a worker's chat always uses the worker's own folder (no picker). A picker can be added when someone
+   needs it; the worker's folder is the one place it is told to work in.
+2. **Session lifetime:** one session per worker, kept while Drones runs. Revisit if the worker's 16-session limit is
+   ever reached in practice.
+
+## 6. What was checked
+
+- **Slices 1–4:** type check, unit tests (the transport's notice routing, the places, the schedule form, the job
+  draft) and Rust tests of the worker link; clippy clean. The chat and the Worker jobs page were tried in Drones
+  against production.
+- **Edge machine:** `edge-jetson` runs a worker built with the wider allow-list; a chat on it answered a whole turn
+  from the sidebar.
+- **Found on the way:** a worker session the chat opened could not answer an approval (the answer looked for a
+  thread the chat's session never has); fixed with a test, and the Workers page's own commands were removed.
+- **Not yet seen:** a job that ran on the edge machine, and renaming and archiving a worker's chat.
