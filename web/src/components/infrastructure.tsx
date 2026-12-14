@@ -11,6 +11,7 @@ import { InfrastructureSetupWizard } from "./setup-wizard";
 import { ConfigurationManagementPanel } from "./configuration-management";
 import { ProductionReadinessPanel } from "./production-readiness";
 import { ModelManagementPanel } from "./model-management";
+import { PlacementPlannerPanel } from "./placement-planner";
 
 type GPU = {
   name: string;
@@ -125,6 +126,7 @@ export function InfrastructurePanel({
           owner={owner}
           onCatalogChange={onCatalogChange}
         />
+        <PlacementPlannerPanel generation={generation} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -146,6 +148,7 @@ export function InfrastructurePanel({
           owner={owner}
           onCatalogChange={onCatalogChange}
         />
+        <PlacementPlannerPanel generation={generation} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -177,6 +180,7 @@ export function InfrastructurePanel({
         owner={owner}
         onCatalogChange={onCatalogChange}
       />
+      <PlacementPlannerPanel generation={generation} />
       <OperationsPanel generation={generation} owner={owner} />
       <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />

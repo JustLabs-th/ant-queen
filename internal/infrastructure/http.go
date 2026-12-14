@@ -28,6 +28,9 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	mux.HandleFunc("GET /placement-inventory", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, PlacementInventorySnapshot(c,f))
+	}))
 	mux.HandleFunc("GET /model-inventory", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.ModelInventory())
 	}))

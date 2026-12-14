@@ -637,3 +637,59 @@ thinking declarations retain their tri-state behavior. The metadata is
 descriptive and does not change engine context configuration, request
 enforcement, model storage or the public model API contract. No database
 migration is needed. Live workload and authorization acceptance are separate.
+
+## V4.12 — Model placement planner (dry run)
+
+Open **Infrastructure → Model placement planner** as Admin or Owner. Select an
+existing Queen model alias (its operator-declared context, input/output limits and
+quantization are read from the catalog) or enter a manual model label and optional
+declared context. Choose a registered engine adapter, workload prompt/output
+tokens and concurrent sequences. Enter **measured resident weights** and runtime
+overhead in MiB; the planner deliberately does not infer memory from model IDs,
+active MoE parameter counts, file download sizes or weight quantization names.
+
+For conventional full attention, KV bytes/token = 2 × attention layers × KV
+heads × head dimension × KV element bytes. Use manual, measured bytes/token for
+MLA, hybrid, sliding-window, state-space or otherwise nonstandard caches; include
+other persistent cache state and engine-specific allocation in overhead as
+appropriate. This is a conservative full-context-per-sequence calculation without
+prefix reuse:
+
+- Context = prompt + output tokens.
+- KV MiB = ceil(context × concurrent sequences × KV bytes/token / 1,048,576).
+- Required MiB = resident weights + runtime overhead + KV MiB.
+- Budget MiB = max(0, floor(total) − ceil(current used) − ceil(total × reserve %)).
+  Reserve is 5–90% of **total** memory, additional to measured use.
+- Remaining = budget − required. Memory-only concurrency/context limits use the
+  remaining budget after static weights and runtime overhead, holding the other
+  workload dimension fixed. They are theoretical, not engine/scheduler limits
+  or throughput guarantees.
+
+Each discrete GPU is a separate placement candidate; GB10 nodes use host
+MemTotal minus measured used memory (MemAvailable proxy), once per node, only
+when a GPU was detected. GPU observation positions are not physical CUDA device
+identifiers. Host unified-memory availability does not guarantee allocatable
+accelerator memory. No VRAM aggregation, CPU offload, distributed execution,
+simultaneous placement, reservations, weight reuse, memory reclamation, or
+actual model/engine compatibility verification is implied. A fresh measurement
+is not a reservation; recalculate and validate on hardware before deploying.
+
+Stale/offline/missing or invalid memory observations remain unknown. Cordon,
+drain, lifecycle changes, benchmarks and active maintenance block suggestions.
+Monitoring-only nodes, unverified engines and missing declared context require
+review. A declared context or input/output violation blocks suggestions even if
+memory fits. The deterministic top estimate requires fresh memory, an available
+managed node, fresh observed engine evidence, complete inventory and declared
+workload limits; it is not an approval to deploy. Inventory and GPU counts are
+bounded, and incomplete inventory suppresses the top estimate. Export JSON
+includes the draft, timestamps, assumptions, candidates and warnings.
+
+The Admin/Owner endpoints are GET `/admin/api/infrastructure/placement-options`
+and POST `/admin/api/infrastructure/placement-plan` (bounded, strict JSON;
+read-only computation). They reuse the catalog and engine registry; the gateway
+reads only GET `/placement-inventory` on the configured controller with the
+management credential. The controller uses existing collector/Fleet observations
+and exposes no origins, commands, credentials or raw errors. Older or
+unavailable controllers yield an explicit calculation-only report. No routing
+credential is accepted for the inventory. No lifecycle, inference, SSH,
+download, model alias, or deployment changes are performed by this workflow.

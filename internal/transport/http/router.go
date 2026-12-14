@@ -185,6 +185,8 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/infrastructure/routing", infrastructureRouting)
 			r.Get("/infrastructure/readiness", a.infrastructureReadiness)
 			r.Get("/infrastructure/model-inventory", a.infrastructureModelInventory)
+			r.Get("/infrastructure/placement-options", a.infrastructurePlacementOptions)
+			r.Post("/infrastructure/placement-plan", a.infrastructurePlacementPlan)
 			r.Get("/infrastructure/configuration", infrastructureConfiguration)
 			r.Get("/infrastructure/configuration/versions/{revision}", infrastructureConfigurationVersion)
 			r.Get("/infrastructure/routing/{pool}/preview", infrastructureRoutingPreview)
