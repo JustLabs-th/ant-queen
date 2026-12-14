@@ -71,13 +71,27 @@ func TestEngineManagementWizardAPI(t *testing.T) {
 	engine.Start()
 	defer engine.Close()
 	port:=listener.Addr().(*net.TCPAddr).Port
-	var changed atomic.Bool
+	var changed, reserved atomic.Bool
 	token:=strings.Repeat("t",32)
 	controller:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-		if r.URL.Path!="/node-registry" || r.Header.Get("Authorization")!="Bearer "+token {t.Error("unexpected inventory request");http.Error(w,"unauthorized",401);return}
-		fp:="SHA256:original"
-		if changed.Load(){fp="SHA256:changed"}
-		_ = json.NewEncoder(w).Encode(infrastructure.NodeRegistryView{Enabled:true,Nodes:[]infrastructure.NodeRecord{{NodeDraft:infrastructure.NodeDraft{ID:"gpu",Host:bind,Fingerprint:fp},Source:"registry"}}})
+		if r.Method != "GET" || r.Header.Get("Authorization")!="Bearer "+token {t.Error("unexpected inventory request");http.Error(w,"unauthorized",401);return}
+		switch r.URL.Path {
+		case "/node-registry":
+			fp:="SHA256:original"
+			if changed.Load(){fp="SHA256:changed"}
+			_ = json.NewEncoder(w).Encode(infrastructure.NodeRegistryView{Enabled:true,Nodes:[]infrastructure.NodeRecord{{NodeDraft:infrastructure.NodeDraft{ID:"gpu",Host:bind,Fingerprint:fp},Source:"registry"}}})
+		case "/deployment-profiles":
+			v:=infrastructure.DeploymentView{Enabled:true,Profiles:[]infrastructure.DeploymentProfileView{}}
+			if reserved.Load() {
+				v.Profiles=append(v.Profiles,infrastructure.DeploymentProfileView{ID:"reserved",Origin:fmt.Sprintf("http://%s",net.JoinHostPort(bind,fmt.Sprint(port)))})
+			}
+			_ = json.NewEncoder(w).Encode(v)
+		case "/replicas":
+			_ = json.NewEncoder(w).Encode([]infrastructure.ReplicaView{})
+		default:
+			t.Error("unexpected inventory path")
+			http.NotFound(w,r)
+		}
 	}))
 	defer controller.Close()
 	t.Setenv("QUEEN_INFRASTRUCTURE_URL",controller.URL)
@@ -92,6 +106,11 @@ func TestEngineManagementWizardAPI(t *testing.T) {
 		if strings.Contains(string(b),"fixture-secret") {t.Fatal("credential returned")}
 		return b
 	}
+	reserved.Store(true)
+	call("POST",path+"/test",draft,409)
+	call("PUT",path+"/test-engine",draft,409)
+	if modelRequests.Load()!=0 { t.Fatal("reserved Fleet endpoint received a direct model probe") }
+	reserved.Store(false)
 	call("POST",path+"/test",draft,200)
 	if p,err:=f.rt.Store.EngineProviders(context.Background());err!=nil || len(p)!=0 {t.Fatal("test persisted provider")}
 	call("PUT",path+"/test-engine",draft,200)
