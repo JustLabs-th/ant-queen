@@ -47,10 +47,12 @@ export function NodeRegistryPanel({
   generation,
   owner,
   samples,
+  onSetupNode,
 }: {
   generation: number;
   owner: boolean;
   samples: Status[];
+  onSetupNode?: (id: string) => void;
 }) {
   const [registry, setRegistry] = useState<Registry | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -147,6 +149,7 @@ export function NodeRegistryPanel({
       setConnection(null);
       setNotice(`${saved.id} saved. Live monitoring updates automatically.`);
       setRevision((n) => n + 1);
+      onSetupNode?.(saved.id);
     } catch (e) {
       setActionError(String(e));
       // A failed revalidation invalidates the successful test.
@@ -432,23 +435,34 @@ export function NodeRegistryPanel({
                       <td>{node.source === "config" ? "Config (read-only)" : "Registry"}</td>
                       {owner && (
                         <td>
-                          {node.source === "registry" && registry.enabled && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={busy || !!draft}
-                                onClick={() => edit(node)}
-                              >
-                                Edit
-                              </button>{" "}
-                              <button
-                                type="button"
-                                disabled={busy || !!draft}
-                                onClick={() => void remove(node)}
-                              >
-                                Remove
-                              </button>
-                            </>
+                          {onSetupNode ? (
+                            <button
+                              type="button"
+                              disabled={busy || !!draft || !!error}
+                              onClick={() => onSetupNode(node.id)}
+                            >
+                              Use this node
+                            </button>
+                          ) : (
+                            node.source === "registry" &&
+                            registry.enabled && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy || !!draft}
+                                  onClick={() => edit(node)}
+                                >
+                                  Edit
+                                </button>{" "}
+                                <button
+                                  type="button"
+                                  disabled={busy || !!draft}
+                                  onClick={() => void remove(node)}
+                                >
+                                  Remove
+                                </button>
+                              </>
+                            )
                           )}
                         </td>
                       )}

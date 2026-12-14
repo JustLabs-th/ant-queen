@@ -157,6 +157,37 @@ func engineSlot(w http.ResponseWriter) bool {
 	select {case engineProbeSlots<-struct{}{}:return true;default:http.Error(w,"engine probes busy; retry shortly",409);return false}
 }
 
+// Reject newly onboarded direct providers on dedicated Fleet origins. Existing
+// catalog entries and discovery remain unchanged. Unlike a UI-only check, this
+// also protects callers of the onboarding API and unregistered profiles.
+func checkDirectEngineOrigin(w http.ResponseWriter, r *http.Request, target *url.URL) bool {
+	var profiles infrastructure.DeploymentView
+	var replicas []infrastructure.ReplicaView
+	if deploymentRead(r.Context(), "/deployment-profiles", &profiles) != nil ||
+		deploymentRead(r.Context(), "/replicas", &replicas) != nil ||
+		profiles.Profiles == nil || replicas == nil {
+		http.Error(w, "Fleet inventory unavailable; cannot verify dedicated engine origin", 503)
+		return false
+	}
+	conflicts := func(origin string) bool {
+		u, err := infrastructure.Origin(origin)
+		return err != nil || sameDeploymentOrigin(target, u)
+	}
+	for _, p := range profiles.Profiles {
+		if conflicts(p.Origin) {
+			http.Error(w, "engine origin reserved by a deployment profile; use a managed pool", 409)
+			return false
+		}
+	}
+	for _, v := range replicas {
+		if conflicts(v.Origin) {
+			http.Error(w, "engine origin belongs to Fleet; use a managed pool", 409)
+			return false
+		}
+	}
+	return true
+}
+
 func (a *Admin) engineOnboard(w http.ResponseWriter,r *http.Request) {
 	var d engineDraft
 	if !readEngineRequest(w,r,&d) {return}
@@ -173,12 +204,14 @@ func (a *Admin) engineOnboard(w http.ResponseWriter,r *http.Request) {
 	if err!=nil {http.Error(w,"infrastructure inventory unavailable",503);return}
 	p,u,err:=draftEngine(d,nodes)
 	if err!=nil {http.Error(w,err.Error(),400);return}
+	if !checkDirectEngineOrigin(w, r, u) { return }
 	observation:=observeEngine(r.Context(),p.Kind,u,d.Key,infrastructure.Client(4*time.Second))
 	if !save {respond(w,observation);return}
 	if !observation.Ready {http.Error(w,observation.Error,409);return}
 	// Revalidate node identity after network I/O, not just when the form opened.
 	nodes,err=engineInventory(r.Context())
 	if _,ok:=currentEngine(p,nodes);err!=nil || !ok {http.Error(w,"node changed during engine verification; retry",409);return}
+	if !checkDirectEngineOrigin(w, r, u) { return }
 	if err:=a.Store.CreateEngineProvider(r.Context(),p,d.Key);errors.Is(err,store.ErrInUse) {
 		http.Error(w,"provider name or registered engine endpoint already exists",409);return
 	} else if err!=nil {http.Error(w,"engine registration failed",503);return}
@@ -239,6 +272,7 @@ func (a *Admin) engineImportAlias(w http.ResponseWriter,r *http.Request) {
 	if !obs.Ready || !found {http.Error(w,"model is not currently advertised by this engine",409);return}
 	nodes,err:=engineInventory(r.Context())
 	if _,ok:=currentEngine(p,nodes);err!=nil || !ok {http.Error(w,"node changed during discovery; retry",409);return}
+	if !checkDirectEngineOrigin(w, r, u) { return }
 	if err:=a.Store.AddDiscoveredModel(r.Context(),d.Alias,d.Model,p);errors.Is(err,store.ErrInUse) {
 		http.Error(w,"alias already exists or provider changed; refresh",409);return
 	} else if err!=nil {http.Error(w,"model import failed",503);return}

@@ -399,3 +399,53 @@ Routing credentials are not accepted. Example creation body:
 ```json
 {"replicas":["coding-spark","coding-5090"],"window_minutes":30,"drain_timeout_seconds":120,"ready_timeout_seconds":180}
 ```
+
+## V4.8 — Guided infrastructure setup
+
+Owners can open **Infrastructure → Set up infrastructure → Open setup wizard**.
+The wizard is an alternative to the existing management panels, not a new
+orchestrator. Each action uses the same authenticated, audited management API
+and is committed individually; leaving the wizard does not undo previously
+saved changes. Admins retain their existing read access but cannot open the
+mutation wizard. Unsaved fields and engine credentials are kept only in
+component memory, never browser storage. Use a trusted secure admin connection.
+
+Choose the connection mode before creating anything:
+
+* **Direct engine**: select an existing monitored node or add a monitoring-only
+  node using the existing independently verified SSH host fingerprint workflow.
+  Select an eligible literal-IP node, engine adapter (vLLM, SGLang, TensorFold,
+  llama.cpp or compatible OpenAI endpoint), protocol and port. Test the actual
+  credentials, then register; changed inputs invalidate the test and the server
+  repeats its checks. Choose an advertised exact model ID, enter real model
+  limits and pricing, and create a new alias (or explicitly reuse an existing
+  discovered alias). This path bypasses Fleet. New direct onboarding and alias
+  imports reject origins belonging to configured replicas or reserved deployment
+  profiles (even unregistered), including the same host and port with a
+  different scheme. Unavailable or incomplete Fleet inventory fails closed;
+  update the optional controller to a compatible revision before new onboarding.
+  Existing providers, aliases, discovery and inference continue unchanged.
+  This origin check cannot detect external clients, DNS aliases or independently
+  configured proxies; dedicate managed endpoints to Fleet.
+* **Managed pool**: select an operator-defined deployment profile that binds a
+  node, dedicated engine origin and pool. The registry must be enabled and the
+  engine must already be running (use approved operator lifecycle controls
+  separately if needed). Register as drained after explicit confirmation; wait
+  for fresh readiness and nonempty model discovery, then explicitly confirm
+  resume. The existing controller enforces maintenance, cordon and readiness
+  checks. Choose the existing policy or edit it using the current revision;
+  preview routing for an exact model ID before creating a new pool provider
+  with the distinct routing token. Preview is a point-in-time decision, not
+  a reservation or inference test. Pool provider creation is insert-only.
+  Create a new alias or deliberately remap one in **Models** afterwards; the
+  wizard never upserts model mappings for a pool or guesses model limits.
+
+The review shows what the completed steps actually saved and which model ID to
+use. Grant model access separately via Policies or API keys. No engine install,
+arbitrary SSH/shell commands, automatic lifecycle actions, inference probes,
+implicit alias migrations, deployments or automatic rollback are performed.
+If a step fails, correct the error and retry that step; return to the existing
+management panels to inspect or recover already-saved resources. Changing
+routing policies or resuming replicas can affect live traffic; confirm changes
+deliberately. Profiles, SSH keys, routing tokens and executable definitions
+remain operator-owned.

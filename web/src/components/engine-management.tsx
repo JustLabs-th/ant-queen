@@ -106,10 +106,14 @@ export function EngineManagementPanel({
   generation,
   owner,
   onCatalogChange,
+  setupNode,
+  onSetupAlias,
 }: {
   generation: number;
   owner: boolean;
   onCatalogChange: () => void;
+  setupNode?: string;
+  onSetupAlias?: (provider: string, model: string, alias: string) => void;
 }) {
   const [view, setView] = useState<View | null>(null);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -237,6 +241,7 @@ export function EngineManagementPanel({
       setImporting(null);
       setRefresh((n) => n + 1);
       onCatalogChange();
+      onSetupAlias?.(importing.provider, importing.model, importing.alias);
     } catch (e) {
       setActionError(String(e));
     } finally {
@@ -271,7 +276,9 @@ export function EngineManagementPanel({
     }
   }
 
-  const selected = view?.nodes.find((node) => node.id === draft?.node);
+  const visibleNodes = view?.nodes.filter((n) => !setupNode || n.id === setupNode) ?? [];
+  const visibleEngines = view?.engines.filter((e) => !setupNode || e.node === setupNode) ?? [];
+  const selected = visibleNodes.find((node) => node.id === draft?.node);
   const valid =
     !!draft &&
     !!selected &&
@@ -296,21 +303,26 @@ export function EngineManagementPanel({
     <section className="panel" aria-label="Engine and model management">
       <div className="side-head">
         <h2>Inference engines &amp; models</h2>
-        {owner && view?.inventory_available && view.nodes.length > 0 && !draft && !importing && (
-          <button
-            type="button"
-            className="primary"
-            disabled={busy}
-            onClick={() => {
-              setDraft(emptyDraft());
-              setTested(null);
-              setActionError("");
-              setNotice("");
-            }}
-          >
-            Add engine
-          </button>
-        )}
+        {owner &&
+          view?.inventory_available &&
+          visibleNodes.length > 0 &&
+          !error &&
+          !draft &&
+          !importing && (
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => {
+                setDraft({ ...emptyDraft(), node: setupNode ?? "" });
+                setTested(null);
+                setActionError("");
+                setNotice("");
+              }}
+            >
+              Add engine
+            </button>
+          )}
       </div>
       <p>
         Register an already-running, OpenAI-compatible engine on a compute node. Queen uses its
@@ -334,7 +346,7 @@ export function EngineManagementPanel({
           onboarding require the controller.
         </p>
       )}
-      {view?.inventory_available && !view.nodes.length && (
+      {view?.inventory_available && !visibleNodes.length && (
         <p>Add a compute node with an eligible literal IP first.</p>
       )}
       {draft && owner && (
@@ -358,9 +370,13 @@ export function EngineManagementPanel({
             </label>
             <label className="field">
               Compute node
-              <select value={draft.node} onChange={(e) => change({ node: e.target.value })}>
+              <select
+                disabled={!!setupNode}
+                value={draft.node}
+                onChange={(e) => change({ node: e.target.value })}
+              >
                 <option value="">Select compute node…</option>
-                {view?.nodes.map((node) => (
+                {visibleNodes.map((node) => (
                   <option key={node.id} value={node.id}>
                     {node.id} — {node.host}
                   </option>
@@ -447,13 +463,13 @@ export function EngineManagementPanel({
           </p>
         </form>
       )}
-      {view?.engines.length === 0 && (
+      {view && visibleEngines.length === 0 && (
         <p>
           No UI-registered engines. Existing providers and configured Fleet replicas continue to
           work.
         </p>
       )}
-      {view?.engines.map((engine) => {
+      {visibleEngines.map((engine) => {
         const obs = observations[engine.name];
         const aliases = Object.entries(catalog?.models ?? {}).filter(
           ([, model]) => model.provider === engine.name,
@@ -489,14 +505,16 @@ export function EngineManagementPanel({
                 >
                   Discover models
                 </button>
-                <a href="/admin?view=providers">Rotate key in Providers</a>
-                <button
-                  type="button"
-                  disabled={busy || !catalog || aliases.length > 0 || !!draft || !!importing}
-                  onClick={() => void remove(engine)}
-                >
-                  Remove engine
-                </button>
+                {!setupNode && <a href="/admin?view=providers">Rotate key in Providers</a>}
+                {!setupNode && (
+                  <button
+                    type="button"
+                    disabled={busy || !catalog || aliases.length > 0 || !!draft || !!importing}
+                    onClick={() => void remove(engine)}
+                  >
+                    Remove engine
+                  </button>
+                )}
               </div>
             )}
             {obs && <ProbeResult result={obs} />}
@@ -506,6 +524,19 @@ export function EngineManagementPanel({
                   Select a discovered model to create an alias. Limits and pricing are
                   operator-entered, not guessed.
                 </p>
+                {onSetupAlias &&
+                  aliases
+                    .filter(([, m]) => obs.models.includes(m.model))
+                    .map(([alias, m]) => (
+                      <button
+                        type="button"
+                        key={alias}
+                        disabled={busy}
+                        onClick={() => onSetupAlias(engine.name, m.model, alias)}
+                      >
+                        Use existing alias {alias}
+                      </button>
+                    ))}
                 {obs.models.map((model) => (
                   <button
                     type="button"

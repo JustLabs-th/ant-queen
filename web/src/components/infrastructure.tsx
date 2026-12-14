@@ -7,6 +7,7 @@ import { CapacityManagementPanel } from "./capacity-management";
 import { MaintenancePanel } from "./maintenance-management";
 import { OperationsPanel } from "./operations-management";
 import { RoutingManagementPanel } from "./routing-management";
+import { InfrastructureSetupWizard } from "./setup-wizard";
 
 type GPU = {
   name: string;
@@ -73,6 +74,7 @@ export function InfrastructurePanel({
   onCatalogChange: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     const c = new AbortController();
@@ -99,6 +101,15 @@ export function InfrastructurePanel({
     };
   }, [generation]);
 
+  if (setupOpen && owner)
+    return (
+      <InfrastructureSetupWizard
+        generation={generation}
+        samples={snapshot?.nodes ?? []}
+        onCatalogChange={onCatalogChange}
+        onClose={() => setSetupOpen(false)}
+      />
+    );
   if (error)
     return (
       <div className="stack-panels">
@@ -136,6 +147,15 @@ export function InfrastructurePanel({
           {snapshot.nodes.length} nodes online · GPU monitoring
         </p>
       </section>
+      {owner && (
+        <section className="panel" aria-label="Infrastructure onboarding">
+          <h2>Set up infrastructure</h2>
+          <p>Guided onboarding for a direct inference engine or a managed replica pool.</p>
+          <button type="button" className="primary" onClick={() => setSetupOpen(true)}>
+            Open setup wizard
+          </button>
+        </section>
+      )}
       <OperationsPanel generation={generation} owner={owner} />
       <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />

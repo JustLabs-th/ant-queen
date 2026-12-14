@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"ant-queen/internal/infrastructure"
@@ -54,4 +55,56 @@ func TestEngineObservationExactReadOnlyContract(t *testing.T) {
 	u,_=infrastructure.Origin(redirect.URL)
 	v=observeEngine(context.Background(),"vllm",u,"fixture-key",infrastructure.Client(4e9))
 	if v.Ready || v.Capabilities.Health || !strings.Contains(v.Error,"health") {t.Fatal("redirect accepted")}
+}
+
+func TestDirectOnboardingRejectsFleetOrigins(t *testing.T) {
+	var empty, invalid atomic.Bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("m", 32) {
+			t.Error("unexpected inventory request")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/deployment-profiles":
+			if empty.Load() {
+				_, _ = w.Write([]byte(`{"enabled":false,"profiles":[]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"enabled":true,"profiles":[{"id":"reserved","origin":"http://192.0.2.20:8000"}]}`))
+			}
+		case "/replicas":
+			if invalid.Load() {
+				_, _ = w.Write([]byte(`null`))
+			} else if empty.Load() {
+				_, _ = w.Write([]byte(`[]`))
+			} else {
+				_, _ = w.Write([]byte(`[{"id":"static","origin":"http://192.0.2.21:8000"}]`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	t.Setenv("QUEEN_INFRASTRUCTURE_URL", s.URL)
+	t.Setenv("QUEEN_INFRASTRUCTURE_TOKEN", strings.Repeat("m", 32))
+	check := func(origin string, wantStatus int) {
+		t.Helper()
+		u, err := infrastructure.Origin(origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		ok := checkDirectEngineOrigin(w, r, u)
+		if ok != (wantStatus == 200) || w.Code != wantStatus {
+			t.Fatalf("%s: allowed=%v, status=%d; want %d", origin, ok, w.Code, wantStatus)
+		}
+	}
+	check("https://192.0.2.20:8000", 409)
+	check("http://192.0.2.21:8000", 409)
+	check("http://192.0.2.20:8001", 200)
+	empty.Store(true)
+	check("http://192.0.2.20:8000", 200)
+	invalid.Store(true)
+	check("http://192.0.2.20:8000", 503)
 }

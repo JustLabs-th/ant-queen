@@ -97,9 +97,13 @@ const signalLabels: Record<string, string> = {
 export function RoutingManagementPanel({
   generation,
   owner,
+  setupPool,
+  onSetupPreview,
 }: {
   generation: number;
   owner: boolean;
+  setupPool?: string;
+  onSetupPreview?: (model: string, selected: string) => void;
 }) {
   const [view, setView] = useState<View | null>(null);
   const [pool, setPool] = useState("");
@@ -130,7 +134,9 @@ export function RoutingManagementPanel({
     };
   }, [generation, refresh]);
 
-  const selected = view?.pools.find((p) => p.pool === pool) ?? view?.pools[0];
+  const selected = setupPool
+    ? view?.pools.find((p) => p.pool === setupPool)
+    : (view?.pools.find((p) => p.pool === pool) ?? view?.pools[0]);
   const queryModel = model ?? selected?.models[0] ?? "";
   const integer = (s: string, max: number) =>
     s.trim() !== "" && Number.isInteger(Number(s)) && Number(s) >= 0 && Number(s) <= max;
@@ -194,6 +200,9 @@ export function RoutingManagementPanel({
         Weighted least in-flight is the default. Adaptive routing uses fresh comparable observations
         without sending extra generation requests. A preview is a snapshot, not a reservation.
       </p>
+      {setupPool && view && !selected && (
+        <p>Selected pool is no longer available. Return to the replica step.</p>
+      )}
       {!view && (
         <p>Routing controller unavailable or older version. Existing routing is unchanged.</p>
       )}
@@ -210,7 +219,7 @@ export function RoutingManagementPanel({
             Routing pool
             <select
               value={selected.pool}
-              disabled={busy || !!draft}
+              disabled={busy || !!draft || !!setupPool}
               onChange={(e) => {
                 setPool(e.target.value);
                 setModel(null);
@@ -219,9 +228,11 @@ export function RoutingManagementPanel({
                 setNotice("");
               }}
             >
-              {view?.pools.map((p) => (
-                <option key={p.pool}>{p.pool}</option>
-              ))}
+              {view?.pools
+                .filter((p) => !setupPool || p.pool === setupPool)
+                .map((p) => (
+                  <option key={p.pool}>{p.pool}</option>
+                ))}
             </select>
           </label>
           <p>
@@ -398,6 +409,15 @@ export function RoutingManagementPanel({
                 {preview.selected ? "Would select: " + preview.selected : "No eligible replica"} ·{" "}
                 {new Date(preview.observed_at).toLocaleString()}
               </p>
+              {onSetupPreview && preview.selected && !draft && preview.pool === selected.pool && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onSetupPreview(preview.model, preview.selected!)}
+                >
+                  Use this routing preview
+                </button>
+              )}
               <p>Signals used: {preview.signals.map((s) => signalLabels[s] || s).join(" · ")}</p>
               <p>
                 Latency is observed upstream response-header latency, not time to first token.
