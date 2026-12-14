@@ -147,6 +147,11 @@ func (f *Fleet) SetDeployment(id string,registered bool) (int,error) {
 	if !nodeID.MatchString(id) { return 400,errors.New("invalid deployment profile") }
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.setDeploymentLocked(id,registered)
+}
+
+// Shared by conventional registration and the wizard after its fresh review.
+func (f *Fleet) setDeploymentLocked(id string,registered bool) (int,error) {
 	if f.deploymentPath=="" { return 409,errors.New("deployment registry disabled") }
 	if f.maintenanceLocked() {return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first")}
 	for _,r:=range f.replicas {

@@ -693,3 +693,50 @@ and exposes no origins, commands, credentials or raw errors. Older or
 unavailable controllers yield an explicit calculation-only report. No routing
 credential is accepted for the inventory. No lifecycle, inference, SSH,
 download, model alias, or deployment changes are performed by this workflow.
+
+## V4.13 — Model deployment wizard
+
+After calculating a placement plan, open **Model deployment wizard** in the
+placement panel. Reviewable candidates require a complete inventory, fresh
+memory fit on an available node, and a workload within declared model limits.
+Select the node/device and a matching **unregistered operator-owned deployment
+profile** on the same node and engine. If none matches, the administrator must
+configure a dedicated profile in the existing controller configuration; the
+wizard does not synthesize launch commands, URLs, credentials, scripts, model
+downloads or engine flags.
+
+Use **Preview deployment registration** to review the model, profile/pool,
+engine, memory budget and headroom, existing lifecycle capability and admission
+cap, plus unresolved operator checks. Admin and Owner may preview. Only Owner
+can explicitly acknowledge that the independently configured profile serves the
+intended model/device/settings and choose **Register as drained**.
+
+The gateway resolves model alias metadata from the current catalog, reads the
+current profile, and applies the existing direct-provider origin exclusion on
+both preview and confirmation. Strict bounded JSON accepts only the placement
+assumptions and profile/node/device IDs, review revision, timestamp and
+acknowledgement. Browser-supplied model metadata, origins, launch parameters and
+commands are rejected. Management-token controller endpoints
+`POST /deployment-wizard/preview` and `POST /deployment-wizard/register`
+are reached through the corresponding `/admin/api/infrastructure` routes.
+The routing token cannot access them. Confirm requires same-origin and Owner
+authorization and a durable audit record before the gateway requests a write.
+
+The five-minute review revision binds selection, workload assumptions, resolved
+catalog metadata, the immutable profile definition, checked origin and
+membership epoch. It is a consistency check, not an authentication token.
+Confirmation re-evaluates fresh memory, limits, inventory completeness, node
+state, maintenance and membership under the same Fleet lock used for registry
+persistence. A changed revision, absent/registered profile, expired preview,
+inadequate memory or active maintenance blocks registration. An unobserved
+engine is flagged for operator review: a matching configured profile is not
+evidence that the engine/model is running or compatible.
+
+Registration invokes the existing persisted profile membership path with
+initial state **drained**, no readiness or model observations, no lifecycle
+commands and no resumed routing. It neither saves planner assumptions to the
+existing profile nor reserves memory. GPU observation labels are not device
+bindings. Verify the operator-managed launch configuration and actual hardware
+before using separate start and resume controls. A network failure during
+confirmation is ambiguous; refresh profile inventory before a new preview.
+The old registration UI/API remains backwards compatible.

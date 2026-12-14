@@ -49,16 +49,24 @@ func (a *Admin) infrastructurePlacementPlan(w http.ResponseWriter,r *http.Reques
 		http.Error(w,"invalid placement draft",400);return
 	}
 	if err:=infrastructure.ValidatePlacementDraft(d);err!=nil {http.Error(w,err.Error(),400);return}
-	var model infrastructure.PlacementModel
-	if d.Alias!="" {
-		models,err:=a.Store.Models(r.Context())
-		if err!=nil {http.Error(w,"model catalog unavailable",503);return}
-		m,ok:=models[d.Alias]
-		if !ok {http.Error(w,"model alias not found; refresh catalog",404);return}
-		model=placementModel(d.Alias,m)
-	}
+	model,ok:=a.resolvePlacementModel(w,r,d)
+	if !ok {return}
 	inventory:=readPlacementInventory(r.Context())
 	report,err:=infrastructure.PlanPlacement(d,model,inventory,time.Now().UTC())
 	if err!=nil {http.Error(w,err.Error(),400);return}
 	respond(w,report)
+}
+
+
+// Resolve catalog metadata on the gateway; never accept a browser override.
+func (a *Admin) resolvePlacementModel(w http.ResponseWriter,r *http.Request,d infrastructure.PlacementDraft)(infrastructure.PlacementModel,bool) {
+	var model infrastructure.PlacementModel
+	if d.Alias!="" {
+		models,err:=a.Store.Models(r.Context())
+		if err!=nil {http.Error(w,"model catalog unavailable",503);return model,false}
+		m,ok:=models[d.Alias]
+		if !ok {http.Error(w,"model alias not found; refresh catalog",404);return model,false}
+		model=placementModel(d.Alias,m)
+	}
+	return model,true
 }

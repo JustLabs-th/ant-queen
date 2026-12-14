@@ -94,6 +94,15 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if err != nil { http.Error(w, err.Error(), status); return }
 		writeJSON(w, map[string]bool{"accepted":true})
 	}))
+	for _,route:=range []string{"preview","register"} {
+		mux.HandleFunc("POST /deployment-wizard/"+route, authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+			var req DeploymentWizardRequest
+			if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,32<<10),&req)!=nil {http.Error(w,"invalid deployment wizard request",400);return}
+			review,status,err:=ReviewDeployment(c,f,req,route=="register")
+			if err!=nil {http.Error(w,err.Error(),status);return}
+			writeJSON(w,review)
+		}))
+	}
 	mux.HandleFunc("GET /deployment-profiles", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Deployments())
 	}))

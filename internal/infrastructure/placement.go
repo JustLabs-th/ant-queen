@@ -66,16 +66,20 @@ func placementEngine(list []string, engine string) []string {
 // PlacementInventorySnapshot is observational only: no probes, reservations,
 // state transitions, or model/lifecycle operations are performed.
 func PlacementInventorySnapshot(c *Collector,f *Fleet) PlacementInventory {
-	out:=EmptyPlacementInventory()
-	if c==nil {return out}
+	if c==nil {return EmptyPlacementInventory()}
 	snapshot:=c.Snapshot()
-	now:=time.Now().UTC()
+	if f!=nil {f.mu.Lock();defer f.mu.Unlock()}
+	return placementInventoryLocked(snapshot,f,time.Now().UTC())
+}
+
+// Caller holds f.mu (if there is a Fleet). Collector snapshot is taken
+// before acquiring that lock, preserving the existing lock order.
+func placementInventoryLocked(snapshot Snapshot,f *Fleet,now time.Time) PlacementInventory {
+	out:=EmptyPlacementInventory()
 	out.Available,out.ObservedAt=snapshot.Enabled,now
 	sort.Slice(snapshot.Nodes,func(i,j int)bool{return snapshot.Nodes[i].ID<snapshot.Nodes[j].ID})
 	if len(snapshot.Nodes)>PlacementNodeLimit {out.Truncated=true;snapshot.Nodes=snapshot.Nodes[:PlacementNodeLimit]}
 	if f!=nil {
-		f.mu.Lock()
-		defer f.mu.Unlock()
 		if run:=f.currentMaintenance();run!=nil {out.MaintenanceActive=!maintenanceTerminal(run.State)}
 	}
 	devices:=0

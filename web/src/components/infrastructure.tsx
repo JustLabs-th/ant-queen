@@ -126,7 +126,7 @@ export function InfrastructurePanel({
           owner={owner}
           onCatalogChange={onCatalogChange}
         />
-        <PlacementPlannerPanel generation={generation} />
+        <PlacementPlannerPanel generation={generation} owner={owner} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -148,7 +148,7 @@ export function InfrastructurePanel({
           owner={owner}
           onCatalogChange={onCatalogChange}
         />
-        <PlacementPlannerPanel generation={generation} />
+        <PlacementPlannerPanel generation={generation} owner={owner} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -180,7 +180,7 @@ export function InfrastructurePanel({
         owner={owner}
         onCatalogChange={onCatalogChange}
       />
-      <PlacementPlannerPanel generation={generation} />
+      <PlacementPlannerPanel generation={generation} owner={owner} />
       <OperationsPanel generation={generation} owner={owner} />
       <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />

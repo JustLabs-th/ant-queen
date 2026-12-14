@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "@/lib/api";
+import { DeploymentWizard, type PlacementDraft } from "./deployment-wizard";
 
 type Model = {
   alias?: string;
@@ -29,6 +30,7 @@ type Candidate = {
 };
 type Report = {
   schema_version: number;
+  draft: PlacementDraft;
   evaluated_at: string;
   inventory_observed_at: string;
   inventory_available: boolean;
@@ -61,7 +63,13 @@ const placementLabels: Record<string, string> = {
   blocked: "Blocked",
 };
 
-export function PlacementPlannerPanel({ generation }: { generation: number }) {
+export function PlacementPlannerPanel({
+  generation,
+  owner,
+}: {
+  generation: number;
+  owner: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Model placement planner">
@@ -74,17 +82,18 @@ export function PlacementPlannerPanel({ generation }: { generation: number }) {
       <p>
         Estimate memory and compare single-device placements without loading or deploying a model.
       </p>
-      {open && <Planner key={generation} />}
+      {open && <Planner key={generation} owner={owner} />}
     </section>
   );
 }
 
-function Planner() {
+function Planner({ owner }: { owner: boolean }) {
   const [options, setOptions] = useState<Options | null>(null);
   const [reload, setReload] = useState(0);
   const [alias, setAlias] = useState("");
   const [mode, setMode] = useState("attention");
   const [busy, setBusy] = useState(false);
+  const [wizardBusy, setWizardBusy] = useState(false);
   const [error, setError] = useState("");
   const [report, setReport] = useState<Report | null>(null);
 
@@ -109,10 +118,10 @@ function Planner() {
 
   async function calculate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || wizardBusy) return;
     const fields = new FormData(event.currentTarget);
     const n = (name: string) => Number(fields.get(name) ?? 0);
-    const draft = {
+    const draft: PlacementDraft = {
       alias,
       model: alias ? "" : String(fields.get("model") ?? "").trim(),
       declared_context_tokens: alias ? 0 : n("declared_context_tokens"),
@@ -142,7 +151,8 @@ function Planner() {
         result.schema_version !== 1 ||
         !Array.isArray(result.candidates) ||
         !Array.isArray(result.warnings) ||
-        !result.estimate
+        !result.estimate ||
+        !result.draft
       ) {
         throw new Error("Unsupported placement report.");
       }
@@ -180,7 +190,7 @@ function Planner() {
           {error}
         </p>
       )}
-      <button type="button" disabled={busy} onClick={() => setReload((v) => v + 1)}>
+      <button type="button" disabled={busy || wizardBusy} onClick={() => setReload((v) => v + 1)}>
         Refresh catalog
       </button>
       {options && (
@@ -191,7 +201,7 @@ function Planner() {
             setError("");
           }}
         >
-          <fieldset disabled={busy}>
+          <fieldset disabled={busy || wizardBusy}>
             <legend>Model and workload</legend>
             <div className="form-grid">
               <label>
@@ -257,7 +267,7 @@ function Planner() {
               temporary buffers and fragmentation. Reserve is additional headroom.
             </p>
           </fieldset>
-          <fieldset disabled={busy}>
+          <fieldset disabled={busy || wizardBusy}>
             <legend>KV cache assumptions</legend>
             <label>
               KV calculation
@@ -303,12 +313,25 @@ function Planner() {
               quantization does not determine KV precision.
             </p>
           </fieldset>
-          <button className="primary" type="submit" disabled={busy}>
+          <button className="primary" type="submit" disabled={busy || wizardBusy}>
             {busy ? "Calculating…" : "Calculate placement plan"}
           </button>
         </form>
       )}
-      {report && <PlacementResult report={report} />}
+      {report && (
+        <>
+          <PlacementResult report={report} />
+          <DeploymentWizard
+            owner={owner}
+            draft={report.draft}
+            candidates={report.candidates}
+            inventoryAvailable={report.inventory_available}
+            inventoryTruncated={report.inventory_truncated}
+            workloadStatus={report.workload_status}
+            onBusyChange={setWizardBusy}
+          />
+        </>
+      )}
     </>
   );
 }

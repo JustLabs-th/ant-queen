@@ -151,3 +151,169 @@ for (const available of [true, false]) {
     },
   );
 }
+
+for (const owner of [true, false]) {
+  test(
+    "deployment wizard " +
+      (owner
+        ? "reviews and registers only drained membership"
+        : "admin previews without registration"),
+    async ({ page }) => {
+      await mockPlanner(page, true);
+      const profile = {
+        id: "spark-coder",
+        node: "spark",
+        pool: "coding",
+        engine: "vllm",
+        registered: false,
+        can_start: true,
+        can_stop: true,
+        max_in_flight: 8,
+      };
+      await page.route("**/admin/api/infrastructure/deployment-profiles", async (route) =>
+        route.fulfill({
+          json: {
+            enabled: true,
+            profiles: [
+              profile,
+              { ...profile, id: "wrong-engine", engine: "sglang" },
+              { ...profile, id: "other-node", node: "gpu" },
+              { ...profile, id: "registered", registered: true },
+            ],
+          },
+        }),
+      );
+      if (!owner)
+        await page.route("**/admin/api/me", async (route) =>
+          route.fulfill({
+            json: {
+              id: "admin",
+              role: "admin",
+              email: "admin@example.test",
+              auth_mode: "disabled",
+              can_read_payload: false,
+            },
+          }),
+        );
+      let previews = 0,
+        registrations = 0;
+      const now = Math.floor(Date.now() / 1000);
+      const candidate = {
+        node: "spark",
+        device: "Unified memory",
+        node_state: "available",
+        memory_status: "fit",
+        placement_status: "estimated_fit",
+        engine_evidence: "observed",
+        budget_mib: 20000,
+        remaining_mib: 12576,
+      };
+      const result = {
+        schema_version: 1,
+        profile,
+        model: { alias: "coder", model: "local-coder" },
+        estimate: { required_mib: 7424, context_tokens: 9216 },
+        candidate,
+        workload_status: "within_declared_limits",
+        eligible: true,
+        reasons: [],
+        warnings: ["Registration saves drained membership only."],
+        reviewed_at: now,
+        expires_at: now + 300,
+        revision: "a".repeat(64),
+        registered: false,
+        state: "unregistered",
+      };
+      await page.route("**/admin/api/infrastructure/deployment-wizard/preview", async (route) => {
+        expect(route.request().method()).toBe("POST");
+        const draft = route.request().postDataJSON();
+        expect(draft).toMatchObject({
+          profile_id: "spark-coder",
+          node: "spark",
+          device: "Unified memory",
+          placement: { alias: "coder", engine: "vllm", weights_mib: 4096 },
+        });
+        expect(draft.acknowledge).toBeUndefined();
+        previews++;
+        if (owner && previews === 1)
+          await route.fulfill({
+            json: {
+              ...result,
+              eligible: false,
+              reasons: ["Fresh telemetry must show enough additional memory."],
+              revision: undefined,
+            },
+          });
+        else await route.fulfill({ json: result });
+      });
+      await page.route("**/admin/api/infrastructure/deployment-wizard/register", async (route) => {
+        expect(owner).toBeTruthy();
+        expect(route.request().method()).toBe("POST");
+        expect(route.request().postDataJSON()).toMatchObject({
+          profile_id: "spark-coder",
+          node: "spark",
+          device: "Unified memory",
+          revision: "a".repeat(64),
+          reviewed_at: now,
+          acknowledge: true,
+        });
+        registrations++;
+        await route.fulfill({ json: { ...result, registered: true, state: "drained" } });
+      });
+      await page.goto("/admin");
+      await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+      const panel = page.getByRole("region", { name: "Model placement planner" });
+      await panel.getByRole("button", { name: "Open placement planner" }).click();
+      await panel
+        .getByRole("combobox", { name: "Catalog alias", exact: true })
+        .selectOption("coder");
+      await panel
+        .getByRole("combobox", { name: "Target engine", exact: true })
+        .selectOption("vllm");
+      await panel.getByLabel("Concurrent sequences", { exact: true }).fill("2");
+      await panel.getByLabel("Resident weights (MiB)", { exact: true }).fill("4096");
+      await panel.getByLabel("Runtime overhead (MiB)", { exact: true }).fill("1024");
+      await panel
+        .getByRole("combobox", { name: "KV calculation", exact: true })
+        .selectOption("manual");
+      await panel.getByLabel("KV bytes per token", { exact: true }).fill("131072");
+      await panel.getByRole("button", { name: "Calculate placement plan" }).click();
+      const wizard = panel.getByRole("region", { name: "Model deployment wizard" });
+      await wizard.getByRole("button", { name: "Open deployment wizard" }).click();
+      await wizard
+        .getByRole("combobox", { name: "Placement candidate", exact: true })
+        .selectOption("0");
+      const profileSelect = wizard.getByRole("combobox", {
+        name: "Deployment profile",
+        exact: true,
+      });
+      await expect(profileSelect.getByRole("option")).toHaveCount(2);
+      await profileSelect.selectOption("spark-coder");
+      await wizard.getByRole("button", { name: "Preview deployment registration" }).click();
+      if (owner) {
+        await expect(wizard.getByText("Registration blocked", { exact: true })).toBeVisible();
+        await expect(wizard.getByRole("button", { name: "Register as drained" })).toHaveCount(0);
+        await wizard.getByRole("button", { name: "Preview deployment registration" }).click();
+      }
+      await expect(
+        wizard.getByText("Review eligible for drained registration", { exact: true }),
+      ).toBeVisible();
+      if (owner) {
+        const register = wizard.getByRole("button", { name: "Register as drained" });
+        await expect(register).toBeDisabled();
+        await wizard
+          .getByRole("checkbox", { name: /I verified the operator-owned profile/ })
+          .check();
+        await register.click();
+        await expect(wizard.getByText(/Profile spark-coder registered as drained/)).toBeVisible();
+        expect(registrations).toBe(1);
+      } else {
+        await expect(
+          wizard.getByText("Admin preview only. An Owner must confirm registration."),
+        ).toBeVisible();
+        await expect(wizard.getByRole("button", { name: "Register as drained" })).toHaveCount(0);
+        expect(registrations).toBe(0);
+      }
+    },
+  );
+}
