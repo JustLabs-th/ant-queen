@@ -1,6 +1,6 @@
 # Workers in Drones: a worker is a place you chat in
 
-Status: **built** (slices 1–4 in `ant`; slice 5 is checked on the edge machine, see section 6). Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an
+Status: **built and checked end to end** (slices 1–5; see section 6). Terms: **ant-drones** is the GUI, **ant-worker** runs Codex on an
 edge machine, **ant-queen** is this gateway. Builds on `worker-codex.md` and `worker-jobs.md`.
 
 ## 1. What is hard today
@@ -83,4 +83,6 @@ mistaken for the Scheduled page, which runs tasks on this computer), and a worke
   from the sidebar.
 - **Found on the way:** a worker session the chat opened could not answer an approval (the answer looked for a
   thread the chat's session never has); fixed with a test, and the Workers page's own commands were removed.
-- **Not yet seen:** a job that ran on the edge machine, and renaming and archiving a worker's chat.
+- **End to end (slice 5), tried in Drones against production:** a job made on the Worker jobs page and run with Run
+  now ran on `edge-jetson` and completed with the agent's answer and its thread recorded; a worker's chat was
+  renamed and archived from the sidebar.
