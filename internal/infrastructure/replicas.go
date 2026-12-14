@@ -168,6 +168,7 @@ type Fleet struct {
 	seq      uint64
 	maintenanceRuns []*MaintenanceRun
 	rollouts map[string]*RolloutRun
+	scaling map[string]*ScalingRun
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -289,6 +290,14 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 
 func (f *Fleet) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	if len(f.replicas)>0 {
+		wg.Add(1)
+		go func(){
+			defer wg.Done()
+			ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
+			for {select {case <-ctx.Done():return;case now:=<-ticker.C:f.reconcileScaling(now)}}
+		}()
+	}
 	for _, r := range f.replicas {
 		wg.Add(1)
 		go func() {

@@ -816,3 +816,35 @@ deployment to real hardware is performed by CI.
 6. After a successful 50% stage, **Promote to normal routing** removes the cap and restores ordinary weighted/adaptive selection. Baseline replicas are retained; this does not force 100% traffic to the candidate or replace binaries/models.
    
 Defaults: 5 successful header observations per cohort, 30 seconds per stage, 5% maximum header error rate, 1.5× mean successful header latency, 30-minute expiry. Configurable within bounded limits. A single latest in-memory run is retained per pool; the controller restarts with drained membership, not an automatically resumed rollout. Admins are read-only; Owners must explicitly acknowledge each action. Management endpoints: GET /rollouts and POST /rollouts/{id}/{start|advance|promote|rollback}; gateway routes under /admin/api/infrastructure/rollouts. Mutations are audited and carry a trusted registered origin and matching run ID (except start). Rollback is allowed even if direct-origin conflict is detected, because it only drains.
+
+
+## V4.16 — Auto scaling and capacity management
+
+The Infrastructure Auto scaling and capacity panel supports time-bounded, Owner-authorized
+routing membership changes for a homogeneous pool of warm engines. It does not provision GPUs,
+start/stop engines, alter routing limits, or auto-apply capacity benchmark recommendations.
+Prepare dedicated, already-running replicas on distinct nodes with finite positive per-replica
+admission limits and exact single-model discovery. Drain standby replicas manually after testing;
+verify that no direct Queen provider or external caller bypasses the fleet. The pool must have
+fresh running/waiting gauges and idle standbys. Choose min/max active counts (at least the cluster
+minimum), separate low/high utilization thresholds, 30–600 second cooldown and 5–120 minute
+window. Enable only after explicit acknowledgement. Admins can observe but cannot mutate.
+
+The controller samples every five seconds using distinct fresh observations. It computes load
+from the larger of gateway in-flight and observed running requests per active replica, divides
+by effective capacity (sum of configured replica caps capped by pool limit), and observes waiting
+requests. Three successive samples and the cooldown are required for a single resume/drain.
+Scale-out is bounded by actual warm standby and the existing pool cap. Scale-in only removes a
+replica resumed during that window, only when idle, and preserves the minimum and post-removal
+headroom. Original active replicas are never auto-drained. Existing inference is not cancelled.
+Maintenance, canary, stale/missing metrics, configuration changes, ownership or inventory changes
+suspend automation; expiration or explicit stop preserves current membership. The window and last
+32 transition events are in memory; restart does not restore automation or resume traffic.
+Reauthorize after resolving a suspension. Do not change direct-provider routing during a window;
+exclusive origins are checked at authorization, not continuously by the collector.
+
+Management API: GET /autoscaling and POST /autoscaling/{pool}/{start|stop}. Admin proxy:
+GET /admin/api/infrastructure/autoscaling; Owner POST /admin/api/infrastructure/autoscaling/{pool}/{start|stop}.
+The start draft includes acknowledge and plan (min_replicas, max_replicas, high_percent,
+low_percent, cooldown_seconds, window_minutes); stop includes acknowledge and the current run_id.
+The gateway validates dedicated origins and records an audit attempt before forwarding.

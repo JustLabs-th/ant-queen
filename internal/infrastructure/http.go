@@ -165,6 +165,16 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if err!=nil { http.Error(w,err.Error(),status); return }
 		writeJSON(w,map[string]bool{"accepted":true})
 	}))
+	mux.HandleFunc("GET /autoscaling",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,f.ScalingView())
+	}))
+	mux.HandleFunc("POST /autoscaling/{pool}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		var req ScalingRequest
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,65536),&req)!=nil {http.Error(w,"invalid scaling request",400);return}
+		v,status,err:=f.ScalingAction(r.PathValue("pool"),r.PathValue("action"),req)
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,v)
+	}))
 	mux.HandleFunc("GET /rollouts",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
 		writeJSON(w,f.RolloutView())
 	}))

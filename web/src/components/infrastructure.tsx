@@ -14,6 +14,7 @@ import { ModelManagementPanel } from "./model-management";
 import { PlacementPlannerPanel } from "./placement-planner";
 import { ActivationWizardPanel } from "./activation-wizard";
 import { RolloutPanel } from "./rollout";
+import { AutoscalingPanel } from "./autoscaling";
 
 type GPU = {
   name: string;
@@ -131,6 +132,7 @@ export function InfrastructurePanel({
         <PlacementPlannerPanel generation={generation} owner={owner} />
         <ActivationWizardPanel generation={generation} owner={owner} />
         <RolloutPanel generation={generation} owner={owner} />
+        <AutoscalingPanel generation={generation} owner={owner} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -155,6 +157,7 @@ export function InfrastructurePanel({
         <PlacementPlannerPanel generation={generation} owner={owner} />
         <ActivationWizardPanel generation={generation} owner={owner} />
         <RolloutPanel generation={generation} owner={owner} />
+        <AutoscalingPanel generation={generation} owner={owner} />
         <EngineManagementPanel
           generation={generation}
           owner={owner}
@@ -189,6 +192,7 @@ export function InfrastructurePanel({
       <PlacementPlannerPanel generation={generation} owner={owner} />
       <ActivationWizardPanel generation={generation} owner={owner} />
       <RolloutPanel generation={generation} owner={owner} />
+        <AutoscalingPanel generation={generation} owner={owner} />
       <OperationsPanel generation={generation} owner={owner} />
       <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
