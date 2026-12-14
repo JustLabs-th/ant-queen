@@ -449,3 +449,72 @@ management panels to inspect or recover already-saved resources. Changing
 routing policies or resuming replicas can affect live traffic; confirm changes
 deliberately. Profiles, SSH keys, routing tokens and executable definitions
 remain operator-owned.
+
+## V4.9 — Versioned infrastructure configuration
+
+Operator opt-in: add a separate path to the controller's JSON configuration
+(the directory must exist, be private mode 0700, and be owned by the controller):
+
+```json
+{"configuration_management_path": "/var/lib/queen-infrastructure/configuration.json"}
+```
+
+Open **Infrastructure → Infrastructure configuration → Open configuration
+manager**. This is deliberately a scoped live settings manager rather than a
+raw file editor. It exposes the complete version-1 admission settings snapshot:
+pool strategy, pool inflight/queue/KV limits, replica weight (1–100) and
+replica inflight cap (0–10000). Zero disables a limit; nonzero queue/KV gates
+still require fresh observed gauges. Replica IDs, node/pool relationships and
+engine names are displayed for context but are not editable. Monitoring nodes,
+deployment registrations and providers still use their existing panels.
+Credentials, key paths, origins, executable paths, environment variables,
+benchmark opt-ins, node topology and membership remain operator-owned or
+protected by their existing workflows. No config upload can change them.
+
+Owners can edit structured fields or import a complete exported JSON snapshot
+(max 64 KiB). Admins can inspect settings/history and export without write
+controls. Import cannot add/remove pool or replica IDs, omit limits, or supply
+unknown fields. Validate and preview first; the server returns a field-level
+diff and a digest binding the exact candidate to its base revision. Confirm
+Apply separately. Stale revisions or modified reviews fail; reload and review
+again. Apply adjusts only future admissions, including benchmark reservations;
+active SSE streams and in-flight counters are not cancelled or reset.
+Configuration writes (including old routing-panel updates in managed mode)
+are blocked during an active maintenance step or benchmark reservation.
+
+The first startup imports effective routing values from the existing
+`routing_policy_path` if present, together with operator-defined replica
+defaults. It writes a private versioned journal containing the baseline.
+Thereafter the journal is authoritative; the old routing file is neither
+overwritten nor replayed on restart. The existing routing PUT endpoint joins
+the same journal with a revision check. Operators can omit the new path to
+retain the old non-versioned behavior. Once opting in, keep the path configured
+to retain effective settings. Older controller binaries do not understand the
+journal; do not downgrade by pointing their routing_policy_path at it. Export
+the pool policies into the legacy map and reconcile replica weights and limits
+in operator config during an approved offline downgrade.
+
+The latest 16 revisions (including current) are retained, stored with the
+current settings in a single bounded private file via temp file, sync and
+atomic rename before publishing in memory. The journal is bound to the
+operator-defined replica definitions and default policies; changed inventory
+or corrupt journal fails startup instead of applying unrelated historical
+settings. External modifications during runtime reject writes. Only a single
+controller owns this file; do not edit it while running. If topology changes
+are required, export settings and back up the journal, stop the controller in
+an approved drain window, reconcile the operator configuration, archive the
+old journal and initialize a compatible new one. Explicitly preview any
+reimport. A restart never replays active admissions or lifecycle scripts.
+Rollback selects a retained historical snapshot, previews it against the
+current revision and creates a **new** revision, not a destructive history
+rewind. It restores only the admission subset; not topology, credentials,
+provider catalog, hardware state or running requests.
+
+Controller management endpoints: GET /configuration,
+GET /configuration/versions/{revision}, POST /configuration/preview,
+PUT /configuration, POST /configuration/rollback. Gateway prefix is
+/admin/api/infrastructure. Owner, CSRF and audit-before-proxy apply to writes;
+preview requires Owner, reads use existing Admin/Owner permissions, and
+routing credentials cannot access the management endpoints. Gateway forwards
+typed JSON and never forwards browser credentials. No database migration,
+remote commands, automatic deploy or service restart is performed.

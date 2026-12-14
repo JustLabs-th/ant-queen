@@ -156,6 +156,9 @@ type Fleet struct {
 	replicas []*replica
 	deploymentPath string
 	routingPath string
+	configurationPath string
+	configJournal *configurationJournal
+	configFileHash [32]byte
 	policies map[string]RoutingPolicy
 	overrides map[string]RoutingPolicy
 	routingStats map[string]*poolRoutingStats
@@ -172,11 +175,12 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	if err := validateCluster(c); err != nil { return nil, err }
 	if err := validateDeploymentPath(c); err != nil { return nil, err }
 	if err := validateRoutingSettings(c); err != nil { return nil, err }
+	if err := validateConfigurationPath(c); err != nil { return nil, err }
 	if err := validateReplicas(c); err != nil {
 		return nil, err
 	}
 	f := &Fleet{
-		ctx: ctx, deploymentPath:c.DeploymentRegistryPath,
+		ctx: ctx, deploymentPath:c.DeploymentRegistryPath, configurationPath:c.ConfigurationManagementPath,
 		cluster: c.ClusterManagement, nodes: append([]Node(nil), c.Nodes...), cordoned: map[string]bool{},
 		probe: Client(4 * time.Second),
 		transport: &http.Transport{MaxIdleConns: 128, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second},
@@ -218,6 +222,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	}
 	if err := f.loadDeployments(); err != nil { return nil, err }
 	if err := f.initRouting(c); err != nil { return nil, err }
+	if err := f.initConfiguration(c); err != nil { return nil, err }
 	return f, nil
 }
 

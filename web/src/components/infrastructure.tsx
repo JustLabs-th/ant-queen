@@ -8,6 +8,7 @@ import { MaintenancePanel } from "./maintenance-management";
 import { OperationsPanel } from "./operations-management";
 import { RoutingManagementPanel } from "./routing-management";
 import { InfrastructureSetupWizard } from "./setup-wizard";
+import { ConfigurationManagementPanel } from "./configuration-management";
 
 type GPU = {
   name: string;
@@ -167,6 +168,11 @@ export function InfrastructurePanel({
       <ClusterPanel generation={generation} owner={owner} />
       <ReplicaPanel generation={generation} owner={owner} onCatalogChange={onCatalogChange} />
       <RoutingManagementPanel generation={generation} owner={owner} />
+      <ConfigurationManagementPanel
+        generation={generation}
+        owner={owner}
+        onChange={onCatalogChange}
+      />
       <CapacityManagementPanel generation={generation} owner={owner} />
       <AnalyticsPanel generation={generation} />
       {snapshot.nodes.map((node) => (

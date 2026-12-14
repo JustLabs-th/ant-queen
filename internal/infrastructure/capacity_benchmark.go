@@ -127,7 +127,7 @@ func (f *Fleet) capacityTargets() []CapacityTarget {
 		t:=CapacityTarget{Replica:v.ID,Node:v.Node,Pool:v.Pool,Engine:v.Engine,Model:r.spec.BenchmarkModel,
 			MaxConcurrency:r.spec.BenchmarkMaxConcurrency,MaxPromptBytes:r.spec.BenchmarkMaxPromptBytes,MaxOutputTokens:r.spec.BenchmarkMaxOutputTokens,
 			AvailableSlots:r.spec.BenchmarkMaxConcurrency,definition:r.definition,epoch:r.epoch}
-		if r.spec.MaxInFlight>0 { t.AvailableSlots=min(t.AvailableSlots,r.spec.MaxInFlight) }
+		if limit:=f.replicaTuning(r).MaxInFlight;limit>0 { t.AvailableSlots=min(t.AvailableSlots,limit) }
 		if p:=f.policy(v.Pool);p.MaxInFlight>0 {t.AvailableSlots=min(t.AvailableSlots,max(0,p.MaxInFlight-f.poolInFlight(v.Pool)))}
 		t.Reason=f.replicaRoutingReason(r,now)
 		if t.Reason=="" && (v.InFlight!=0 || !v.Capabilities.Idle || !v.Metrics.Idle()) {t.Reason="replica must be idle with observed request gauges"}
@@ -195,6 +195,7 @@ func (f *Fleet) capacityWaveAllowed(r *replica,m engines.Metrics) bool {
 		!ready(v,time.Now()) || !exactModel(v.Models,r.spec.BenchmarkModel) || !m.Idle() || r.benchmarkSlots<1 {return false}
 	p:=f.policy(v.Pool)
 	if p.MaxInFlight>0 && f.poolInFlight(v.Pool)>p.MaxInFlight {return false}
+	if limit:=f.replicaTuning(r).MaxInFlight;limit>0 && r.benchmarkSlots>limit {return false}
 	if p.MaxWaiting>0 && (!validGauge(m.Waiting,false) || *m.Waiting>=float64(p.MaxWaiting)) {return false}
 	if p.MaxKVRatio>0 && (!validGauge(m.KVCache,true) || *m.KVCache>=p.MaxKVRatio) {return false}
 	return true

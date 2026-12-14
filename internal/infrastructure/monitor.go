@@ -44,6 +44,7 @@ type Config struct {
 	DeploymentRegistryPath string `json:"deployment_registry_path,omitempty"`
 	RoutingPolicies map[string]RoutingPolicy `json:"routing_policies,omitempty"`
 	RoutingPolicyPath string `json:"routing_policy_path,omitempty"`
+	ConfigurationManagementPath string `json:"configuration_management_path,omitempty"`
 	Analytics *AnalyticsConfig `json:"analytics,omitempty"`
 	ClusterManagement *ClusterConfig `json:"cluster_management,omitempty"`
 	NodeRegistryPath string `json:"node_registry_path,omitempty"`
@@ -95,7 +96,8 @@ func LoadConfig(path string) (Config, error) {
 	if err := validateReplicas(c); err != nil { return c, err }
 	if err := validateDeploymentPath(c); err != nil { return c, err }
 	if err := validateRoutingSettings(c); err != nil { return c, err }
-	if abs,err:=filepath.Abs(path); err==nil && (c.DeploymentRegistryPath==abs || c.RoutingPolicyPath==abs) { return c,errors.New("registry must not overwrite config") }
+	if err := validateConfigurationPath(c); err != nil { return c, err }
+	if abs,err:=filepath.Abs(path); err==nil && (c.DeploymentRegistryPath==abs || c.RoutingPolicyPath==abs || c.ConfigurationManagementPath==abs) { return c,errors.New("registry must not overwrite config") }
 	if err := c.Analytics.defaults(); err != nil { return c, err }
 	return c, nil
 }

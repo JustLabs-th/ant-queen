@@ -116,6 +116,37 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if err!=nil {http.Error(w,err.Error(),status);return}
 		writeJSON(w,map[string]bool{"accepted":true})
 	}))
+	mux.HandleFunc("GET /configuration", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, f.ConfigurationView())
+	}))
+	mux.HandleFunc("GET /configuration/versions/{revision}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		revision := r.PathValue("revision")
+		if !ValidConfigurationRevision(revision) { http.Error(w,"invalid configuration revision",400); return }
+		s,ok:=f.ConfigurationVersion(revision)
+		if !ok { http.Error(w,"configuration version not retained",404); return }
+		writeJSON(w,s)
+	}))
+	mux.HandleFunc("POST /configuration/preview", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		var d ConfigurationDraft
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,ConfigurationMaxBody),&d)!=nil || !ValidConfigurationRevision(d.Revision) { http.Error(w,"invalid configuration draft",400); return }
+		p,status,err:=f.PreviewConfiguration(d)
+		if err!=nil { http.Error(w,err.Error(),status); return }
+		writeJSON(w,p)
+	}))
+	mux.HandleFunc("PUT /configuration", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		var d ConfigurationApply
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,ConfigurationMaxBody),&d)!=nil || !ValidConfigurationRevision(d.Revision) || !ValidConfigurationRevision(d.Review) { http.Error(w,"invalid configuration apply",400); return }
+		status,err:=f.ApplyConfiguration(d)
+		if err!=nil { http.Error(w,err.Error(),status); return }
+		writeJSON(w,map[string]bool{"accepted":true})
+	}))
+	mux.HandleFunc("POST /configuration/rollback", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		var d ConfigurationRollback
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,4096),&d)!=nil || !ValidConfigurationRevision(d.Revision) || !ValidConfigurationRevision(d.TargetRevision) || !ValidConfigurationRevision(d.Review) { http.Error(w,"invalid configuration rollback",400); return }
+		status,err:=f.RollbackConfiguration(d)
+		if err!=nil { http.Error(w,err.Error(),status); return }
+		writeJSON(w,map[string]bool{"accepted":true})
+	}))
 	mux.HandleFunc("GET /replicas", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Views())
 	}))

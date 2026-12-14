@@ -42,6 +42,11 @@ func (f *Fleet) initRouting(c Config) error {
 		f.policies[r.view.Pool]=p
 		f.routingStats[r.view.Pool]=&poolRoutingStats{}
 	}
+	// Once migrated, the versioned journal is authoritative. Never replay a
+	// stale legacy override file on top of a managed configuration.
+	if f.configurationPath!="" {
+		if _,err:=os.Lstat(f.configurationPath); err==nil {return nil} else if !errors.Is(err,os.ErrNotExist) {return err}
+	}
 	if f.routingPath=="" {return nil}
 	if d,err:=os.Stat(filepath.Dir(f.routingPath));err!=nil || !d.IsDir() || d.Mode().Perm()&0077!=0 {
 		return errors.New("routing policy directory must exist and be private (0700)")
@@ -69,8 +74,14 @@ func (f *Fleet) SetRoutingPolicy(pool string,update RoutingPolicyUpdate) (int,er
 	if f.maintenanceLocked() {return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first")}
 	old,ok:=f.policies[pool]
 	if !ok {return 404,errors.New("unknown pool")}
-	if f.routingPath=="" {return 409,errors.New("routing policy editing is disabled; configure routing_policy_path")}
-	if routingRevision(old)!=update.Revision {return 409,errors.New("routing policy changed; reload before saving")}
+	if f.routingPath=="" && f.configJournal==nil {return 409,errors.New("routing policy editing is disabled; configure routing_policy_path or configuration_management_path")}
+	if f.policyRevision(old)!=update.Revision {return 409,errors.New("routing policy changed; reload before saving")}
+	if f.configJournal!=nil {
+		if old==update.Policy {return 200,nil}
+		next:=f.configurationSnapshotLocked()
+		next.Pools[pool]=update.Policy
+		return f.saveConfigurationLocked(next,"routing_update","")
+	}
 	next:=make(map[string]RoutingPolicy,len(f.overrides)+1)
 	for k,v:=range f.overrides {next[k]=v}
 	next[pool]=update.Policy
@@ -85,4 +96,10 @@ func (f *Fleet) SetRoutingPolicy(pool string,update RoutingPolicyUpdate) (int,er
 	f.overrides=next
 	f.policies[pool]=update.Policy
 	return 200,nil
+}
+
+// In managed mode a revision changes on any edit, even an ABA rollback.
+func (f *Fleet) policyRevision(p RoutingPolicy) string {
+	if f.configJournal!=nil {return f.configJournal.Versions[0].Revision}
+	return routingRevision(p)
 }

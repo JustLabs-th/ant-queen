@@ -112,7 +112,7 @@ func (f *Fleet) replicaRoutingReason(r *replica,now time.Time) string {
 	case v.State!="active":return "not_active"
 	case v.Benchmarking:return "benchmarking"
 	case !ready(v,now):return "unready_or_stale"
-	case r.spec.MaxInFlight>0 && v.InFlight>=r.spec.MaxInFlight:return "replica_capacity"
+	case f.replicaTuning(r).MaxInFlight>0 && v.InFlight>=f.replicaTuning(r).MaxInFlight:return "replica_capacity"
 	}
 	p:=f.policy(v.Pool)
 	fresh:=freshAt(v.ObservedAt,now,freshness)
@@ -132,7 +132,7 @@ func exactModel(models []string,model string) bool {
 }
 func (f *Fleet) routingCandidate(r *replica,model string,stream bool,now time.Time) RoutingCandidate {
 	v:=r.view
-	c:=RoutingCandidate{ID:v.ID,Node:v.Node,InFlight:v.InFlight,Weight:weight(r.spec),MaxInFlight:r.spec.MaxInFlight,Admissions:r.admissions}
+	c:=RoutingCandidate{ID:v.ID,Node:v.Node,InFlight:v.InFlight,Weight:f.replicaTuning(r).Weight,MaxInFlight:f.replicaTuning(r).MaxInFlight,Admissions:r.admissions}
 	c.Reason=f.replicaRoutingReason(r,now)
 	if c.Reason=="" && !exactModel(v.Models,model) { c.Reason="model_not_advertised" }
 	c.Eligible=c.Reason==""
@@ -223,10 +223,10 @@ func (f *Fleet) PreviewRouting(pool,model string,stream bool) (RoutingDecision,b
 }
 func (f *Fleet) RoutingOverview() RoutingView {
 	f.mu.Lock();defer f.mu.Unlock()
-	out:=RoutingView{Editable:f.routingPath!="",Pools:[]PoolRoutingView{}}
+	out:=RoutingView{Editable:f.routingPath!="" || f.configJournal!=nil,Pools:[]PoolRoutingView{}}
 	now:=time.Now()
 	for pool,p:=range f.policies {
-		v:=PoolRoutingView{Pool:pool,Policy:p,Revision:routingRevision(p),Models:[]string{},InFlight:f.poolInFlight(pool)}
+		v:=PoolRoutingView{Pool:pool,Policy:p,Revision:f.policyRevision(p),Models:[]string{},InFlight:f.poolInFlight(pool)}
 		models:=map[string]bool{}
 		for _,r:=range f.replicas {
 			if r.view.Pool!=pool || !r.visible() {continue}

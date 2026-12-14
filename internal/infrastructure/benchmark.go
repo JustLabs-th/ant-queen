@@ -50,7 +50,7 @@ func (f *Fleet) reserveBenchmarkSlots(id string,slots int,plan *CapacityPlan) (*
 		if slots<1 || slots>capacityMaxConcurrency {return nil,errors.New("invalid benchmark reservation")}
 		p:=f.policy(v.Pool)
 		if p.MaxInFlight>0 && f.poolInFlight(v.Pool)+slots>p.MaxInFlight { return nil,errors.New("pool admission limit reached") }
-		if r.spec.MaxInFlight>0 && slots>r.spec.MaxInFlight { return nil,errors.New("replica admission limit reached") }
+		if limit:=f.replicaTuning(r).MaxInFlight;limit>0 && slots>limit { return nil,errors.New("replica admission limit reached") }
 		if plan!=nil && !capacityPlanAllowed(r.spec,*plan) {return nil,errors.New("capacity benchmark exceeds operator limits")}
 		if f.replicaRoutingReason(r,time.Now())!="" { return nil,errors.New("replica unavailable under routing policy") }
 		if r.spec.BenchmarkModel=="" || f.cordoned[v.Node] || v.State!="active" || !ready(*v,time.Now()) || v.InFlight!=0 || v.Benchmarking || !v.Capabilities.Idle {
