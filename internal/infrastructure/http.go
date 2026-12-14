@@ -34,6 +34,14 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 	mux.HandleFunc("GET /engines", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, engines.Registry())
 	}))
+	mux.HandleFunc("GET /topology", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, f.Topology())
+	}))
+	mux.HandleFunc("POST /nodes/{id}/{action}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		status, err := f.NodeAction(r.PathValue("id"), r.PathValue("action"))
+		if err != nil { http.Error(w, err.Error(), status); return }
+		writeJSON(w, map[string]bool{"accepted":true})
+	}))
 	mux.HandleFunc("GET /replicas", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Views())
 	}))

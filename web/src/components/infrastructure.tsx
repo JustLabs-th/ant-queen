@@ -34,6 +34,12 @@ type NodeSample = {
   memory_total_mib: number | null;
   memory_used_mib: number | null;
   gpus: GPU[];
+  diagnostics?: {
+    kernel?: string;
+    driver?: string;
+    interfaces: { name: string; state: string; speed_mbps: number | null }[];
+    rdma: string[];
+  };
   engine?: {
     status: string;
     type?: string;
@@ -101,6 +107,7 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
           {snapshot.nodes.length} nodes online · GPU monitoring
         </p>
       </section>
+      <ClusterPanel generation={generation} owner={owner} />
       <ReplicaPanel generation={generation} owner={owner} />
       <AnalyticsPanel generation={generation} />
       {snapshot.nodes.map((node) => (
@@ -144,6 +151,23 @@ export function InfrastructurePanel({ generation, owner }: { generation: number;
               </tbody>
             </table>
           )}
+          {node.diagnostics && (
+            <div>
+              <h3>Host and network diagnostics</h3>
+              <p>
+                Kernel: {node.diagnostics.kernel || "Unknown"} · NVIDIA driver:{" "}
+                {node.diagnostics.driver || "Unknown"} · RDMA devices:{" "}
+                {node.diagnostics.rdma.join(", ") || "None detected"}
+              </p>
+              <ul>
+                {node.diagnostics.interfaces.map((link) => (
+                  <li key={link.name}>
+                    {link.name} · {link.state} · {number(link.speed_mbps, " Mbps")}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {node.engine && (
             <>
               <h3>
@@ -178,6 +202,9 @@ type Replica = {
   models: string[];
   observed_at: string;
   in_flight: number;
+  weight?: number;
+  max_in_flight?: number;
+  cordoned?: boolean;
   can_start: boolean;
   can_stop: boolean;
   benchmark_model?: string;
@@ -301,6 +328,8 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
             {r.node} · {r.engine ?? "vllm"} · <strong>{r.state}</strong> ·{" "}
             {r.ready ? "Engine ready" : "Engine not ready"} · {r.in_flight} in flight{" "}
             {r.benchmarking && " · Benchmarking"}
+            {r.cordoned && " · Node cordoned"}
+            {" · Weight " + (r.weight ?? 1) + " · Capacity " + (r.max_in_flight || "unlimited")}
           </p>
           <p>Models: {r.models.length ? r.models.join(", ") : "None discovered"}</p>
           {r.capabilities && (
@@ -338,7 +367,7 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
               </button>{" "}
               <button
                 type="button"
-                disabled={busy || r.state !== "drained"}
+                disabled={busy || r.cordoned || r.state !== "drained"}
                 onClick={() => void act(r, "resume")}
               >
                 Resume
@@ -361,7 +390,7 @@ function ReplicaPanel({ generation, owner }: { generation: number; owner: boolea
               {r.can_start && (
                 <button
                   type="button"
-                  disabled={busy || !["drained", "stopped"].includes(r.state)}
+                  disabled={busy || r.cordoned || !["drained", "stopped"].includes(r.state)}
                   onClick={() => void act(r, "start")}
                 >
                   Start
@@ -718,5 +747,148 @@ function HistoryChart({
         readings; missing values are gaps.
       </p>
     </div>
+  );
+}
+
+type ClusterNode = {
+  id: string;
+  cluster: string;
+  state: "available" | "draining" | "drained";
+  replicas: string[];
+  pools: string[];
+  in_flight: number;
+  ready: number;
+  available: number;
+  idle_observed: boolean;
+};
+type Topology = { enabled: boolean; min_ready_replicas: number; nodes: ClusterNode[] };
+
+function ClusterPanel({ generation, owner }: { generation: number; owner: boolean }) {
+  const [topology, setTopology] = useState<Topology | null>(null);
+  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll() {
+      try {
+        const value = await api<Topology>("/infrastructure/topology", { signal: c.signal });
+        if (!c.signal.aborted) {
+          setTopology(value);
+          setError("");
+        }
+      } catch (e) {
+        if (!c.signal.aborted) {
+          setTopology(null);
+          setError(String(e));
+        }
+      }
+      if (!c.signal.aborted) timer = setTimeout(poll, 5000);
+    }
+    void poll();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [generation, refresh]);
+
+  async function act(node: ClusterNode, action: "cordon" | "uncordon") {
+    if (
+      !window.confirm(
+        action === "cordon"
+          ? `Cordon and drain ${node.id}? Existing requests continue; new requests need alternate capacity.`
+          : `Uncordon ${node.id}? Replicas remain drained until individually resumed or started.`,
+      )
+    )
+      return;
+    setBusy(true);
+    setActionError("");
+    try {
+      await api(`/infrastructure/nodes/${encodeURIComponent(node.id)}/${action}`, {
+        method: "POST",
+      });
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusy(false);
+      setRefresh((v) => v + 1);
+    }
+  }
+
+  return (
+    <section className="panel" aria-label="Cluster topology">
+      <h2>Cluster topology and maintenance</h2>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {actionError && (
+        <p role="alert" className="error">
+          {actionError}
+        </p>
+      )}
+      {!topology && !error && <p>Loading cluster topology…</p>}
+      {topology && (
+        <>
+          <p>
+            {topology.enabled
+              ? `Cordon requires at least ${topology.min_ready_replicas} available matching replicas outside the target node.`
+              : "Node maintenance is not enabled."}
+          </p>
+          <p>
+            Drain protects Queen admissions only. Verify all engine and unmanaged workloads before
+            servicing a host. Uncordon does not restart or resume replicas.
+          </p>
+          {Array.from(new Set(topology.nodes.map((n) => n.cluster))).map((cluster) => (
+            <div key={cluster}>
+              <h3>{cluster}</h3>
+              {topology.nodes
+                .filter((n) => n.cluster === cluster)
+                .map((node) => (
+                  <div key={node.id}>
+                    <p>
+                      <strong>{node.id}</strong> · {node.state} · {node.ready} ready /{" "}
+                      {node.available} accepting · {node.in_flight} in flight
+                    </p>
+                    <p>
+                      Replicas: {node.replicas.join(", ") || "None managed"} · Pools:{" "}
+                      {node.pools.join(", ") || "None"}
+                    </p>
+                    {node.state !== "available" && (
+                      <p>
+                        {node.idle_observed
+                          ? "Managed engines observed idle; verify before servicing."
+                          : "Engine idle not confirmed."}
+                      </p>
+                    )}
+                    {owner &&
+                      topology.enabled &&
+                      (node.state === "available" ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void act(node, "cordon")}
+                        >
+                          Cordon and drain
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy || node.state === "draining"}
+                          onClick={() => void act(node, "uncordon")}
+                        >
+                          Uncordon
+                        </button>
+                      ))}
+                  </div>
+                ))}
+            </div>
+          ))}
+        </>
+      )}
+    </section>
   );
 }

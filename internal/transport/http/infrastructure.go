@@ -157,3 +157,18 @@ func (a *Admin) infrastructureBenchmark(w http.ResponseWriter,r *http.Request) {
 	if !a.audit(w,r,"infrastructure.benchmark",id) { return }
 	infrastructureControlProxy(w,r,"/benchmarks/"+id)
 }
+
+func infrastructureTopology(w http.ResponseWriter, r *http.Request) {
+	if os.Getenv("QUEEN_INFRASTRUCTURE_URL") == "" {
+		respond(w, infrastructure.ClusterView{Nodes: []infrastructure.ClusterNode{}})
+		return
+	}
+	infrastructureControlProxy(w, r, "/topology")
+}
+
+func (a *Admin) infrastructureNodeAction(w http.ResponseWriter, r *http.Request) {
+	id, action := chi.URLParam(r, "id"), chi.URLParam(r, "action")
+	if !infrastructure.ValidNodeAction(id, action) { http.Error(w, "invalid node action", 400); return }
+	if !a.audit(w, r, "infrastructure.node."+action, id) { return }
+	infrastructureControlProxy(w, r, "/nodes/"+id+"/"+action)
+}

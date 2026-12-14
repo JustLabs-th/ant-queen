@@ -43,7 +43,7 @@ func (f *Fleet) reserveBenchmark(id string) (*replica,error) {
 	for _,r:=range f.replicas {
 		if r.view.ID!=id { continue }
 		v:=&r.view
-		if r.spec.BenchmarkModel=="" || v.State!="active" || !ready(*v,time.Now()) || v.InFlight!=0 || v.Benchmarking || !v.Capabilities.Idle {
+		if r.spec.BenchmarkModel=="" || f.cordoned[v.Node] || v.State!="active" || !ready(*v,time.Now()) || v.InFlight!=0 || v.Benchmarking || !v.Capabilities.Idle {
 			return nil,errors.New("benchmark requires an opted-in, ready, idle replica with request gauges")
 		}
 		for _,m:=range v.Models {
@@ -62,6 +62,7 @@ func (f *Fleet) endBenchmark(r *replica) {
 	defer f.mu.Unlock()
 	r.view.Benchmarking=false
 	r.view.InFlight--
+	if f.cordoned[r.view.Node] && r.view.InFlight == 0 { clearIdleObservation(r) }
 	if r.view.State=="draining" && r.view.InFlight==0 { r.view.State="drained" }
 }
 func (f *Fleet) benchmarkActive(r *replica) bool {

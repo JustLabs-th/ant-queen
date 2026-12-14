@@ -25,6 +25,7 @@ import (
 
 type Node struct {
 	ID string `json:"id"`
+	Cluster string `json:"cluster,omitempty"`
 	Kind string `json:"kind"` // gb10 (unified memory) or nvidia (discrete GPU)
 	Host string `json:"host"`
 	User string `json:"user"`
@@ -39,6 +40,7 @@ type Config struct {
 	Nodes []Node `json:"nodes"`
 	Replicas []ReplicaConfig `json:"replicas,omitempty"`
 	Analytics *AnalyticsConfig `json:"analytics,omitempty"`
+	ClusterManagement *ClusterConfig `json:"cluster_management,omitempty"`
 }
 
 var nodeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -81,6 +83,7 @@ func LoadConfig(path string) (Config, error) {
 			if _, err := Origin(n.EngineURL); err != nil { return c, fmt.Errorf("invalid engine origin for %s", n.ID) }
 		}
 	}
+	if err := validateCluster(c); err != nil { return c, err }
 	if err := validateReplicas(c); err != nil { return c, err }
 	if err := c.Analytics.defaults(); err != nil { return c, err }
 	return c, nil
@@ -108,6 +111,7 @@ type Engine struct {
 type Sample struct {
 	ID string `json:"id"`
 	Kind string `json:"kind"`
+	Diagnostics *Diagnostics `json:"diagnostics,omitempty"`
 	Status string `json:"status"`
 	ObservedAt time.Time `json:"observed_at"`
 	CPU *float64 `json:"cpu_pct"`
@@ -163,7 +167,7 @@ func ParseSample(n Node, output string, at time.Time) Sample {
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		switch line {
-		case "CPU_START", "CPU_END", "MEMORY", "GPU":
+		case "CPU_START", "CPU_END", "MEMORY", "GPU", "DIAGNOSTICS":
 			mode = line
 			continue
 		}
@@ -177,6 +181,9 @@ func ParseSample(n Node, output string, at time.Time) Sample {
 			case "MemTotal:": total = number(f[1])
 			case "MemAvailable:": available = number(f[1])
 			}
+		case "DIAGNOSTICS":
+			if s.Diagnostics == nil { s.Diagnostics = &Diagnostics{Interfaces: []NetworkInterface{}, RDMA: []string{}} }
+			s.Diagnostics.parse(line)
 		case "GPU":
 			if line == "" { continue }
 			record, err := csv.NewReader(strings.NewReader(line)).Read()
@@ -281,9 +288,11 @@ func (c *Collector) collect(ctx context.Context, n Node) Sample {
 	defer cancel()
 	s := Sample{ID:n.ID, Kind:n.Kind, Status:"offline", ObservedAt:time.Now().UTC(), GPUs:[]GPU{}}
 	// Never use sudo or pass browser input into the remote command. Strictly verify the host key.
+	script := sampleScript
+	if c.Config.ClusterManagement != nil && c.Config.ClusterManagement.Diagnostics { script += diagnosticsScript }
 	cmd := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
 		"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile="+c.Config.KnownHosts, "-o", "ConnectTimeout=4",
-		"-i", c.Config.SSHKey, "-l", n.User, "--", n.Host, sampleScript)
+		"-i", c.Config.SSHKey, "-l", n.User, "--", n.Host, script)
 	var out boundOutput
 	cmd.Stdout = &out
 	if err := cmd.Run(); err == nil { s = ParseSample(n, out.String(), time.Now().UTC()) }

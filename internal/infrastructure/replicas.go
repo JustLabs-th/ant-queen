@@ -33,6 +33,8 @@ type ReplicaConfig struct {
 	Start      string `json:"start_script,omitempty"`
 	Stop       string `json:"stop_script,omitempty"`
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
+	Weight int `json:"weight,omitempty"`
+	MaxInFlight int `json:"max_in_flight,omitempty"`
 }
 
 var scriptPath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`)
@@ -53,6 +55,7 @@ func validateReplicas(c Config) error {
 			return fmt.Errorf("invalid replica id, pool or node: %q", r.ID)
 		}
 		ids[r.ID] = true
+		if r.Weight < 0 || r.Weight > 100 || r.MaxInFlight < 0 || r.MaxInFlight > 10000 { return fmt.Errorf("invalid replica capacity for %s", r.ID) }
 		if len(r.BenchmarkModel)>512 { return fmt.Errorf("invalid benchmark model for %s",r.ID) }
 		if !engines.Valid(replicaEngine(n, r)) { return fmt.Errorf("unknown engine for replica %s", r.ID) }
 		u, err := Origin(replicaOrigin(n, r))
@@ -107,6 +110,9 @@ type ReplicaView struct {
 	Models     []string  `json:"models"`
 	ObservedAt time.Time `json:"observed_at"`
 	InFlight   int       `json:"in_flight"`
+	Weight int `json:"weight"`
+	MaxInFlight int `json:"max_in_flight"`
+	Cordoned bool `json:"cordoned"`
 	CanStart   bool      `json:"can_start"`
 	CanStop    bool      `json:"can_stop"`
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
@@ -130,6 +136,9 @@ type replica struct {
 // All gateways using a pool must use the same Fleet instance.
 type Fleet struct {
 	mu       sync.Mutex
+	cluster *ClusterConfig
+	nodes []Node
+	cordoned map[string]bool
 	replicas []*replica
 	seq      uint64
 	probe    *http.Client
@@ -139,11 +148,13 @@ type Fleet struct {
 }
 
 func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
+	if err := validateCluster(c); err != nil { return nil, err }
 	if err := validateReplicas(c); err != nil {
 		return nil, err
 	}
 	f := &Fleet{
 		ctx: ctx,
+		cluster: c.ClusterManagement, nodes: append([]Node(nil), c.Nodes...), cordoned: map[string]bool{},
 		probe: Client(4 * time.Second),
 		transport: &http.Transport{MaxIdleConns: 128, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second},
 		run: func(ctx context.Context, n Node, script string) error {
@@ -178,7 +189,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		f.replicas = append(f.replicas, &replica{
 			spec: spec, node: n, origin: u, key: key, adapter:adapter,
 			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
-				State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != "", BenchmarkModel:benchmarkModel},
+				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != "", BenchmarkModel:benchmarkModel},
 		})
 	}
 	return f, nil
@@ -196,6 +207,7 @@ func (f *Fleet) Views() []ReplicaView {
 	out := make([]ReplicaView, 0, len(f.replicas))
 	for _, r := range f.replicas {
 		v := r.view
+		v.Cordoned = f.cordoned[v.Node]
 		v.Ready = ready(v, time.Now())
 		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -263,7 +275,7 @@ func (f *Fleet) admit(pool, model string) *replica {
 	var best *replica
 	for _, r := range f.replicas {
 		v := r.view
-		if v.Pool != pool || v.State != "active" || v.Benchmarking || !ready(v, time.Now()) {
+		if v.Pool != pool || !f.available(r, time.Now()) {
 			continue
 		}
 		found := false
@@ -276,7 +288,7 @@ func (f *Fleet) admit(pool, model string) *replica {
 		if !found {
 			continue
 		}
-		if best == nil || v.InFlight < best.view.InFlight || (v.InFlight == best.view.InFlight && r.last < best.last) {
+		if best == nil || lessLoaded(r, best) {
 			best = r
 		}
 	}
@@ -292,6 +304,7 @@ func (f *Fleet) release(r *replica) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r.view.InFlight--
+	if f.cordoned[r.view.Node] && r.view.InFlight == 0 { clearIdleObservation(r) }
 	if r.view.State == "draining" && r.view.InFlight == 0 {
 		r.view.State = "drained"
 	}
@@ -386,6 +399,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 		return 404, errors.New("replica not found")
 	}
 	v := &r.view
+	if f.cordoned[v.Node] && (action == "resume" || action == "start") { return 409, errors.New("node is cordoned for maintenance") }
 	switch action {
 	case "drain":
 		if v.State != "active" && v.State != "draining" && v.State != "drained" {
