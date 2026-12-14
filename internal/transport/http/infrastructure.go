@@ -7,6 +7,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"ant-queen/internal/infrastructure"
 )
 
@@ -51,4 +53,70 @@ func infrastructureHandler() http.HandlerFunc {
 		}
 		respond(w, snapshot)
 	}
+}
+
+// Admin/Owner read replica state; only Owner may change admissions or run an
+// operator-configured lifecycle script. The router applies auth and CSRF.
+func infrastructureReplicas() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if os.Getenv("QUEEN_INFRASTRUCTURE_URL") == "" {
+			respond(w, []infrastructure.ReplicaView{})
+			return
+		}
+		infrastructureControlProxy(w, r, "/replicas")
+	}
+}
+
+func (a *Admin) infrastructureAction(w http.ResponseWriter, r *http.Request) {
+	id, action := chi.URLParam(r, "id"), chi.URLParam(r, "action")
+	if !infrastructure.ValidReplicaAction(id, action) {
+		http.Error(w, "invalid replica action", http.StatusBadRequest)
+		return
+	}
+	if !a.audit(w, r, "infrastructure."+action, id) {
+		return
+	}
+	infrastructureControlProxy(w, r, "/replicas/"+id+"/"+action)
+}
+
+func infrastructureControlProxy(w http.ResponseWriter, r *http.Request, route string) {
+	w.Header().Set("Cache-Control", "no-store")
+	u, err := infrastructure.Origin(os.Getenv("QUEEN_INFRASTRUCTURE_URL"))
+	token := os.Getenv("QUEEN_INFRASTRUCTURE_TOKEN")
+	if err != nil || len(token) < 32 {
+		http.Error(w, "infrastructure collector configuration invalid", http.StatusServiceUnavailable)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, u.String()+route, nil)
+	if err != nil {
+		http.Error(w, "infrastructure collector unavailable", http.StatusBadGateway)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := infrastructure.Client(5*time.Second).Do(req)
+	if err != nil {
+		http.Error(w, "infrastructure collector unavailable", http.StatusBadGateway)
+		return
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20+1))
+	if err != nil || len(b) > 1<<20 {
+		http.Error(w, "invalid infrastructure response", http.StatusBadGateway)
+		return
+	}
+	if res.StatusCode == 200 || res.StatusCode == 202 {
+		if !json.Valid(b) {
+			http.Error(w, "invalid infrastructure response", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(res.StatusCode)
+		_, _ = w.Write(b)
+		return
+	}
+	if res.StatusCode == 400 || res.StatusCode == 404 || res.StatusCode == 409 {
+		http.Error(w, string(b), res.StatusCode)
+		return
+	}
+	http.Error(w, "infrastructure collector unavailable", http.StatusBadGateway)
 }

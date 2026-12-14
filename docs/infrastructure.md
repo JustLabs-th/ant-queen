@@ -1,13 +1,13 @@
-# Infrastructure monitoring (P0, opt-in)
+# Infrastructure monitoring and model replicas (P0–P1, opt-in)
 
-Read-only GPU fleet monitoring, independent of Queen's inference path. This is the first native implementation inspired by [SparkMan](https://github.com/umzcio/SparkMan) (Apache-2.0); it does not include SparkMan's code or assets. No database migration, provider changes, inference routing, reboot, sudo, deployment or automatic benchmark is introduced.
+P0 provides read-only GPU fleet monitoring independent of Queen's inference path. P1 adds optional model discovery, replica routing, and controlled deployment lifecycle. This is the first native implementation inspired by [SparkMan](https://github.com/umzcio/SparkMan) (Apache-2.0); it does not include SparkMan's code or assets. No database migration, change to existing providers, reboot, sudo, or automatic benchmark is introduced. A provider must be explicitly configured to use an optional replica pool.
 
 ## Components
 
 - `cmd/infrastructure`: optional standalone Go process, Linux SSH collection, per-node snapshots in memory.
 - `internal/infrastructure`: GB10 unified memory versus discrete NVIDIA VRAM, CPU utilization from two /proc/stat readings, RAM, GPU utilization/temperature/power, optional vLLM /health and /metrics.
 - Queen serves `GET /admin/api/infrastructure/nodes` only behind the existing Admin/Owner authorization. Browser never accesses the collector directly.
-- The Admin console includes a read-only Infrastructure page. If the collector is not configured the page displays a disabled state. The existing gateway continues to serve inference independently.
+- The Admin console includes an Infrastructure page; P0 monitoring remains read-only. If the collector is not configured the page displays a disabled state. The existing gateway continues to serve inference independently.
 
 ## Run locally (Linux management host)
 
@@ -26,8 +26,46 @@ Only expose the collector to Queen. Use TLS (e.g. a trusted internal reverse pro
 - Unified memory uses system MemTotal / MemAvailable rather than adding GPU VRAM. Unsupported GPU fields may be null.
 - Poll loops run independently approximately every five seconds after the prior sample finishes, with per-node timeouts and a maximum of eight concurrent collections. Old snapshots are marked stale after 45 seconds (long delays can occur with many unreachable nodes). Data is not retained across restarts; no historical series yet.
 - Prometheus metric names vary by vLLM version; recognized running/waiting/total generated tokens and KV cache gauges are optional. Only simple metric samples are parsed.
-- Deployment, automatic discovery, routing/replicas, historical telemetry, alerts, diagnostics, benchmark and maintenance features remain subsequent work. In particular, Queen's gateway shutdown drain is not equivalent to draining a model replica.
+- Historical telemetry, alerts, diagnostics, benchmark, automatic replica creation and maintenance features remain subsequent work. Queen's gateway shutdown drain is separate from the per-replica drain below.
 
 ## Verification
 
 `go test ./internal/infrastructure ./internal/transport/http`, `go vet ./...`, and `go build ./cmd/...`. In web run `pnpm format:check && pnpm typecheck && pnpm build`. Then verify the disabled, pending, online, offline and degraded states against a test node. The default gateway workflow runs automated checks on pushes.
+
+## P1: managed model replicas
+
+P1 is optional. The existing Queen gateway, provider API, model aliases, keys, policy, quotas, budget, capture, retry behavior, and Responses API stay in place. A pool is an internal OpenAI-compatible transport, not a second public gateway. It does not own the model catalog or authorize end users. Operators must explicitly point a Queen provider at it, as with any other OpenAI-compatible provider.
+
+### Configure a pool
+
+1. Use `configs/infrastructure.replicas.example.json` as an example (the original P0 config still works). Each replica belongs to a pool and a configured Linux node, with an engine origin (defaults to that node's `engine_url`). Each independent engine origin must be unique, including in reality: don't use two aliases for one engine. Multiple instances on one node can use distinct explicit replica `engine_url` values. Use the same model ID on every replica intended for the same Queen model alias. The engines must be compatible in model version, tokenizer, context, tool support and other settings; matching ID alone does not establish equivalence.
+2. Set `QUEEN_INFRASTRUCTURE_TOKEN` as in P0 and a **different** `QUEEN_INFRASTRUCTURE_ROUTING_TOKEN` (at least 32 characters, e.g. another `openssl rand -hex 32`) on the collector. Set per-engine credential environment variables named by `api_key_env` if required. Omit the field for a private unauthenticated engine. These keys never reach the browser or Queen provider catalog.
+3. Start the collector. On each restart all replicas are **drained** by default (fail closed). Admins and Owners see model discovery from `GET /health` and `GET /v1/models` with exact model IDs. An Owner must Resume an existing healthy engine, or Start it if a lifecycle script is configured. Do not expose its private listener to end users.
+4. For a pool named `coding`, add a Queen OpenAI provider in the existing Owner UI or operator YAML. Example:
+   ```yaml
+   providers:
+     coding-fleet:
+       type: openai
+       base_url: http://127.0.0.1:4190/pools/coding/v1
+       api_key: ${QUEEN_INFRASTRUCTURE_ROUTING_TOKEN}
+   ```
+   Use an actual reachable internal origin (and TLS when crossing hosts). If your YAML loading mechanism does not expand the example variable, provide the secret through the existing encrypted Owner UI or your operator config templating; never commit the literal secret. Create a Queen Model alias referring to `coding-fleet` and the exact discovered upstream model ID, with limits/pricing per your policy. Do not change existing production aliases until verified. The provider key is the **routing** token, not the management token or an engine key.
+5. Existing clients continue calling Queen, e.g. `/v1/chat/completions` and `/v1/responses`. The controller receives only the internal provider request. Requests select the ready active replica advertising the requested model with the fewest in-flight requests, rotating equal-load ties. Transport forwards the request unchanged to the fixed engine `/v1/chat/completions`, with the engine's credential only. When all matching replicas are unavailable, the pool returns 503 rather than silently falling back to another model. Health expires after 20 seconds; connection errors and 502/503/504 mark a replica unready until a fresh probe. An uncertain transport failure returns 500 to avoid triggering Queen's retryable-status policy. No additional inference retries in the controller.
+
+### Operator-owned lifecycle
+
+Start and stop are disabled unless that replica declares `start_script` and/or `stop_script`. These must be absolute executable paths on the configured node, installed separately by the operator. They are not supplied by SparkMan and are not shipped as universal Docker commands: engine image, GPU device, bind port, model cache, parallelism, credentials and service manager vary by site. Use fixed, audited, idempotent scripts that start/stop **only that replica's** existing service/container; they must return nonzero on failure, and start must return only after the start operation succeeds (readiness is probed separately). Configure the dedicated SSH account with least privilege, strict verified host keys and SSH restrictions for the telemetry and exact lifecycle commands. No browser-supplied shell command, model path, arbitrary host, or sudo is accepted. Do not use a blanket privileged Docker group if avoidable.
+
+- **Resume**: makes a drained replica eligible only once discovery says it is ready.
+- **Drain**: atomically removes the replica from new admissions; existing requests, including SSE streams, continue. `draining` transitions to `drained` when all admissions finish.
+- **Start**: Owner can start a drained/stopped replica; after script success it becomes active, but routes only after fresh discovery.
+- **Stop**: Owner must first drain and reach zero in-flight. The controller additionally checks both vLLM running and waiting request metrics twice before running the stop script. Missing, malformed, or busy metrics refuse the stop; no force-stop exists. A stopped replica must be started rather than resumed. A failed/refused operation leaves it drained with a safe error message. Scripts time out after 90 seconds; an SSH interruption may leave remote work running, so inspect the node before retrying.
+
+Lifecycle actions are exposed only to Queen Owner (with existing CSRF protection and audit-before-action); Admin can view the list. Controller routes: management token for `GET /nodes`, `GET /replicas`, `POST /replicas/{id}/{drain|resume|start|stop}`; separate routing token for `POST /pools/{pool}/v1/chat/completions`. Neither service token is forwarded to engines. The Admin UI polls replicas and renders their states, readiness, discovered models, and in-flight counts.
+
+### Operating constraints
+
+- All Queen instances sharing a pool must point to **one** controller instance. The in-flight registry and admission lock are in memory, not distributed; do not run multiple controllers for the same engines. Reconfigure/resume after restart. For graceful shutdown, the controller stops accepting connections and waits up to 30 minutes for existing HTTP handlers. Route requests have a 30-minute maximum lifetime and 32 MiB input limit; Queen's configured limits still apply.
+- Give the controller exclusive inference access to managed engines (network policy). Direct or other-controller traffic bypasses admission and can race the idle check; the controller cannot guarantee drain in that topology. If a stream cancels, the two engine idle checks help avoid stopping while its generation is still finishing.
+- This is preconfigured replica orchestration, not a general arbitrary scheduler, container provisioning API, autoscaler, or multi-node tensor parallelism system. The example DGX Spark and RTX 5090 hosts are placeholders. P0 engine metrics may still require unauthenticated health/metrics as documented above; P1 discovery/stop probes use each replica's optional engine key.
+- Run the unit tests with `go test -race ./internal/infrastructure ./internal/transport/http`. Before production, verify streamed requests and round-robin/least-in-flight on a test pool, both healthy and unreachable nodes, authenticated discovery, successful and failed script execution, and the real engine's idle metrics. No live deployment is performed by the feature implementation.

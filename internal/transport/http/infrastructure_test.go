@@ -39,3 +39,28 @@ func TestInfrastructureProxy(t *testing.T) {
 	infrastructureHandler()(w,r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "\"enabled\":true") { t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String()) }
 }
+
+
+func TestReplicaControlProxy(t *testing.T) {
+	token := strings.Repeat("m", 32)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/replicas/test/drain" ||
+			r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Cookie") != "" ||
+			r.Header.Get("X-Gateway-Admin") != "" {
+			t.Error("unexpected control request")
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"accepted":true}`))
+	}))
+	defer s.Close()
+	t.Setenv("QUEEN_INFRASTRUCTURE_URL", s.URL)
+	t.Setenv("QUEEN_INFRASTRUCTURE_TOKEN", token)
+	req := httptest.NewRequest(http.MethodPost, "/replicas/test/drain", nil)
+	req.Header.Set("Cookie", "browser-secret")
+	req.Header.Set("X-Gateway-Admin", "1")
+	w := httptest.NewRecorder()
+	infrastructureControlProxy(w, req, "/replicas/test/drain")
+	if w.Code != http.StatusAccepted || w.Body.String() != `{"accepted":true}` {
+		t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())
+	}
+}
