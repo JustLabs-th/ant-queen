@@ -43,6 +43,8 @@ func (f *Fleet) reserveBenchmark(id string) (*replica,error) {
 	for _,r:=range f.replicas {
 		if r.view.ID!=id || !r.visible() { continue }
 		v:=&r.view
+		if f.poolAtCapacity(v.Pool) { return nil,errors.New("pool admission limit reached") }
+		if f.replicaRoutingReason(r,time.Now())!="" { return nil,errors.New("replica unavailable under routing policy") }
 		if r.spec.BenchmarkModel=="" || f.cordoned[v.Node] || v.State!="active" || !ready(*v,time.Now()) || v.InFlight!=0 || v.Benchmarking || !v.Capabilities.Idle {
 			return nil,errors.New("benchmark requires an opted-in, ready, idle replica with request gauges")
 		}

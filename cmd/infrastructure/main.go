@@ -46,6 +46,7 @@ func main() {
 	go analytics.Run(ctx, collector, fleet)
 	go collector.Run(ctx)
 	go fleet.Run(ctx)
+	go fleet.RunRoutingTelemetry(ctx,collector)
 	server := &http.Server{
 		Addr: *listen, Handler: infrastructure.Handler(collector, fleet, token, routingToken, analytics),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second,

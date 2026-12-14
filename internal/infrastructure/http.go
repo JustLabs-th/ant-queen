@@ -97,6 +97,25 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 			writeJSON(w,map[string]bool{"accepted":true})
 		}))
 	}
+	mux.HandleFunc("GET /routing", authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,f.RoutingOverview())
+	}))
+	mux.HandleFunc("GET /routing/{pool}/preview", authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		model,mode:=r.URL.Query().Get("model"),r.URL.Query().Get("stream")
+		if !nodeID.MatchString(r.PathValue("pool")) || len(model)==0 || len(model)>512 || (mode!="true" && mode!="false") {
+			http.Error(w,"invalid routing preview",400);return
+		}
+		d,ok:=f.PreviewRouting(r.PathValue("pool"),model,mode=="true")
+		if !ok {http.Error(w,"pool not found",404);return}
+		writeJSON(w,d)
+	}))
+	mux.HandleFunc("PUT /routing/{pool}", authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		var update RoutingPolicyUpdate
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&update)!=nil {http.Error(w,"invalid routing policy",400);return}
+		status,err:=f.SetRoutingPolicy(r.PathValue("pool"),update)
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,map[string]bool{"accepted":true})
+	}))
 	mux.HandleFunc("GET /replicas", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Views())
 	}))

@@ -39,9 +39,7 @@ func lessLoaded(a, b *replica) bool {
 
 // Caller holds f.mu; an admission cap includes streaming requests and benchmarks.
 func (f *Fleet) available(r *replica, now time.Time) bool {
-	v := r.view
-	return r.visible() && !f.cordoned[v.Node] && v.State == "active" && !v.Benchmarking && ready(v, now) &&
-		(r.spec.MaxInFlight == 0 || v.InFlight < r.spec.MaxInFlight)
+	return f.replicaRoutingReason(r,now)==""
 }
 
 type ClusterView struct {

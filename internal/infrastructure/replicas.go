@@ -136,6 +136,8 @@ type replica struct {
 	registered bool
 	definition string
 	requireReady bool
+	latencies map[latencyKey]latencySample
+	admissions uint64
 }
 
 // Fleet is the optional internal transport and lifecycle controller. A request holds
@@ -148,6 +150,11 @@ type Fleet struct {
 	cordoned map[string]bool
 	replicas []*replica
 	deploymentPath string
+	routingPath string
+	policies map[string]RoutingPolicy
+	overrides map[string]RoutingPolicy
+	routingStats map[string]*poolRoutingStats
+	nodePressure map[string]nodeRoutingPressure
 	seq      uint64
 	probe    *http.Client
 	transport http.RoundTripper
@@ -158,6 +165,7 @@ type Fleet struct {
 func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	if err := validateCluster(c); err != nil { return nil, err }
 	if err := validateDeploymentPath(c); err != nil { return nil, err }
+	if err := validateRoutingSettings(c); err != nil { return nil, err }
 	if err := validateReplicas(c); err != nil {
 		return nil, err
 	}
@@ -203,6 +211,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		})
 	}
 	if err := f.loadDeployments(); err != nil { return nil, err }
+	if err := f.initRouting(c); err != nil { return nil, err }
 	return f, nil
 }
 
@@ -257,6 +266,7 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.visible() && r.epoch == epoch {
+		if !caps.Health || !caps.Discovery { r.latencies=nil }
 		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, time.Now().UTC()
 		r.view.Capabilities, r.view.Metrics = caps, metrics
 	}
@@ -282,34 +292,7 @@ func (f *Fleet) Run(ctx context.Context) {
 }
 
 func (f *Fleet) admit(pool, model string) *replica {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var best *replica
-	for _, r := range f.replicas {
-		v := r.view
-		if v.Pool != pool || !f.available(r, time.Now()) {
-			continue
-		}
-		found := false
-		for _, m := range v.Models {
-			if m == model {
-				found = true
-				break
-			}
-		}
-		if !found {
-			continue
-		}
-		if best == nil || lessLoaded(r, best) {
-			best = r
-		}
-	}
-	if best != nil {
-		f.seq++
-		best.last = f.seq
-		best.view.InFlight++
-	}
-	return best
+	return f.admitMode(pool,model,false)
 }
 
 func (f *Fleet) release(r *replica) {
@@ -327,6 +310,7 @@ func (f *Fleet) unhealthy(r *replica) {
 	defer f.mu.Unlock()
 	r.epoch++
 	r.view.Ready = false
+	r.latencies=nil
 	r.view.Capabilities, r.view.Metrics = engines.Capabilities{}, engines.Metrics{}
 }
 
@@ -342,17 +326,20 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 		http.Error(w, "invalid or oversized request", 400)
 		return
 	}
-	var in struct{ Model string `json:"model"` }
+	var in struct { Model string `json:"model"`; Stream json.RawMessage `json:"stream"` }
 	if json.Unmarshal(body, &in) != nil || in.Model == "" {
 		http.Error(w, "model required", 400)
 		return
 	}
-	r := f.admit(pool, in.Model)
+	stream:=bytes.Equal(bytes.TrimSpace(in.Stream),[]byte("true"))
+	r := f.admitMode(pool, in.Model, stream)
 	if r == nil {
 		http.Error(w, "no ready replica for model", 503)
 		return
 	}
 	defer f.release(r)
+	f.mu.Lock(); epoch:=r.epoch; f.mu.Unlock()
+	started:=time.Now()
 	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Minute)
 	defer cancel()
 	up := req.Clone(ctx)
@@ -373,6 +360,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
+			if res.StatusCode>=200 && res.StatusCode<300 { f.recordHeaderLatency(r,epoch,in.Model,stream,time.Since(started),time.Now()) }
 			if res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504 {
 				f.unhealthy(r)
 			}
@@ -450,6 +438,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 		}
 		r.epoch++
 		v.Ready, v.Error = false, ""
+		r.latencies=nil
 		v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
 		go f.lifecycle(r, action, script)
 		return 202, nil

@@ -159,6 +159,7 @@ func (f *Fleet) SetDeployment(id string,registered bool) (int,error) {
 		if err:=f.persistDeployment(r,registered); err!=nil { return 409,err }
 		r.registered=registered
 		r.epoch++
+		r.latencies=nil
 		v.State="drained"
 		v.Ready=false
 		v.Models=[]string{}
