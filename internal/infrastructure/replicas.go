@@ -124,6 +124,7 @@ type ReplicaView struct {
 	Origin string `json:"origin,omitempty"`
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
 	Benchmarking bool `json:"benchmarking"`
+	ActivationOwned bool `json:"activation_owned,omitempty"`
 	Error      string    `json:"error,omitempty"`
 }
 
@@ -143,6 +144,7 @@ type replica struct {
 	latencies map[latencyKey]latencySample
 	admissions uint64
 	benchmarkSlots int
+	activation *ActivationRun
 }
 
 // Fleet is the optional internal transport and lifecycle controller. A request holds
@@ -165,6 +167,10 @@ type Fleet struct {
 	nodePressure map[string]nodeRoutingPressure
 	seq      uint64
 	maintenanceRuns []*MaintenanceRun
+	rollouts map[string]*RolloutRun
+	scaling map[string]*ScalingRun
+ scheduler map[string]*schedulingPool
+ schedulerQueued,schedulerBytes int
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -174,7 +180,8 @@ type Fleet struct {
 func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	if err := validateCluster(c); err != nil { return nil, err }
 	if err := validateDeploymentPath(c); err != nil { return nil, err }
-	if err := validateRoutingSettings(c); err != nil { return nil, err }
+	if err := validateScheduling(c); err != nil { return nil, err }
+ if err := validateRoutingSettings(c); err != nil { return nil, err }
 	if err := validateConfigurationPath(c); err != nil { return nil, err }
 	if err := validateReplicas(c); err != nil {
 		return nil, err
@@ -223,6 +230,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 	if err := f.loadDeployments(); err != nil { return nil, err }
 	if err := f.initRouting(c); err != nil { return nil, err }
 	if err := f.initConfiguration(c); err != nil { return nil, err }
+ f.initScheduling(c)
 	return f, nil
 }
 
@@ -240,6 +248,7 @@ func (f *Fleet) Views() []ReplicaView {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
+		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r)
 		v.Ready = ready(v, time.Now())
 		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -285,6 +294,14 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 
 func (f *Fleet) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	if len(f.replicas)>0 {
+		wg.Add(1)
+		go func(){
+			defer wg.Done()
+			ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
+			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{})}}
+		}()
+	}
 	for _, r := range f.replicas {
 		wg.Add(1)
 		go func() {
@@ -332,7 +349,9 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 		http.Error(w, "invalid pool", 400)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 32<<20))
+	limit:=int64(32<<20)
+ f.mu.Lock();if f.scheduler[pool]!=nil{limit=schedulingMaxRequest};f.mu.Unlock()
+ body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, limit))
 	if err != nil {
 		http.Error(w, "invalid or oversized request", 400)
 		return
@@ -343,9 +362,9 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 		return
 	}
 	stream:=bytes.Equal(bytes.TrimSpace(in.Stream),[]byte("true"))
-	r := f.admitMode(pool, in.Model, stream)
+	r,rolloutTicket,status := f.scheduledAdmission(req.Context(),pool,in.Model,stream,body)
 	if r == nil {
-		http.Error(w, "no ready replica for model", 503)
+		http.Error(w, SchedulingError(status),status)
 		return
 	}
 	defer f.release(r)
@@ -357,8 +376,11 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 	recordOutcome:=func(status int,callerEnded bool) {
 		if observed {return}
 		observed=true
-		f.recordRouteOutcome(pool,status,callerEnded,time.Since(started),time.Now())
+		elapsed,now:=time.Since(started),time.Now()
+		f.recordRouteOutcome(pool,status,callerEnded,elapsed,now)
+		f.recordRolloutOutcome(rolloutTicket,status,callerEnded,elapsed,now)
 	}
+	defer func(){if !observed {f.recordRolloutOutcome(rolloutTicket,0,req.Context().Err()!=nil,time.Since(started),time.Now())}}()
 	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Minute)
 	defer cancel()
 	up := req.Clone(ctx)
@@ -420,7 +442,10 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
-	return f.actionLocked(r,action)
+	if activationOwned(r) || f.rolloutOwned(r) {return 409,errors.New("activation wizard or canary rollout owns replica; finish or cancel it first")}
+	status,err:=f.actionLocked(r,action)
+	if err==nil {r.activation=nil}
+	return status,err
 }
 
 // Shared legacy and maintenance transition. Caller holds f.mu and has checked ownership.
@@ -524,4 +549,5 @@ func (f *Fleet) lifecycle(r *replica, action, script string) {
 		}
 		// Restart and profile start require an explicit resume after fresh readiness.
 	}
+	activationLifecycleCompleted(r,action,msg)
 }

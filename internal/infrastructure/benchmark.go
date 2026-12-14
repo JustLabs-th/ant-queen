@@ -71,6 +71,9 @@ func (f *Fleet) reserveBenchmarkSlots(id string,slots int,plan *CapacityPlan) (*
 func (f *Fleet) endBenchmark(r *replica) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.endBenchmarkLocked(r)
+}
+func (f *Fleet) endBenchmarkLocked(r *replica) {
 	r.view.Benchmarking=false
 	r.view.InFlight-=r.benchmarkSlots
 	r.benchmarkSlots=0

@@ -135,7 +135,7 @@ func (f *Fleet) Deployments() DeploymentView {
 		out.Profiles=append(out.Profiles,DeploymentProfileView{
 			ID:v.ID,Node:v.Node,Pool:v.Pool,Engine:v.Engine,Origin:r.origin.String(),Registered:r.registered,
 			CanStart:v.CanStart,CanStop:v.CanStop,Weight:v.Weight,MaxInFlight:v.MaxInFlight,State:state,
-			CanRemove:r.registered && v.InFlight==0 && !v.Benchmarking && (v.State=="drained" || v.State=="stopped"),
+			CanRemove:r.registered && !activationOwned(r) && !f.rolloutOwned(r) && v.InFlight==0 && !v.Benchmarking && (v.State=="drained" || v.State=="stopped"),
 		})
 	}
 	return out
@@ -147,11 +147,17 @@ func (f *Fleet) SetDeployment(id string,registered bool) (int,error) {
 	if !nodeID.MatchString(id) { return 400,errors.New("invalid deployment profile") }
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.setDeploymentLocked(id,registered)
+}
+
+// Shared by conventional registration and the wizard after its fresh review.
+func (f *Fleet) setDeploymentLocked(id string,registered bool) (int,error) {
 	if f.deploymentPath=="" { return 409,errors.New("deployment registry disabled") }
 	if f.maintenanceLocked() {return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first")}
 	for _,r:=range f.replicas {
 		if !r.profile || r.spec.ID!=id { continue }
 		if r.registered==registered { return 200,nil }
+		if activationOwned(r) || f.rolloutOwned(r) {return 409,errors.New("activation wizard or canary rollout owns replica; finish or cancel it first")}
 		v:=&r.view
 		if !registered && (v.InFlight!=0 || v.Benchmarking || (v.State!="drained" && v.State!="stopped")) {
 			return 409,errors.New("drain the replica and finish lifecycle operations before unregistering")
@@ -159,6 +165,7 @@ func (f *Fleet) SetDeployment(id string,registered bool) (int,error) {
 		if registered && f.cordoned[v.Node] { return 409,errors.New("node is cordoned for maintenance") }
 		if err:=f.persistDeployment(r,registered); err!=nil { return 409,err }
 		r.registered=registered
+		r.activation=nil
 		r.epoch++
 		r.latencies=nil
 		v.State="drained"

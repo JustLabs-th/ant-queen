@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"ant-queen/internal/config"
@@ -61,15 +60,13 @@ func gatewayReadinessChecks(e *infrastructure.ReadinessEnvelope,controller *url.
 		for _,o:=range origins {if sameDeploymentOrigin(o,u) {direct=true;break}}
 		if direct {conflicts++}
 		if !sameDeploymentOrigin(controller,u) {other++;continue}
-		parts:=strings.Split(strings.TrimSuffix(u.Path,"/"),"/")
-		if len(parts)!=4 || parts[0]!="" || parts[1]!="pools" || parts[3]!="v1" ||
-			u.Scheme!=controller.Scheme || u.User!=nil || u.RawQuery!="" || u.ForceQuery || u.Fragment!="" || u.RawPath!="" ||
-			!pools[parts[2]] || p.Type!="openai" || view[name]["configured"]!=true ||
+		pool,ok:=managedPoolRoute(controller,p)
+		if !ok || !pools[pool] || view[name]["configured"]!=true ||
 			(p.APIKey!="" && p.APIKey!=routingKey) {
 			invalid++
 			continue
 		}
-		providerPools[name]=parts[2]
+		providerPools[name]=pool
 	}
 	switch {
 	case conflicts>0:r.Add("catalog","Direct provider conflicts","blocker",fmt.Sprintf("%d Queen providers point directly to managed engine origins, bypassing fleet admissions and drain.",conflicts))

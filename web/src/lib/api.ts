@@ -74,6 +74,8 @@ export type Connector = {
 export type Model = {
   provider: string;
   model: string;
+  context_window_tokens?: number;
+  quantization?: string;
   max_input_tokens: number;
   max_output_tokens: number;
   input_usd_per_million: number;

@@ -573,3 +573,350 @@ assessment is refreshed or closed. Export **queen-production-readiness.json**
 to retain the snapshot, evidence and local attestations for separate review.
 Do not treat the exported report as an approval or distribute it outside the
 authorized infrastructure team without reviewing its internal identifiers.
+
+## V4.11 — Model management center
+
+Open **Admin → Infrastructure → Model management center**. Admin and Owner
+can inspect Queen aliases, registered engine providers, and exact model IDs from
+managed replica pools. Owners can explicitly discover a registered direct
+engine and import a fresh exact model, or import an eligible model using an
+existing managed pool provider. If a pool has no provider, create one in the
+existing deployment setup first. Existing Models settings remain the source
+of truth for editing existing aliases and their prices, limits, and client
+capabilities.
+
+The controller's management-only `GET /model-inventory` uses existing
+replica observations (20-second freshness) and actual admission gates,
+including drain, cordon, queue/KV, capacity, and active benchmarks. It lists
+up to 128 distinct pool/model pairs with their observed replica IDs, engine
+kinds, eligible replica and node counts. Missing/stale observations or
+truncation mean unknown coverage, not proof of model absence. Unregistered
+profiles do not count. No engine probes, inference, downloads, loads, unloads,
+or lifecycle changes are triggered by this snapshot.
+
+The gateway's Admin/Owner `GET /admin/api/infrastructure/model-inventory`
+combines these observations with the existing catalog. Credential values and
+endpoint URLs are not returned. A pool alias marked eligible has observed
+eligible replicas, not verified model behavior or authentication. Direct engines
+are discovered explicitly through the existing Owner-only discovery endpoint;
+external providers are outside the pool assessment. Older/unreachable
+controllers retain catalog visibility but show unknown pool evidence.
+
+Owner-only `POST /admin/api/infrastructure/pool-model-aliases` accepts
+`{"alias":"my-coder","model":{...}}` with the existing model configuration
+shape. The API checks the stored provider and distinct routing key, validates
+the exact model via the pool's authenticated read-only models endpoint, and
+rechecks eligibility from a current controller snapshot. It locks the UI
+provider row version for the insert; changed/deleted providers and duplicate
+aliases are rejected. Operator-defined aliases are protected. Existing direct
+engine imports use their existing verification and insert-only endpoint.
+An alias creation never changes routing, grants policies, updates other
+aliases or verifies that a future request will be admitted.
+
+Optional metadata is stored in the existing model configuration JSON/YAML:
+
+```yaml
+models:
+  my-coder:
+    provider: coding-pool
+    model: qwen/coder
+    max_input_tokens: 4096
+    max_output_tokens: 512
+    context_window_tokens: 8192
+    quantization: FP8
+    images: false
+    input_usd_per_million: 0
+    output_usd_per_million: 0
+```
+
+Context window and quantization are operator declarations, not inferred
+from the model name or advertised as verified engine capabilities. If context
+is declared, it must accommodate the sum of the configured input and output
+limits; leave it unset when unknown. Existing optional images, PDF, and
+thinking declarations retain their tri-state behavior. The metadata is
+descriptive and does not change engine context configuration, request
+enforcement, model storage or the public model API contract. No database
+migration is needed. Live workload and authorization acceptance are separate.
+
+## V4.12 — Model placement planner (dry run)
+
+Open **Infrastructure → Model placement planner** as Admin or Owner. Select an
+existing Queen model alias (its operator-declared context, input/output limits and
+quantization are read from the catalog) or enter a manual model label and optional
+declared context. Choose a registered engine adapter, workload prompt/output
+tokens and concurrent sequences. Enter **measured resident weights** and runtime
+overhead in MiB; the planner deliberately does not infer memory from model IDs,
+active MoE parameter counts, file download sizes or weight quantization names.
+
+For conventional full attention, KV bytes/token = 2 × attention layers × KV
+heads × head dimension × KV element bytes. Use manual, measured bytes/token for
+MLA, hybrid, sliding-window, state-space or otherwise nonstandard caches; include
+other persistent cache state and engine-specific allocation in overhead as
+appropriate. This is a conservative full-context-per-sequence calculation without
+prefix reuse:
+
+- Context = prompt + output tokens.
+- KV MiB = ceil(context × concurrent sequences × KV bytes/token / 1,048,576).
+- Required MiB = resident weights + runtime overhead + KV MiB.
+- Budget MiB = max(0, floor(total) − ceil(current used) − ceil(total × reserve %)).
+  Reserve is 5–90% of **total** memory, additional to measured use.
+- Remaining = budget − required. Memory-only concurrency/context limits use the
+  remaining budget after static weights and runtime overhead, holding the other
+  workload dimension fixed. They are theoretical, not engine/scheduler limits
+  or throughput guarantees.
+
+Each discrete GPU is a separate placement candidate; GB10 nodes use host
+MemTotal minus measured used memory (MemAvailable proxy), once per node, only
+when a GPU was detected. GPU observation positions are not physical CUDA device
+identifiers. Host unified-memory availability does not guarantee allocatable
+accelerator memory. No VRAM aggregation, CPU offload, distributed execution,
+simultaneous placement, reservations, weight reuse, memory reclamation, or
+actual model/engine compatibility verification is implied. A fresh measurement
+is not a reservation; recalculate and validate on hardware before deploying.
+
+Stale/offline/missing or invalid memory observations remain unknown. Cordon,
+drain, lifecycle changes, benchmarks and active maintenance block suggestions.
+Monitoring-only nodes, unverified engines and missing declared context require
+review. A declared context or input/output violation blocks suggestions even if
+memory fits. The deterministic top estimate requires fresh memory, an available
+managed node, fresh observed engine evidence, complete inventory and declared
+workload limits; it is not an approval to deploy. Inventory and GPU counts are
+bounded, and incomplete inventory suppresses the top estimate. Export JSON
+includes the draft, timestamps, assumptions, candidates and warnings.
+
+The Admin/Owner endpoints are GET `/admin/api/infrastructure/placement-options`
+and POST `/admin/api/infrastructure/placement-plan` (bounded, strict JSON;
+read-only computation). They reuse the catalog and engine registry; the gateway
+reads only GET `/placement-inventory` on the configured controller with the
+management credential. The controller uses existing collector/Fleet observations
+and exposes no origins, commands, credentials or raw errors. Older or
+unavailable controllers yield an explicit calculation-only report. No routing
+credential is accepted for the inventory. No lifecycle, inference, SSH,
+download, model alias, or deployment changes are performed by this workflow.
+
+## V4.13 — Model deployment wizard
+
+After calculating a placement plan, open **Model deployment wizard** in the
+placement panel. Reviewable candidates require a complete inventory, fresh
+memory fit on an available node, and a workload within declared model limits.
+Select the node/device and a matching **unregistered operator-owned deployment
+profile** on the same node and engine. If none matches, the administrator must
+configure a dedicated profile in the existing controller configuration; the
+wizard does not synthesize launch commands, URLs, credentials, scripts, model
+downloads or engine flags.
+
+Use **Preview deployment registration** to review the model, profile/pool,
+engine, memory budget and headroom, existing lifecycle capability and admission
+cap, plus unresolved operator checks. Admin and Owner may preview. Only Owner
+can explicitly acknowledge that the independently configured profile serves the
+intended model/device/settings and choose **Register as drained**.
+
+The gateway resolves model alias metadata from the current catalog, reads the
+current profile, and applies the existing direct-provider origin exclusion on
+both preview and confirmation. Strict bounded JSON accepts only the placement
+assumptions and profile/node/device IDs, review revision, timestamp and
+acknowledgement. Browser-supplied model metadata, origins, launch parameters and
+commands are rejected. Management-token controller endpoints
+`POST /deployment-wizard/preview` and `POST /deployment-wizard/register`
+are reached through the corresponding `/admin/api/infrastructure` routes.
+The routing token cannot access them. Confirm requires same-origin and Owner
+authorization and a durable audit record before the gateway requests a write.
+
+The five-minute review revision binds selection, workload assumptions, resolved
+catalog metadata, the immutable profile definition, checked origin and
+membership epoch. It is a consistency check, not an authentication token.
+Confirmation re-evaluates fresh memory, limits, inventory completeness, node
+state, maintenance and membership under the same Fleet lock used for registry
+persistence. A changed revision, absent/registered profile, expired preview,
+inadequate memory or active maintenance blocks registration. An unobserved
+engine is flagged for operator review: a matching configured profile is not
+evidence that the engine/model is running or compatible.
+
+Registration invokes the existing persisted profile membership path with
+initial state **drained**, no readiness or model observations, no lifecycle
+commands and no resumed routing. It neither saves planner assumptions to the
+existing profile nor reserves memory. GPU observation labels are not device
+bindings. Verify the operator-managed launch configuration and actual hardware
+before using separate start and resume controls. A network failure during
+confirmation is ambiguous; refresh profile inventory before a new preview.
+The old registration UI/API remains backwards compatible.
+
+## V4.14 — Model activation and verification wizard
+
+Open **Infrastructure → Model activation wizard** after registering a dedicated
+deployment profile as drained. Admin can inspect the sanitized activation view;
+Owner must acknowledge each mutating action. The wizard supports only
+registered operator-owned profiles with `analytics.benchmark: true` and an exact
+`benchmark_model` in the profile, an engine adapter with an idle metrics
+contract, and **exactly one advertised model** matching that configured ID.
+Multi-model deployments and engines without observable idle metrics cannot use
+wizard activation; existing guarded lifecycle controls remain available outside
+a wizard session. No arbitrary model, prompt, script, destination or credentials
+can be submitted from the browser.
+
+1. Select a profile. Preflight requires a registered, drained/stopped idle
+   membership, no active Fleet maintenance or cordon, and the operator opt-in.
+   **Start model (keep drained)** uses the existing operator start script only
+   when a stop script is also configured; choose **Use existing drained engine**
+   for an externally started/already-running engine. No inference is routed.
+2. **Verify health and run smoke test** reserves one slot under the existing
+   Fleet admission lock and pool/replica limits while the target is drained.
+   The engine adapter checks health, the exact single model and live idle
+   request gauges. One existing bounded streaming benchmark request uses
+   the fixed short greeting prompt, max 16 output tokens, 20-second request
+   timeout, 1 MiB response cap, and no retries. It requires actual output and
+   a completed SSE stream. Health, discovery and idle are checked again before
+   releasing the reservation. No customer prompt or generated content is kept.
+   Verification is asynchronous, bounded by a 45-second deadline; failures
+   remain drained, and duplicate verification/lifecycle operations are blocked.
+3. **Enable verified routing** is separate and explicit. It requires a
+   successful verification no older than 60 seconds, the same lifecycle epoch,
+   fresh health/model/idle observations, no cordon/maintenance/active requests,
+   and existing routing-policy/admission checks. It calls the same guarded
+   resume mechanism; it does not create aliases or rewrite pool policy.
+4. **Rollback safely** before routing requests the existing idle-guarded stop
+   only for a start performed by this wizard, including a potentially partial
+   failed start. Busy or unknown engines refuse stop and remain drained.
+   For a session that already opened routing, rollback drains customer
+   admissions and lets existing requests naturally finish; it never stops the
+   engine automatically. An externally started engine can be released from the
+   wizard via Cancel, leaving routing drained. No forced cancellations.
+   A failed stop may require manual node inspection.
+   
+The gateway uses GET `/admin/api/infrastructure/activation` and Owner-only
+POST `/admin/api/infrastructure/activation/{profile}/{action}` for
+`start`, `prepare`, `verify`, `activate`, `rollback`, and `cancel`.
+Every action requires same-origin authorization, explicit acknowledgement,
+a durable audit record and (after session creation) the matching run ID.
+The gateway checks the current dedicated-profile origin against direct
+providers before upstream actions/activation; cancellation and active
+routing-only drain do not contact the engine. The controller endpoints
+GET `/activation` and POST `/activation/{profile}/{action}` use the management
+token only, never the routing token. Registry removal and legacy lifecycle
+actions are rejected while a wizard owns the replica. Nodes may still cordon
+safely; that invalidates verification. Maintenance and routing changes are
+rechecked at each step. Sessions are bounded to one in-memory record per
+registered replica, not a durable scheduler; controller restart discards
+verification and restores all memberships drained, requiring a new session.
+Audit records survive via the existing gateway audit store.
+
+Verification is a bounded functional check, not a throughput benchmark, a
+placement reservation, proof of model quality, or a permanent attestation.
+The operator still reviews actual hardware, model configuration and access
+control, and later observations are subject to existing routing checks. No
+deployment to real hardware is performed by CI.
+
+### V4.15 — Model rollout and canary traffic
+
+1. Register a dedicated profile in the deployment wizard. Use the activation wizard to verify it (exact single advertised model, fresh idle metrics, successful smoke inference), **but do not enable normal routing**.
+2. Keep active, fresh replicas for the exact same served model ID in the same pool on other nodes. The configured minimum-ready baseline count must hold independently of the candidate. Direct engine providers must not share the candidate origin.
+3. Open **Model canary rollout**. An Owner selects the verified profile, reviews thresholds, acknowledges and starts at 5%. Each stage (5/10/25/50%) caps the candidate's prefix share of admitted matching requests. Missing capacity consumes no extra canary allocation; baseline-only routing is used instead. Existing routing limits still apply. No cross-model alias rewrite or request replay.
+4. Compare baseline/canary admitted and successful/error HTTP-header outcomes, caller cancellations, mean successful HTTP header latency, and header outcomes/sec. These are **not** end-to-end inference success, TTFT, or generated tokens/sec. Mixed workload comparisons are observational, not a controlled benchmark. At each stage the Owner must explicitly acknowledge advance: both cohorts need the configured minimum successful observations, elapsed duration, acceptable errors and latency, and all candidate header outcomes settled. Pending baseline headers from a prior stage do not count in the next stage.
+5. Automatic rollback disables candidate admissions on expired window, candidate readiness/model/lifecycle change, routing policy change, maintenance, loss of sufficient healthy baseline, excessive canary errors or latency. Owner may also roll back immediately. Existing HTTP requests/streams may finish; no engine stop, forced cancellation, or automatic retirement.
+6. After a successful 50% stage, **Promote to normal routing** removes the cap and restores ordinary weighted/adaptive selection. Baseline replicas are retained; this does not force 100% traffic to the candidate or replace binaries/models.
+   
+Defaults: 5 successful header observations per cohort, 30 seconds per stage, 5% maximum header error rate, 1.5× mean successful header latency, 30-minute expiry. Configurable within bounded limits. A single latest in-memory run is retained per pool; the controller restarts with drained membership, not an automatically resumed rollout. Admins are read-only; Owners must explicitly acknowledge each action. Management endpoints: GET /rollouts and POST /rollouts/{id}/{start|advance|promote|rollback}; gateway routes under /admin/api/infrastructure/rollouts. Mutations are audited and carry a trusted registered origin and matching run ID (except start). Rollback is allowed even if direct-origin conflict is detected, because it only drains.
+
+
+## V4.16 — Auto scaling and capacity management
+
+The Infrastructure Auto scaling and capacity panel supports time-bounded, Owner-authorized
+routing membership changes for a homogeneous pool of warm engines. It does not provision GPUs,
+start/stop engines, alter routing limits, or auto-apply capacity benchmark recommendations.
+Prepare dedicated, already-running replicas on distinct nodes with finite positive per-replica
+admission limits and exact single-model discovery. Drain standby replicas manually after testing;
+verify that no direct Queen provider or external caller bypasses the fleet. The pool must have
+fresh running/waiting gauges and idle standbys. Choose min/max active counts (at least the cluster
+minimum), separate low/high utilization thresholds, 30–600 second cooldown and 5–120 minute
+window. Enable only after explicit acknowledgement. Admins can observe but cannot mutate.
+
+The controller samples every five seconds and counts an observation round only after every
+member has published a strictly newer sample than in the previous counted round. It computes load
+from the larger of gateway in-flight and observed running requests per active replica, divides
+by effective capacity (sum of configured replica caps capped by pool limit), and observes waiting
+requests. Three successive samples and the cooldown are required for a single resume/drain.
+Scale-out is bounded by actual warm standby and the existing pool cap. Scale-in only removes a
+replica resumed during that window, only when idle, and preserves the minimum and post-removal
+headroom, including the minimum number of remaining replicas satisfying readiness and
+queue/KV pressure gates (ignoring temporary in-flight saturation). Original active replicas are never auto-drained. Existing inference is not cancelled.
+Maintenance, canary, stale/missing metrics, configuration changes, ownership or inventory changes
+suspend automation; expiration or explicit stop preserves current membership. The window and last
+32 transition events are in memory; restart does not restore automation or resume traffic.
+Reauthorize after resolving a suspension. Do not change direct-provider routing during a window;
+exclusive origins are checked at authorization, not continuously by the collector.
+
+Management API: GET /autoscaling and POST /autoscaling/{pool}/{start|stop}. Admin proxy:
+GET /admin/api/infrastructure/autoscaling; Owner POST /admin/api/infrastructure/autoscaling/{pool}/{start|stop}.
+The start draft includes acknowledge and plan (min_replicas, max_replicas, high_percent,
+low_percent, cooldown_seconds, window_minutes); stop includes acknowledge and the current run_id.
+The gateway validates dedicated origins and records an audit attempt before forwarding.
+Each start/stop requires a separate UI acknowledgement tied to the current pool, plan and window.
+Engine running/waiting gauges above 640,000 are treated as invalid and suspend automation.
+Load is a request-slot proxy, not measured GPU utilization, KV cache capacity or token throughput.
+KV pressure gates remain enforced by existing routing policy; no separate GPU utilization scaling trigger is introduced.
+
+## V4.17 — Intelligent workload scheduling (opt-in)
+
+The existing fleet admission path remains unchanged unless a pool is explicitly declared in
+`scheduling_policies`. Example operator config (merge into the existing infrastructure JSON;
+IDs and model names must match configured replicas and their exact advertised model):
+
+```json
+{
+  "scheduling_policies": {
+    "coding": {
+      "tuning": { "queue_limit": 8, "wait_ms": 1500, "interactive_bytes": 8192, "interactive_output_tokens": 512 },
+      "max_memory_ratio": 0.95,
+      "max_kv_ratio": 0.90,
+      "replicas": {
+        "spark": { "model": "qwen/coder", "max_request_bytes": 131072, "max_output_tokens": 8192, "context_tokens": 262144 },
+        "gpu5090": { "model": "qwen/coder", "max_request_bytes": 16384, "max_output_tokens": 2048, "context_tokens": 32768 }
+      }
+    }
+  }
+}
+```
+
+These are illustrative operator-declared envelopes, not a hardware certification or a measurement
+of a specific DGX/RTX installation. Every configured replica in an enabled pool must declare
+its exact model, maximum request bytes, output token cap and context budget. Requests must be
+text chat, contain an explicit positive `max_tokens` or `max_completion_tokens` (not both), and
+request one completion. Unknown request fields, duplicate top-level fields and multimodal
+content are rejected on enabled pools; no request parameters are rewritten. JSON body bytes
+plus requested output tokens are a deliberately conservative **proxy**, not exact tokenization;
+templates/tokenizers and engine-specific behavior still require operator validation. The
+model engine remains authoritative for actual context limits. No embedding or semantic
+coding/reasoning classification in this release.
+
+The scheduler first applies existing readiness, drain, cordon, benchmark, replica/pool admission
+and routing pressure gates, then matches configured workload envelopes. Optional scheduling
+memory/KV thresholds fail closed on missing/stale measurements; zero disables the corresponding
+extra gate. Existing adaptive scoring uses in-flight load, fresh queue/KV, node memory pressure
+and header latency where available. Canary slots require both a workload-compatible candidate
+and an eligible compatible baseline on a different node, and never exceed the existing cap.
+Autoscaling continues to control existing warm membership; the scheduler never starts/stops
+engines or changes routing membership.
+
+Interactive class is server-derived from configured request byte and output budget thresholds;
+others are bulk. No client priority header is trusted. A busy pool queues at most 0–64 requests
+and 10–10,000 ms per configured window, with global bounds of 128 queued requests and 32 MiB
+of retained queued request bodies. Per-class FIFO, three interactive admissions then a waiting
+bulk turn. The selected queue head can wait until capacity becomes available or its deadline;
+there is no cross-model bypass of the head, preemption or retry after an upstream send.
+Cancellation releases queue reservations; a queue-full request gets 429, deadline/ unavailable
+503, unsupported input 400, and a known envelope mismatch 422. In-flight requests retain their
+existing lifetime, including SSE.
+
+The Workload scheduling panel opens on demand: Admins can inspect capability, load, queue
+statistics and the last 32 decisions per pool (model ID, request/output size, class, outcome,
+replica, wait duration and bounded rejection reasons; no prompt text or credentials). Owners
+may apply bounded runtime queue tuning with explicit acknowledgement and current revision,
+only when the queue is empty. Capability/pressure gates remain operator-owned in config.
+Runtime tuning, queues and decision histories are in memory and reset on restart.
+GET /scheduling and PUT /scheduling/{pool} use management credentials; Admin proxy GET and
+Owner-only audited PUT under /admin/api/infrastructure/scheduling. Direct providers bypass the
+fleet scheduler; use managed pools and dedicated engine origins.
+
+Scheduler queue depth is not a new auto-scaling trigger; existing engine telemetry and in-flight
+capacity signals remain unchanged. The generic routing preview remains a base routing preview;
+workload-specific decisions appear in scheduling history.

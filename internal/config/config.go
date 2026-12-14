@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -92,6 +93,9 @@ type Provider struct {
 	APIKey  string `yaml:"api_key" json:"api_key"`
 }
 type Model struct {
+	// Operator-declared deployment metadata, not model discovery or enforcement.
+	ContextWindowTokens int64  `yaml:"context_window_tokens,omitempty" json:"context_window_tokens,omitempty"`
+	Quantization string `yaml:"quantization,omitempty" json:"quantization,omitempty"`
 	Provider            string  `yaml:"provider" json:"provider"`
 	Model               string  `yaml:"model" json:"model"`
 	MaxInputTokens      int64   `yaml:"max_input_tokens" json:"max_input_tokens"`
@@ -363,6 +367,12 @@ func ValidateModel(name string, m Model, providers map[string]Provider) error {
 	}
 	if m.Model == "" || m.MaxInputTokens < 1 || m.MaxOutputTokens < 1 || m.InputUSDPerMillion < 0 || m.OutputUSDPerMillion < 0 || math.IsNaN(m.InputUSDPerMillion) || math.IsNaN(m.OutputUSDPerMillion) || math.IsInf(m.InputUSDPerMillion, 0) || math.IsInf(m.OutputUSDPerMillion, 0) || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
 		return fmt.Errorf("invalid model %s", name)
+	}
+	if m.ContextWindowTokens < 0 || m.ContextWindowTokens > 11000000 ||
+		(m.ContextWindowTokens > 0 && m.MaxInputTokens + m.MaxOutputTokens > m.ContextWindowTokens) ||
+		len(m.Quantization) > 64 || strings.TrimSpace(m.Quantization) != m.Quantization ||
+		strings.IndexFunc(m.Quantization, func(r rune) bool {return !unicode.IsPrint(r)}) >= 0 {
+		return fmt.Errorf("invalid operator-declared model metadata for %s", name)
 	}
 	if m.ThinkingBudget < 0 || m.ThinkingBudget >= m.MaxOutputTokens || m.DefaultMaxTokens < 0 || m.DefaultMaxTokens > m.MaxOutputTokens || (m.ThinkingBudget > 0 && m.Thinking != nil && !*m.Thinking) {
 		return fmt.Errorf("invalid client defaults for model %s", name)

@@ -28,6 +28,12 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	mux.HandleFunc("GET /placement-inventory", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, PlacementInventorySnapshot(c,f))
+	}))
+	mux.HandleFunc("GET /model-inventory", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, f.ModelInventory())
+	}))
 	mux.HandleFunc("GET /readiness", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, a.ProductionReadiness(c,f))
 	}))
@@ -88,6 +94,15 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		if err != nil { http.Error(w, err.Error(), status); return }
 		writeJSON(w, map[string]bool{"accepted":true})
 	}))
+	for _,route:=range []string{"preview","register"} {
+		mux.HandleFunc("POST /deployment-wizard/"+route, authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+			var req DeploymentWizardRequest
+			if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,32<<10),&req)!=nil {http.Error(w,"invalid deployment wizard request",400);return}
+			review,status,err:=ReviewDeployment(c,f,req,route=="register")
+			if err!=nil {http.Error(w,err.Error(),status);return}
+			writeJSON(w,review)
+		}))
+	}
 	mux.HandleFunc("GET /deployment-profiles", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Deployments())
 	}))
@@ -149,6 +164,43 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		status,err:=f.RollbackConfiguration(d)
 		if err!=nil { http.Error(w,err.Error(),status); return }
 		writeJSON(w,map[string]bool{"accepted":true})
+	}))
+	mux.HandleFunc("GET /scheduling",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request){writeJSON(w,f.SchedulingView())}))
+ mux.HandleFunc("PUT /scheduling/{pool}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request){
+  var u SchedulingUpdate
+  if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&u)!=nil{http.Error(w,"invalid scheduling update",400);return}
+  status,err:=f.UpdateScheduling(r.PathValue("pool"),u);if err!=nil{http.Error(w,err.Error(),status);return}
+  writeJSON(w,map[string]bool{"accepted":true})
+ }))
+ mux.HandleFunc("GET /autoscaling",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,f.ScalingView())
+	}))
+	mux.HandleFunc("POST /autoscaling/{pool}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		var req ScalingRequest
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,65536),&req)!=nil {http.Error(w,"invalid scaling request",400);return}
+		v,status,err:=f.ScalingAction(r.PathValue("pool"),r.PathValue("action"),req)
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,v)
+	}))
+	mux.HandleFunc("GET /rollouts",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,f.RolloutView())
+	}))
+	mux.HandleFunc("POST /rollouts/{id}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		var d RolloutRequest
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&d)!=nil {http.Error(w,"invalid rollout request",400);return}
+		v,status,err:=f.RolloutAction(r.PathValue("id"),r.PathValue("action"),d)
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,v)
+	}))
+	mux.HandleFunc("GET /activation", authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,f.ActivationView())
+	}))
+	mux.HandleFunc("POST /activation/{id}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		var req ActivationRequest
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&req)!=nil {http.Error(w,"invalid activation request",400);return}
+		target,status,err:=f.ActivationAction(r.PathValue("id"),r.PathValue("action"),req)
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,target)
 	}))
 	mux.HandleFunc("GET /replicas", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, f.Views())
