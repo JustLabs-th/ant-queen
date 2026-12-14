@@ -129,6 +129,15 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
 	}))
+	mux.HandleFunc("GET /operations",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,a.OperationsView(f))
+	}))
+	mux.HandleFunc("POST /incidents/{id}/acknowledge",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		if r.ContentLength!=0 || len(r.TransferEncoding)!=0 {http.Error(w,"acknowledgement must have no body",400);return}
+		status,err:=a.AcknowledgeIncident(r.PathValue("id"))
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,map[string]bool{"accepted":true})
+	}))
 	mux.HandleFunc("GET /analytics", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w,a.View())
 	}))

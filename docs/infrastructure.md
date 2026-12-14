@@ -274,3 +274,59 @@ cannot invoke these endpoints.
   a production traffic/SLO guarantee, a sustained soak test or a 1M-context test.
 * Latest 16 runs are retained in controller memory; restart clears them.
   No database migration or hardware test is implied by the mocked CI tests.
+
+### V4.6 — Operations and observability
+
+When controller analytics is enabled, Admin → Infrastructure → **Infrastructure
+operations** provides a triage view above the existing node, routing, capacity
+and history panels. No new remote probes, inference requests, providers, DB
+migration or lifecycle automation are required.
+
+* Incident Center deduplicates existing alert transitions by resource, rule and
+  occurrence ID. Two consecutive observed bad samples (one minute sampling)
+  fire an incident; a known clear observation resolves it. Unknown/missing
+  readings do not clear incidents. Acknowledgement is a separate, idempotent
+  Owner-only action, not resolution or suppression. Recurrence gets a new
+  unpredictable ID and is initially unacknowledged. Active incidents appear
+  before the latest 128 resolved occurrences, with severity, timestamps, filter
+  by state/severity/resource/symptom, and fixed advisory runbook checks.
+* Existing node offline/stale, active replica unready, GPU temperature, KV and
+  queue alerts remain. The view additionally detects incomplete node telemetry,
+  device memory pressure (default `analytics.memory_pressure_ratio: 0.95`;
+  ratio in (0,1]), and unavailable independently monitored node engines.
+  Memory pressure uses the existing GB10 unified-host vs discrete peak-GPU
+  pressure computation and requires fresh valid measurements; it is not a
+  model allocation estimate. Configured replica/profile nodes use replica
+  lifecycle-aware health alerts rather than the independent engine rule, to
+  avoid flagging intentional shutdown. Temperatures and thresholds are
+  operator-defined observations, not hardware certification or root causes.
+* If no sample has been taken or it is over two minutes old, display stale
+  analytics explicitly. Stale/missing metrics are unknown, not healthy. Active
+  incidents and acknowledgement timestamps are controller-memory state; the
+  existing optional 24-hour metric history file still persists metric points.
+  Controller restart resets incident state and pool counters. Registering a
+  changed node revision clears that node's obsolete incident/history lineage.
+  Gateway audit records retain the identity, action and incident ID of each
+  acknowledgement attempt. No notification delivery or automatic remediation.
+* Each configured pool records cumulative admitted/rejected counts (pool-cap
+  rejections are a subset) and initial upstream HTTP header outcomes: 2xx,
+  429, other 4xx, 5xx, other statuses, transport failures before headers and
+  caller-context-ended before headers. Counters begin at controller start; an
+  accepted inference can still be in progress before any headers, and
+  reservations can include a synthetic benchmark. A successful HTTP status
+  does **not** establish successful generation, complete SSE delivery or TTFT.
+  No request/response bodies, raw errors, credentials or per-request model
+  labels are captured. Quick and Capacity Benchmark calls bypass this
+  production-routing telemetry.
+* Header latency uses nearest-rank percentiles of the latest 256 successful
+  header observations per configured pool within five minutes: p50 at one
+  sample, p95 at 20 or more. Missing/expired/insufficient observations are null.
+  This is a bounded recent-sample percentile, not a full-traffic SLO or
+  end-to-end output latency. Use V4.5 for synthetic generation timing.
+* Controller API: management-token-only GET `/operations` and bodyless POST
+  `/incidents/{incident_id}/acknowledge`. Acknowledging a resolved incident
+  returns 409; unknown/stale occurrence IDs return 404. Admin API uses
+  `/admin/api/infrastructure` prefix, existing read authorization and
+  Owner/CSRF protection plus audit-before-proxy for acknowledgement. Routing
+  token cannot invoke these endpoints. Older controllers continue serving
+  their existing UI panels; operations displays unavailable.

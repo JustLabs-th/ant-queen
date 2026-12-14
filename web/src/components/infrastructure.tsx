@@ -4,6 +4,7 @@ import { api } from "@/lib/api";
 import { NodeRegistryPanel } from "./node-registry";
 import { EngineManagementPanel } from "./engine-management";
 import { CapacityManagementPanel } from "./capacity-management";
+import { OperationsPanel } from "./operations-management";
 import { RoutingManagementPanel } from "./routing-management";
 
 type GPU = {
@@ -134,6 +135,7 @@ export function InfrastructurePanel({
           {snapshot.nodes.length} nodes online · GPU monitoring
         </p>
       </section>
+      <OperationsPanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
       <EngineManagementPanel
         generation={generation}

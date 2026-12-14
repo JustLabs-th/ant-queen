@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ type AnalyticsConfig struct {
 	TemperatureC float64 `json:"temperature_c,omitempty"`
 	KVRatio float64 `json:"kv_ratio,omitempty"`
 	WaitingRequests float64 `json:"waiting_requests,omitempty"`
+	MemoryPressureRatio float64 `json:"memory_pressure_ratio,omitempty"`
 	Benchmark bool `json:"benchmark,omitempty"`
 	CapacityBenchmark bool `json:"capacity_benchmark,omitempty"`
 }
@@ -34,8 +36,9 @@ func (c *AnalyticsConfig) defaults() error {
 	if c.TemperatureC == 0 { c.TemperatureC = 85 }
 	if c.KVRatio == 0 { c.KVRatio = .9 }
 	if c.WaitingRequests == 0 { c.WaitingRequests = 16 }
+	if c.MemoryPressureRatio == 0 { c.MemoryPressureRatio = .95 }
 	if c.TemperatureC < 1 || c.TemperatureC > 150 || c.KVRatio <= 0 || c.KVRatio > 1 || c.WaitingRequests < 1 || c.WaitingRequests > 100000 ||
-		math.IsNaN(c.TemperatureC) || math.IsNaN(c.KVRatio) || math.IsNaN(c.WaitingRequests) {
+		math.IsNaN(c.TemperatureC) || math.IsNaN(c.KVRatio) || math.IsNaN(c.WaitingRequests) || !validGauge(&c.MemoryPressureRatio,true) || c.MemoryPressureRatio<=0 {
 		return errors.New("invalid analytics thresholds")
 	}
 	return nil
@@ -52,6 +55,8 @@ type Point struct {
 	Status string `json:"status"`
 	CPU *float64 `json:"cpu_pct"`
 	Memory *float64 `json:"memory_pct"`
+	MemoryPressure *float64 `json:"memory_pressure_ratio,omitempty"`
+	MemoryPressureKind string `json:"memory_pressure_kind,omitempty"`
 	GPU *float64 `json:"gpu_pct"`
 	Temperature *float64 `json:"temperature_c"`
 	Running *float64 `json:"running_requests"`
@@ -65,6 +70,11 @@ type Series struct {
 	ID string `json:"id"`
 }
 type Alert struct {
+	IncidentID string `json:"incident_id"`
+	Severity string `json:"severity"`
+	Observation string `json:"observation"`
+	EvaluatedAt time.Time `json:"evaluated_at"`
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
 	Series Series `json:"series"`
 	Rule string `json:"rule"`
 	Message string `json:"message"`
@@ -94,6 +104,8 @@ type Analytics struct {
 	alerts map[string]*alertTrack
 	events []Alert
 	storageError string
+	lastSampleAt time.Time
+	replicaNodes map[string]bool
 	benchmarks []Benchmark
 	capacityRuns []CapacityRun
 	benchmarkRunning bool
@@ -102,13 +114,13 @@ type Analytics struct {
 func seriesKey(kind,id string) string { return kind+"/"+id }
 
 func NewAnalytics(c Config, registries ...*NodeRegistry) (*Analytics,error) {
-	a := &Analytics{series:map[string]Series{},managed:map[string]string{},points:map[string][]Point{},alerts:map[string]*alertTrack{},events:[]Alert{},benchmarks:[]Benchmark{}}
+	a := &Analytics{series:map[string]Series{},managed:map[string]string{},points:map[string][]Point{},alerts:map[string]*alertTrack{},events:[]Alert{},benchmarks:[]Benchmark{},replicaNodes:map[string]bool{}}
 	if c.Analytics == nil { return a,nil }
 	cfg := *c.Analytics
 	if err:=cfg.defaults(); err!=nil { return nil,err }
 	a.config=&cfg
 	for _, n:=range c.Nodes { a.series[seriesKey("node",n.ID)]=Series{Kind:"node",ID:n.ID} }
-	for _, r:=range allReplicaSpecs(c) { a.series[seriesKey("replica",r.ID)]=Series{Kind:"replica",ID:r.ID} }
+	for _, r:=range allReplicaSpecs(c) { a.series[seriesKey("replica",r.ID)]=Series{Kind:"replica",ID:r.ID}; a.replicaNodes[r.Node]=true }
 	if len(registries)>0 { a.syncManaged(registries[0].Samples()) }
 	if cfg.HistoryPath != "" {
 		if err:=a.load(); err!=nil { return nil,fmt.Errorf("load analytics history: %w",err) }
@@ -198,6 +210,8 @@ func (a *Analytics) record(now time.Time,nodes []Sample,replicas []ReplicaView) 
 	if a.config==nil { return }
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !now.After(a.lastSampleAt) { return }
+	a.lastSampleAt=now
 	a.syncManaged(nodes)
 	for _,n:=range nodes {
 		p:=Point{At:now,Status:n.Status}
@@ -210,9 +224,20 @@ func (a *Analytics) record(now time.Time,nodes []Sample,replicas []ReplicaView) 
 			for _,g:=range n.GPUs { p.GPU=maxMetric(p.GPU,g.Utilization); p.Temperature=maxMetric(p.Temperature,g.Temperature) }
 			if n.Engine!=nil && n.Engine.Status=="ready" { p.Running,p.Waiting,p.KV,p.Generated=n.Engine.Running,n.Engine.Waiting,n.Engine.KVCache,n.Engine.GeneratedTokens }
 		}
+		pressure,known:=pressureOf(n,now)
+		if known {p.MemoryPressure=&pressure.Ratio;p.MemoryPressureKind=pressure.Kind}
 		a.appendPoint("node",n.ID,p)
 		a.evaluate("node",n.ID,"node_unavailable","Node offline or stale",n.Status!="pending",n.Status=="offline"||n.Status=="stale",now)
-		a.evaluate("node",n.ID,"gpu_temperature","GPU temperature exceeds threshold",p.Temperature!=nil,p.Temperature!=nil && *p.Temperature>=a.config.TemperatureC,now)
+		a.evaluate("node",n.ID,"gpu_temperature","GPU temperature exceeds threshold",validGauge(p.Temperature,false),validGauge(p.Temperature,false) && *p.Temperature>=a.config.TemperatureC,now)
+		// Hardware telemetry degradation is distinct from an offline host.
+		a.evaluate("node",n.ID,"telemetry_degraded","Node telemetry is incomplete",n.Status=="online"||n.Status=="degraded",n.Status=="degraded",now)
+		a.evaluate("node",n.ID,"memory_pressure","Node memory pressure exceeds threshold",known,known && pressure.Ratio>=a.config.MemoryPressureRatio,now)
+		// A configured replica already has lifecycle-aware health alerts. Do
+		// not double-report its intentional engine stop as a node incident.
+		if !a.replicaNodes[n.ID] {
+			engineKnown:=n.Engine!=nil && n.Status=="online" && (n.Engine.Status=="ready"||n.Engine.Status=="unavailable")
+			a.evaluate("node",n.ID,"node_engine_unavailable","Monitored engine is unavailable",engineKnown,engineKnown && n.Engine.Status=="unavailable",now)
+		}
 	}
 	seenReplicas:=map[string]bool{}
 	for _,r:=range replicas {
@@ -224,8 +249,8 @@ func (a *Analytics) record(now time.Time,nodes []Sample,replicas []ReplicaView) 
 		a.evaluate("replica",r.ID,"replica_unready","Active replica is not ready",true,r.State=="active" && !r.Ready,now)
 		// Intentional drain/stop resolves load alerts; absent observations on active engines do not.
 		active:=r.State=="active"
-		a.evaluate("replica",r.ID,"kv_pressure","KV cache exceeds threshold",!active||p.KV!=nil,active&&p.KV!=nil&&*p.KV>=a.config.KVRatio,now)
-		a.evaluate("replica",r.ID,"queue_pressure","Waiting requests exceed threshold",!active||p.Waiting!=nil,active&&p.Waiting!=nil&&*p.Waiting>=a.config.WaitingRequests,now)
+		a.evaluate("replica",r.ID,"kv_pressure","KV cache exceeds threshold",!active||validGauge(p.KV,true),active&&validGauge(p.KV,true)&&*p.KV>=a.config.KVRatio,now)
+		a.evaluate("replica",r.ID,"queue_pressure","Waiting requests exceed threshold",!active||validGauge(p.Waiting,false),active&&validGauge(p.Waiting,false)&&*p.Waiting>=a.config.WaitingRequests,now)
 	}
 	for _,series:=range a.series {
 		if series.Kind!="replica" || seenReplicas[series.ID] { continue }
@@ -249,12 +274,20 @@ func (a *Analytics) evaluate(kind,id,rule,message string,known,bad bool,now time
 	if !ok { return }
 	t:=a.alerts[k]
 	if t==nil { t=&alertTrack{}; a.alerts[k]=t }
+	if t.alert.State=="firing" {
+		t.alert.EvaluatedAt=now
+		switch {
+		case !known:t.alert.Observation="unknown"
+		case bad:t.alert.Observation="breaching"
+		default:t.alert.Observation="cleared"
+		}
+	}
 	if !known { t.bad=0; return }
 	if bad {
-		t.bad++
+		if t.bad<2 {t.bad++}
 		if t.alert.State=="firing" { t.alert.Updated=now; return }
 		if t.bad>=2 {
-			t.alert=Alert{Series:s,Rule:rule,Message:message,State:"firing",Since:now,Updated:now}
+			t.alert=Alert{IncidentID:rand.Text(),Severity:incidentSeverity(rule),Observation:"breaching",EvaluatedAt:now,Series:s,Rule:rule,Message:message,State:"firing",Since:now,Updated:now}
 		}
 		return
 	}

@@ -345,6 +345,14 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 	defer f.release(r)
 	f.mu.Lock(); epoch:=r.epoch; f.mu.Unlock()
 	started:=time.Now()
+	// A reverse proxy may receive successful headers and later fail during
+	// streaming. Count only the initial HTTP header/transport outcome once.
+	observed:=false
+	recordOutcome:=func(status int,callerEnded bool) {
+		if observed {return}
+		observed=true
+		f.recordRouteOutcome(pool,status,callerEnded,time.Since(started),time.Now())
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Minute)
 	defer cancel()
 	up := req.Clone(ctx)
@@ -365,6 +373,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
+			recordOutcome(res.StatusCode,false)
 			if res.StatusCode>=200 && res.StatusCode<300 { f.recordHeaderLatency(r,epoch,in.Model,stream,time.Since(started),time.Now()) }
 			if res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504 {
 				f.unhealthy(r)
@@ -372,6 +381,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			recordOutcome(0,req.Context().Err()!=nil)
 			f.unhealthy(r)
 			// A connection error may have executed inference. Queen does not retry
 			// HTTP 500; returning a retryable 502 here could duplicate generation.

@@ -36,7 +36,7 @@ func ValidateRoutingPolicy(p RoutingPolicy) error {
 type latencyKey struct { Model string; Stream bool }
 type latencySample struct { MS float64; Count uint64; At time.Time }
 type nodeRoutingPressure struct { Ratio float64; Kind string; At time.Time }
-type poolRoutingStats struct { Admitted,Rejected,CapacityRejected uint64; LastReplica string }
+type poolRoutingStats struct { Admitted,Rejected,CapacityRejected uint64; LastReplica string; Headers poolHeaderStats }
 type RoutingCandidate struct {
 	ID string `json:"id"`
 	Node string `json:"node"`
