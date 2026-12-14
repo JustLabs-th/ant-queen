@@ -36,8 +36,8 @@ func TestPlacementPlannerReadOnly(t *testing.T) {
 	ctx:=context.Background()
 	m:=config.Model{Provider:"mock",Model:"local-coder",ContextWindowTokens:16384,MaxInputTokens:8192,MaxOutputTokens:1024,Quantization:"FP8"}
 	if err:=f.rt.Store.SetModel(ctx,"planning-model",m);err!=nil {t.Fatal(err)}
-	call:=func(method,path,body string,owner bool,want int) []byte{
-		t.Helper();status,b,_:=f.call(method,"/admin/api/infrastructure/"+path,"",body,owner)
+	call:=func(method,path,body string,sameOrigin bool,want int) []byte{
+		t.Helper();status,b,_:=f.call(method,"/admin/api/infrastructure/"+path,"",body,sameOrigin)
 		if status!=want || strings.Contains(string(b),management) || strings.Contains(string(b),controller.URL) {t.Fatalf("%s %s got %d want %d: %s",method,path,status,want,b)}
 		return b
 	}
@@ -46,8 +46,9 @@ func TestPlacementPlannerReadOnly(t *testing.T) {
 	draft:=`{"alias":"planning-model","engine":"vllm","prompt_tokens":8192,"output_tokens":1024,"concurrency":2,"weights_mib":4096,"runtime_mib":1024,"reserve_percent":10,"kv_mode":"manual","kv_bytes_per_token":131072}`
 	call("POST","placement-plan",strings.Replace(draft,"planning-model","missing",1),true,404)
 	call("POST","placement-plan",strings.Replace(draft,"{","{\"url\":\"http://bad\",",1),true,400)
+	call("POST","placement-plan",draft,false,403)
 	if reads.Load()!=0 {t.Fatal("invalid draft made a controller call")}
-	b=call("POST","placement-plan",draft,false,200)
+	b=call("POST","placement-plan",draft,true,200)
 	var report infrastructure.PlacementReport
 	if json.Unmarshal(b,&report)!=nil || report.Top==nil || report.Top.Node!="gpu" || report.Estimate.RequiredMiB!=7424 || report.Model.Quantization!="FP8" {t.Fatalf("wrong report %s",b)}
 	offline.Store(true)
