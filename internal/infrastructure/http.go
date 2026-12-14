@@ -129,6 +129,33 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
 	}))
+	mux.HandleFunc("GET /maintenance",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
+		writeJSON(w,f.MaintenanceView())
+	}))
+	mux.HandleFunc("POST /maintenance",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		var p MaintenancePlan
+		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&p)!=nil || ValidateMaintenancePlan(p)!=nil {http.Error(w,"invalid maintenance plan",400);return}
+		if f==nil {http.Error(w,"maintenance disabled",409);return}
+		v,status,err:=f.CreateMaintenance(p)
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		writeJSON(w,v)
+	}))
+	mux.HandleFunc("POST /maintenance/{id}/steps/{replica}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		if r.ContentLength!=0 || len(r.TransferEncoding)!=0 {http.Error(w,"maintenance step must have no body",400);return}
+		if f==nil {http.Error(w,"maintenance disabled",409);return}
+		status,err:=f.MaintenanceAction(r.PathValue("id"),r.PathValue("replica"),r.PathValue("action"))
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		w.Header().Set("Content-Type","application/json");w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted":true})
+	}))
+	mux.HandleFunc("POST /maintenance/{id}/cancel",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
+		if r.ContentLength!=0 || len(r.TransferEncoding)!=0 {http.Error(w,"maintenance cancellation must have no body",400);return}
+		if f==nil {http.Error(w,"maintenance disabled",409);return}
+		status,err:=f.CancelMaintenance(r.PathValue("id"))
+		if err!=nil {http.Error(w,err.Error(),status);return}
+		w.Header().Set("Content-Type","application/json");w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted":true})
+	}))
 	mux.HandleFunc("GET /operations",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
 		writeJSON(w,a.OperationsView(f))
 	}))

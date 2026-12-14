@@ -43,6 +43,7 @@ func (f *Fleet) reserveBenchmark(id string) (*replica,error) { return f.reserveB
 func (f *Fleet) reserveBenchmarkSlots(id string,slots int,plan *CapacityPlan) (*replica,error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.maintenanceLocked() {return nil,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first")}
 	for _,r:=range f.replicas {
 		if r.view.ID!=id || !r.visible() { continue }
 		v:=&r.view

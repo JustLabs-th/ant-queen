@@ -148,6 +148,7 @@ func (f *Fleet) SetDeployment(id string,registered bool) (int,error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.deploymentPath=="" { return 409,errors.New("deployment registry disabled") }
+	if f.maintenanceLocked() {return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first")}
 	for _,r:=range f.replicas {
 		if !r.profile || r.spec.ID!=id { continue }
 		if r.registered==registered { return 200,nil }

@@ -161,6 +161,7 @@ type Fleet struct {
 	routingStats map[string]*poolRoutingStats
 	nodePressure map[string]nodeRoutingPressure
 	seq      uint64
+	maintenanceRuns []*MaintenanceRun
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -403,6 +404,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.maintenanceLocked() { return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first") }
 	var r *replica
 	for _, candidate := range f.replicas {
 		if candidate.view.ID == id && candidate.visible() {
@@ -413,6 +415,11 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
+	return f.actionLocked(r,action)
+}
+
+// Shared legacy and maintenance transition. Caller holds f.mu and has checked ownership.
+func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
 	v := &r.view
 	if f.cordoned[v.Node] && (action == "resume" || action == "start" || action == "restart") { return 409, errors.New("node is cordoned for maintenance") }
 	switch action {
@@ -487,6 +494,9 @@ func (f *Fleet) lifecycle(r *replica, action, script string) {
 			}
 		}
 	}
+	// For supervised restart, check alternate capacity and cancellation once
+	// more after the two fresh idle probes, just before committing the stop.
+	if msg=="" && action=="restart" { msg=f.maintenanceLifecycleGuard(r) }
 	if msg == "" && f.run(ctx, r.node, script) != nil {
 		msg = "lifecycle script failed or timed out; inspect the node"
 	}

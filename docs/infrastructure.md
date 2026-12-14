@@ -330,3 +330,72 @@ migration or lifecycle automation are required.
   Owner/CSRF protection plus audit-before-proxy for acknowledgement. Routing
   token cannot invoke these endpoints. Older controllers continue serving
   their existing UI panels; operations displays unavailable.
+
+### V4.7 — Supervised maintenance and recovery
+
+Opt in with `cluster_management.rolling_maintenance: true` (see
+`configs/infrastructure.maintenance.example.json`). The default is disabled.
+Existing manual lifecycle, routing, history and benchmark endpoints keep
+their previous behavior outside a maintenance step.
+
+From Admin → Infrastructure → **Maintenance & recovery**, an Owner selects and
+orders up to 16 registered replicas, sets a relative 5–120 minute window
+starting when created, a 15–900 second drain/idle timeout, and a 30–900 second
+post-lifecycle readiness timeout. Creation checks current eligibility but does
+not drain or execute any scripts. This is a supervised rolling workflow, not
+a scheduler or unattended automatic remediation.
+
+1. Confirm **drain** for the current replica. Recheck active state, fresh
+   discovery, known request gauges, configured stop/start scripts, no
+   benchmark/cordon, pool capacity, and at least `min_ready_replicas` eligible
+   replicas on other nodes in the same pool for every exact advertised model.
+   Admission to the target stops atomically. Existing SSE requests complete.
+   Wait for zero Queen admissions and a new, post-drain engine idle observation.
+2. Confirm **restart** separately. Gateway checks the current provider catalog
+   for a dedicated engine origin at **both** confirmations, including after
+   the drain; matching direct providers block the action. Controller repeats
+   readiness, model set, idle and alternative checks. The existing lifecycle
+   service performs two live idle checks before running only the
+   operator-configured stop/start executables. Immediately before stop, it
+   checks the maintenance window, cancellation and alternate capacity again.
+3. After both scripts succeed, require two distinct fresh, idle health and
+   discovery observations with the exact pre-restart model set, and applicable
+   queue/KV gates. Only then resume the replica. The next target remains
+   pending until an Owner confirms its drain. No additional generation probes
+   or arbitrary commands are sent.
+4. On failure, timeout or cancellation, stop advancing. A drained target stays
+   drained for explicit recovery using existing controls; no forced cancellation
+   of customer requests and no script rollback is claimed. Cancel during a
+   committed restart waits for the bounded existing lifecycle to end and
+   prevents automatic resume. Window expiry blocks new steps; a committed
+   stop/start pair can finish beyond the window rather than interrupt recovery.
+   After failure, inspect actual engine state/logs, repair using approved
+   lifecycle scripts, verify fresh readiness/model discovery and explicitly
+   resume when safe.
+
+Only one window may be active. While its current step is draining, awaiting
+restart, restarting or verifying, Fleet rejects competing manual replica/node
+actions, membership changes, policy changes and benchmark reservations globally;
+normal inference is unaffected except the drained target. Between steps the
+lock is released and every next confirmation revalidates current conditions.
+These checks cannot guarantee zero downtime if other hardware fails, external
+clients bypass Queen, a direct provider is changed after confirmation, or
+operator scripts affect additional engines; use dedicated origins and
+single-replica scripts, maintenance windows and independent operational checks.
+
+The latest 16 windows and their step outcomes stay in controller memory; a
+controller restart does not replay commands or restore active admissions.
+Gateway audit logs record attempts against window/replica IDs (creation target
+is fleet). No schema migration, remote scheduler or live hardware validation
+is included.
+
+Management API: GET /maintenance, strict JSON POST /maintenance,
+bodyless POST /maintenance/{id}/steps/{replica}/drain,
+POST /maintenance/{id}/steps/{replica}/restart and
+POST /maintenance/{id}/cancel. Gateway prefix /admin/api/infrastructure,
+existing read authorization, Owner/CSRF and audit-before-proxy for writes.
+Routing credentials are not accepted. Example creation body:
+
+```json
+{"replicas":["coding-spark","coding-5090"],"window_minutes":30,"drain_timeout_seconds":120,"ready_timeout_seconds":180}
+```

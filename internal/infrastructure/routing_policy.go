@@ -66,6 +66,7 @@ func (f *Fleet) initRouting(c Config) error {
 func (f *Fleet) SetRoutingPolicy(pool string,update RoutingPolicyUpdate) (int,error) {
 	if !nodeID.MatchString(pool) || ValidateRoutingPolicy(update.Policy)!=nil || len(update.Revision)!=64 {return 400,errors.New("invalid routing policy update")}
 	f.mu.Lock();defer f.mu.Unlock()
+	if f.maintenanceLocked() {return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first")}
 	old,ok:=f.policies[pool]
 	if !ok {return 404,errors.New("unknown pool")}
 	if f.routingPath=="" {return 409,errors.New("routing policy editing is disabled; configure routing_policy_path")}

@@ -12,6 +12,7 @@ import (
 type ClusterConfig struct {
 	MinReadyReplicas int  `json:"min_ready_replicas,omitempty"`
 	Diagnostics      bool `json:"diagnostics,omitempty"`
+	RollingMaintenance bool `json:"rolling_maintenance,omitempty"`
 }
 
 func validateCluster(c Config) error {
@@ -111,6 +112,7 @@ func (f *Fleet) NodeAction(id, action string) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.cluster == nil { return 409, errors.New("cluster management is disabled") }
+	if f.maintenanceLocked() { return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first") }
 	found := false
 	for _, n := range f.nodes { if n.ID == id { found = true; break } }
 	if !found { return 404, errors.New("node not found") }

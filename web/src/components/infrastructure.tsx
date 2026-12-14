@@ -4,6 +4,7 @@ import { api } from "@/lib/api";
 import { NodeRegistryPanel } from "./node-registry";
 import { EngineManagementPanel } from "./engine-management";
 import { CapacityManagementPanel } from "./capacity-management";
+import { MaintenancePanel } from "./maintenance-management";
 import { OperationsPanel } from "./operations-management";
 import { RoutingManagementPanel } from "./routing-management";
 
@@ -136,6 +137,7 @@ export function InfrastructurePanel({
         </p>
       </section>
       <OperationsPanel generation={generation} owner={owner} />
+      <MaintenancePanel generation={generation} owner={owner} />
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot.nodes} />
       <EngineManagementPanel
         generation={generation}
