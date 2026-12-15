@@ -29,6 +29,8 @@ type Trace = {
   model: string;
   request_bytes: number;
   output_tokens: number;
+  input_tokens?: number;
+  reference_context_limit?: number;
   class: string;
   outcome: string;
   selected?: string;
@@ -42,6 +44,12 @@ type Pool = {
   max_memory_ratio: number;
   max_kv_ratio: number;
   queued: number;
+  tokenizing?: number;
+  token_admission?: {
+    reference_replica: string;
+    same_tokenizer_and_template: boolean;
+    timeout_ms: number;
+  };
   admitted: number;
   rejected: number;
   timed_out: number;
@@ -134,7 +142,18 @@ function SchedulingControls({ owner }: { owner: boolean }) {
     setNotice("");
   }
   async function apply() {
-    if (!owner || !pool || !draft || !valid || stale || pool.queued !== 0 || !ack || busy) return;
+    if (
+      !owner ||
+      !pool ||
+      !draft ||
+      !valid ||
+      stale ||
+      pool.queued !== 0 ||
+      (pool.tokenizing ?? 0) > 0 ||
+      !ack ||
+      busy
+    )
+      return;
     setBusy(true);
     setAck(false);
     setError("");
@@ -161,8 +180,8 @@ function SchedulingControls({ owner }: { owner: boolean }) {
   return (
     <>
       <p>
-        Text-only scheduling requires an explicit output budget. Context estimates use request
-        bytes, not exact tokenizer counts. Capability and pressure limits are operator
+        Text-only scheduling requires an explicit output budget. Context is measured in token-aware
+        pools; other pools use request bytes as a proxy. Capability and pressure limits are operator
         configuration; queue tuning is runtime-only and resets on restart.
       </p>
       {!owner && (
@@ -208,6 +227,15 @@ function SchedulingControls({ owner }: { owner: boolean }) {
             Current queue: {pool.tuning.queue_limit} slots · {pool.tuning.wait_ms} ms deadline. Up
             to three interactive requests before one waiting bulk request.
           </p>
+          {pool.token_admission ? (
+            <p>
+              Token-aware context · reference {pool.token_admission.reference_replica} ·{" "}
+              {pool.tokenizing ?? 0} tokenizing · {pool.token_admission.timeout_ms} ms timeout.
+              Plain text only; unavailable tokenizer rejects requests.
+            </p>
+          ) : (
+            <p>Context uses the legacy request-byte proxy.</p>
+          )}
           <table>
             <thead>
               <tr>
@@ -267,7 +295,9 @@ function SchedulingControls({ owner }: { owner: boolean }) {
                     ))}
                   </fieldset>
                   {stale && <p>Policy changed. Reload before applying.</p>}
-                  {pool.queued > 0 && <p>Wait for the queue to empty before applying tuning.</p>}
+                  {(pool.queued > 0 || (pool.tokenizing ?? 0) > 0) && (
+                    <p>Wait for the queue and tokenizer to be idle before applying tuning.</p>
+                  )}
                   <label>
                     <input
                       type="checkbox"
@@ -279,7 +309,14 @@ function SchedulingControls({ owner }: { owner: boolean }) {
                   </label>
                   <button
                     type="button"
-                    disabled={busy || !valid || stale || !ack || pool.queued !== 0}
+                    disabled={
+                      busy ||
+                      !valid ||
+                      stale ||
+                      !ack ||
+                      pool.queued !== 0 ||
+                      (pool.tokenizing ?? 0) > 0
+                    }
                     onClick={() => void apply()}
                   >
                     Apply queue tuning
@@ -301,6 +338,8 @@ function SchedulingControls({ owner }: { owner: boolean }) {
                 </p>
                 <p>
                   {t.model} · {t.request_bytes} bytes · {t.output_tokens} output tokens
+                  {t.input_tokens !== undefined &&
+                    ` · ${t.input_tokens} measured input tokens · ${t.input_tokens + t.output_tokens} total / ${t.reference_context_limit} reference limit`}
                   {t.reasons.length > 0 ? " · " + t.reasons.join("; ") : ""}
                 </p>
               </div>

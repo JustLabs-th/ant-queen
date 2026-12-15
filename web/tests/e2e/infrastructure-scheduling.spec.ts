@@ -35,6 +35,12 @@ for (const owner of [true, false]) {
                 max_memory_ratio: 0.9,
                 max_kv_ratio: 0,
                 queued: 0,
+                tokenizing: 0,
+                token_admission: {
+                  reference_replica: "gpu",
+                  same_tokenizer_and_template: true,
+                  timeout_ms: 2000,
+                },
                 admitted: 2,
                 rejected: 0,
                 timed_out: 0,
@@ -61,6 +67,8 @@ for (const owner of [true, false]) {
                     model: "model",
                     request_bytes: 100,
                     output_tokens: 20,
+                    input_tokens: 50,
+                    reference_context_limit: 8192,
                     class: "interactive",
                     outcome: "admitted",
                     selected: "gpu",
@@ -104,6 +112,8 @@ for (const owner of [true, false]) {
         .getByRole("combobox", { name: "Scheduling pool", exact: true })
         .selectOption("coding");
       await expect(panel.getByText(/interactive · admitted · gpu/)).toBeVisible();
+      await expect(panel.getByText(/Token-aware context · reference gpu/)).toBeVisible();
+      await expect(panel.getByText(/50 measured input tokens · 70 total/)).toBeVisible();
       const apply = panel.getByRole("button", { name: "Apply queue tuning" });
       if (!owner) {
         await expect(panel.getByText(/Admin observation only/)).toBeVisible();

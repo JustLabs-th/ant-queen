@@ -998,3 +998,59 @@ capabilities; unsupported prefix metrics remain unknown and never grant
 a cache preference. This change does not enable, flush, resize or move engine
 KV caches, change context sizing, cache responses, or implement session affinity.
 Actual cache behavior and throughput must be measured on target hardware.
+
+### V4.20 — Token-aware admission and context management
+
+Opt in per existing scheduling pool with an operator-owned policy field:
+
+```json
+"token_admission": {
+  "reference_replica": "gpu-0",
+  "same_tokenizer_and_template": true,
+  "timeout_ms": 2000
+}
+```
+
+The reference must be a fixed, configured active vLLM replica. All configured
+members (including deployment profiles) must use vLLM and declare the same
+exact model. The operator must verify identical tokenizer revision, chat
+template and rendering configuration on all members and use dedicated trusted
+engine origins: the request text is sent once to the named reference for
+counting, and the unchanged original request is sent to the selected replica
+only after admission. No fan-out or fallback tokenization origin is used.
+The tokenizer request carries engine credentials only, no client credentials.
+
+The optional vLLM chat POST /tokenize contract receives model, messages,
+add_generation_prompt=true and add_special_tokens=false. The response
+must contain a positive count, matching token ID array and max_model_len.
+See https://docs.vllm.ai/en/v0.15.0/api/vllm/entrypoints/serve/tokenize/protocol/
+and https://docs.vllm.ai/en/v0.23.0/api/vllm/entrypoints/serve/tokenize/serving/.
+Only plain string messages with system/developer/user/assistant roles are
+supported in this initial strict mode. Tools, tool choice, response-format,
+reasoning effort, message extensions and multimodal inputs are rejected rather
+than estimated ambiguously. Pools without token_admission retain the existing
+byte-based proxy and broader legacy scheduler contract.
+
+Measured input + requested output must fit both the operator-declared
+replica context and reference-reported model context limit. Independent
+request-byte and output ceilings remain; the reference-byte ceiling also
+bounds the preflight. The reference's smaller context may conservatively
+limit other replicas. The system does not truncate, summarize, rewrite
+messages, or infer memory capacity. The existing pressure, drain, exact model,
+rollout and scheduler gates remain. The reference probe uses a real in-flight
+slot, waits for no existing queue to avoid taking its capacity, and cannot
+target a running canary candidate. A drain or lifecycle change during the
+probe aborts admission after releasing the slot. A single preflight per pool
+and at most four globally are allowed; timeout 100–4000 ms; response 16 MiB max.
+Busy preflight or queue returns 429; unavailable, invalid or stale tokenizer
+returns 503; unsupported input 400; over-budget 422. No silent byte fallback
+in token-aware pools. Queue deadline starts after preflight; decision elapsed
+time includes it. Queue class remains byte/output-based. Live policy tuning
+is rejected while a probe or queue is active.
+
+Admin scheduling view shows the reference, active probe count, measured input
+tokens and reference limit in bounded metadata-only traces (no prompt, token
+IDs or tokenizer responses retained). Native tokenizer availability and
+equivalence require operator verification on the actual engine/model versions.
+Existing direct providers and performance benchmark behavior are unchanged
+(the synthetic benchmark remains subject to its conservative byte proxy).

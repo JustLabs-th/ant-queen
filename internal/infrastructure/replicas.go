@@ -173,6 +173,7 @@ type Fleet struct {
 	scaling map[string]*ScalingRun
  scheduler map[string]*schedulingPool
  schedulerQueued,schedulerBytes int
+ tokenizing int
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -330,6 +331,9 @@ func (f *Fleet) admit(pool, model string) *replica {
 func (f *Fleet) release(r *replica) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.releaseLocked(r)
+}
+func (f *Fleet) releaseLocked(r *replica) {
 	r.view.InFlight--
 	if f.cordoned[r.view.Node] && r.view.InFlight == 0 { clearIdleObservation(r) }
 	if r.view.State == "draining" && r.view.InFlight == 0 {
