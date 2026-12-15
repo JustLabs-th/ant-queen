@@ -64,6 +64,9 @@ type CapacityTarget struct {
 	Reason string `json:"reason,omitempty"`
 	definition string
 	epoch uint64
+	schedulerConfigured bool
+	schedulerCapability *WorkloadCapability
+	schedulerTuning SchedulingTuning
 }
 type CapacityStage struct {
 	Concurrency int `json:"concurrency"`
@@ -115,6 +118,9 @@ type CapacityView struct {
 	Targets []CapacityTarget `json:"targets"`
 	Runs []CapacityRun `json:"runs"`
 	Recommendations []CapacityRecommendation `json:"recommendations"`
+	Profiles []PerformanceProfile `json:"profiles"`
+	Performance []PerformanceMeasurement `json:"performance"`
+	Comparisons []PerformanceComparison `json:"comparisons"`
 }
 
 func (f *Fleet) capacityTargets() []CapacityTarget {
@@ -132,7 +138,9 @@ func (f *Fleet) capacityTargetsLocked(now time.Time) []CapacityTarget {
 			AvailableSlots:r.spec.BenchmarkMaxConcurrency,definition:r.definition,epoch:r.epoch}
 		if limit:=f.replicaTuning(r).MaxInFlight;limit>0 { t.AvailableSlots=min(t.AvailableSlots,limit) }
 		if p:=f.policy(v.Pool);p.MaxInFlight>0 {t.AvailableSlots=min(t.AvailableSlots,max(0,p.MaxInFlight-f.poolInFlight(v.Pool)))}
+		if scheduler:=f.scheduler[v.Pool];scheduler!=nil{t.schedulerConfigured=true;t.schedulerTuning=scheduler.policy.Tuning;if cap,ok:=scheduler.policy.Replicas[v.ID];ok{t.schedulerCapability=&cap}}
 		t.Reason=f.replicaRoutingReason(r,now)
+		if t.Reason=="" {t.Reason=f.performanceGuardLocked(r,nil,now)}
 		if t.Reason=="" && (v.InFlight!=0 || !v.Capabilities.Idle || !v.Metrics.Idle()) {t.Reason="replica must be idle with observed request gauges"}
 		if t.Reason=="" && !exactModel(v.Models,t.Model) {t.Reason="benchmark model not advertised"}
 		if t.Reason=="" && t.AvailableSlots==0 {t.Reason="pool capacity reached"}
@@ -146,10 +154,10 @@ func (a *Analytics) CapacityView(f *Fleet) CapacityView {
 	a.mu.Lock();defer a.mu.Unlock()
 	now:=time.Now()
 	v:=CapacityView{Enabled:a.config!=nil && a.config.Benchmark && a.config.CapacityBenchmark,Running:a.benchmarkRunning,
-		Targets:[]CapacityTarget{},Runs:append([]CapacityRun{},a.capacityRuns...),Recommendations:[]CapacityRecommendation{}}
+		Targets:[]CapacityTarget{},Runs:append([]CapacityRun{},a.capacityRuns...),Recommendations:[]CapacityRecommendation{},Profiles:performanceProfiles(),Performance:[]PerformanceMeasurement{},Comparisons:[]PerformanceComparison{}}
 	if left:=time.Minute-now.Sub(a.lastBenchmark);left>0 {v.CooldownSeconds=int(math.Ceil(left.Seconds()))}
 	if f!=nil {v.Targets=f.capacityTargets()}
-	if v.Enabled {v.Recommendations=capacityRecommendations(v.Runs,v.Targets,now)}
+	if v.Enabled {v.Recommendations=capacityRecommendations(v.Runs,v.Targets,now);v.Performance,v.Comparisons=performanceReport(v.Runs,v.Targets,now)}
 	return v
 }
 func capacityStages(maximum int) []int {
@@ -191,11 +199,12 @@ func (a *Analytics) StartCapacityBenchmark(f *Fleet,id string,p CapacityPlan) er
 // Check again immediately before committing each wave. The reservation already
 // counts all planned slots in Fleet admission; drain blocks future waves and
 // waits for every request in the committed wave to finish normally.
-func (f *Fleet) capacityWaveAllowed(r *replica,m engines.Metrics) bool {
+func (f *Fleet) capacityWaveAllowed(r *replica,m engines.Metrics,plan CapacityPlan) bool {
 	f.mu.Lock();defer f.mu.Unlock()
 	v:=r.view
 	if !r.visible() || v.State!="active" || !v.Benchmarking || f.cordoned[v.Node] ||
 		!ready(v,time.Now()) || !exactModel(v.Models,r.spec.BenchmarkModel) || !m.Idle() || r.benchmarkSlots<1 {return false}
+	if f.performanceGuardLocked(r,&plan,time.Now())!="" {return false}
 	p:=f.policy(v.Pool)
 	if p.MaxInFlight>0 && f.poolInFlight(v.Pool)>p.MaxInFlight {return false}
 	if limit:=f.replicaTuning(r).MaxInFlight;limit>0 && r.benchmarkSlots>limit {return false}
@@ -260,7 +269,7 @@ func (a *Analytics) runCapacityBenchmark(f *Fleet,r *replica,run CapacityRun) {
 				run.State="interrupted";run.StopReason="benchmark interrupted or replica draining";break
 			}
 			m,err:=r.adapter.Metrics(ctx)
-			if err!=nil || !f.capacityWaveAllowed(r,m) {
+			if err!=nil || !f.capacityWaveAllowed(r,m,run.Plan) {
 				run.State="interrupted";run.StopReason="idle, health or routing capacity check failed; no further waves sent";break
 			}
 			start:=time.Now()

@@ -17,6 +17,8 @@ type Metrics struct {
 	GeneratedTokens *float64 `json:"generated_tokens_total"`
 	// Additional outstanding work (e.g. older vLLM swapped requests or TensorFold HTTP admissions).
 	outstanding *float64
+	// Optional immutable vLLM counter pairs; labels are hashed and never exported.
+	prefix *prefixMetricSet
 }
 
 func (m Metrics) IdleKnown() bool { return m.Running != nil && m.Waiting != nil }

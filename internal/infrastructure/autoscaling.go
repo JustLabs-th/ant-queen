@@ -61,6 +61,8 @@ type ScalingRun struct {
 	Waiting float64 `json:"waiting"`
 	UtilizationPercent float64 `json:"utilization_percent"`
 	Events []ScalingEvent `json:"events"`
+ Qualification *LifecycleQualification `json:"qualification,omitempty"`
+ qualificationRevision uint64
 	members map[string]scalingMember
 	policyRevision string
 	lastAction time.Time
@@ -99,6 +101,7 @@ func (f *Fleet) scalingPoolsLocked() ScalingView {
 		if run:=f.scaling[pool];run!=nil {
 			copy:=*run
 			copy.Events=append([]ScalingEvent{},run.Events...)
+   copy.Qualification=run.Qualification.snapshot()
 			copy.members=nil
 			p.Run=&copy
 		}
@@ -132,6 +135,7 @@ func (f *Fleet) ScalingAction(pool,action string,req ScalingRequest)(ScalingView
 	if action=="stop" {
 		if run==nil || run.ID!=req.Draft.RunID || run.State!="running" {return ScalingView{},409,errors.New("scaling window changed or ended")}
 		run.State,run.Message="stopped","Owner stopped automation; current membership preserved"
+  if run.Qualification.waiting(){run.Qualification.finish("cancelled",run.Message,now)}
 		return f.scalingPoolsLocked(),200,nil
 	}
 	if run!=nil && run.State=="running" {return ScalingView{},409,errors.New("scaling window already active")}
@@ -153,7 +157,11 @@ func (f *Fleet) ScalingAction(pool,action string,req ScalingRequest)(ScalingView
 	if len(run.members)!=len(req.Origins) || len(run.members)<p.MaxReplicas || run.Active<p.MinReplicas || run.Active>p.MaxReplicas {
 		return ScalingView{},409,errors.New("initial active or standby inventory outside plan bounds")
 	}
-	if limit:=f.policy(pool).MaxInFlight;limit>0 {run.Capacity=min(run.Capacity,limit)}
+	if s:=f.strictScheduling(pool);s!=nil{
+  run.qualificationRevision=s.revision
+  if !f.scalingQualifiedInventoryLocked(run,now){return ScalingView{},409,errors.New("strict scaling requires fresh qualification on all active replicas")}
+ }
+ if limit:=f.policy(pool).MaxInFlight;limit>0 {run.Capacity=min(run.Capacity,limit)}
  if f.scaling==nil {f.scaling=map[string]*ScalingRun{}}
 	f.scaling[pool]=run
 	return f.scalingPoolsLocked(),200,nil
@@ -169,13 +177,21 @@ func (f *Fleet) reconcileScaling(now time.Time) {
 	for _,run:=range f.scaling {if run.State=="running" {f.reconcileScalingLocked(run,now)}}
 }
 func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
-	stop:=func(reason string){run.State,run.Message="suspended",reason}
-	if !now.Before(run.ExpiresAt) {run.State,run.Message="expired","Window ended; current membership preserved";return}
+	stop:=func(reason string){run.State,run.Message="suspended",reason;if run.Qualification.waiting(){run.Qualification.finish("failed",reason,now)}}
+	if !now.Before(run.ExpiresAt) {run.State,run.Message="expired","Window ended; current membership preserved";if run.Qualification.waiting(){run.Qualification.finish("cancelled",run.Message,now)};return}
 	if f.scalingConflict() || run.policyRevision!=f.policyRevision(f.policy(run.Pool)) || run.Plan.MinReplicas<f.minimumReady() {
 		stop("Maintenance, canary or policy changed; reauthorize");return
 	}
-	p:=run.Plan
-	var standby,removable []*replica
+ s:=f.strictScheduling(run.Pool)
+ if run.qualificationRevision!=0&&(s==nil||s.revision!=run.qualificationRevision){stop("Qualification policy changed; reauthorize");return}
+ if run.Qualification.waiting(){
+  l:=&qualificationLifecycle{kind:"scaling",id:run.ID,candidate:run.Qualification.Replica,preflight:true}
+  if !f.lifecycleScopeValidLocked(run.Pool,l,now){stop("Standby qualification expired or operation changed; reauthorize")}
+  return
+ }
+ if s!=nil&&f.qualificationRunning&&s.qualification!=nil&&s.qualification.lifecycle!=nil&&s.qualification.lifecycle.kind=="scaling"&&s.qualification.lifecycle.id==run.ID{return}
+ p:=run.Plan
+ var standby,removable []*replica
 	active,capacity,seen,inFlight:=0,0,0,0
 	var load,waiting float64
 	allNew:=true
@@ -191,7 +207,8 @@ func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
 		}
 		if !v.ObservedAt.After(m.observedAt) {allNew=false}
 		if v.State=="active" {
-			active++;capacity+=m.capacity;inFlight+=v.InFlight
+   if s!=nil&&f.qualificationEvidenceReasonLocked(run.Pool,s,v.ID,now)!=""{stop("Active member qualification expired or changed; reauthorize");return}
+   active++;capacity+=m.capacity;inFlight+=v.InFlight
    // Ignore temporary in-flight saturation, but preserve readiness and pressure gates.
    candidate:=*r;candidate.view.InFlight=0
    if f.replicaRoutingReason(&candidate,now)=="" {readyActive++}
@@ -238,7 +255,12 @@ func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
 		}
 	}
 	if chosen==nil {run.Message="No safe scaling action within replica and pool limits";return}
-	if _,err:=f.actionLocked(chosen,action);err!=nil {stop("Replica transition rejected; reauthorize");return}
+ if action=="resume"&&s!=nil{
+  run.Qualification=newLifecycleQualification(chosen,now)
+  run.Message="Standby remains drained pending compatibility qualification"
+  return
+ }
+ if _,err:=f.actionLocked(chosen,action);err!=nil {stop("Replica transition rejected; reauthorize");return}
 	m:=run.members[chosen.view.ID]
 	m.state,m.added=chosen.view.State,action=="resume"
 	run.members[chosen.view.ID]=m

@@ -45,5 +45,6 @@ func Parse(kind, body string) (Metrics, error) {
 		if math.IsInf(v, 0) { return Metrics{}, errors.New("engine metric overflow") }
 		*dest = &v
 	}
+	if Name(kind)=="vllm" { m.prefix=parsePrefixCounters(body) }
 	return m, nil
 }

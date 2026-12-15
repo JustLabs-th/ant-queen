@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 
 type PoolPolicy = {
-  strategy: "weighted_least_inflight" | "adaptive";
+  strategy: "weighted_least_inflight" | "adaptive" | "cache_aware";
   max_in_flight: number;
   max_waiting_requests: number;
   max_kv_cache_ratio: number;
@@ -411,6 +411,7 @@ function ConfigurationEditor({
                       >
                         <option value="weighted_least_inflight">Weighted least in-flight</option>
                         <option value="adaptive">Adaptive</option>
+                        <option value="cache_aware">Cache-aware adaptive</option>
                       </select>
                     </label>
                     <label className="field">

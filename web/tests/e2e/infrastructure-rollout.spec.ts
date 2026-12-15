@@ -13,12 +13,13 @@ for (const owner of [true, false]) {
         max_latency_ratio: 1.5,
         window_minutes: 30,
       };
-      let state = "none";
+      let state = owner ? "none" : "running";
+      let qualified = false;
       let passed = false;
       let index = 0;
       const actions: string[] = [];
       const stage = () => ({
-        percent: [5, 10, 25, 50][index],
+        percent: qualified ? [5, 10, 25, 50][index] : 0,
         started_at: new Date().toISOString(),
         elapsed_seconds: passed ? 31 : 1,
         baseline: {
@@ -46,7 +47,7 @@ for (const owner of [true, false]) {
         pool: "coding",
         engine: "vllm",
         model: "qwen/coder",
-        replica_state: state === "running" ? "active" : "drained",
+        replica_state: state === "running" && qualified ? "active" : "drained",
         in_flight: 0,
         can_start: state === "none",
         run:
@@ -58,6 +59,11 @@ for (const owner of [true, false]) {
                 state,
                 message: state === "rolled_back" ? "Candidate safely drained" : "Canary active",
                 plan,
+                qualification: {
+                  replica: "coding-gpu",
+                  state: state === "rolled_back" ? "cancelled" : qualified ? "passed" : "pending",
+                  requested_at: new Date().toISOString(),
+                },
                 expires_at: new Date(Date.now() + 1800000).toISOString(),
                 stage_index: index,
                 stage: stage(),
@@ -119,6 +125,7 @@ for (const owner of [true, false]) {
       if (!owner) {
         await expect(panel.getByText(/Admin observation only/)).toBeVisible();
         await expect(start).toHaveCount(0);
+        await expect(review.getByText("coding-gpu: pending")).toBeVisible();
         expect(actions).toHaveLength(0);
         return;
       }
@@ -127,6 +134,12 @@ for (const owner of [true, false]) {
       await ack.check();
       await start.click();
       const advance = review.getByRole("button", { name: "Advance traffic stage" });
+      await expect(review.getByText("coding-gpu: pending")).toBeVisible();
+      await expect(review.getByText(/Replica remains drained/)).toBeVisible();
+      await expect(advance).toBeDisabled();
+      qualified = true;
+      await panel.getByRole("button", { name: "Refresh rollout status" }).click();
+      await expect(review.getByText("coding-gpu: passed")).toBeVisible();
       await expect(review.getByText("Actual canary admissions: 5.0% / 5% cap")).toBeVisible();
       await ack.check();
       await expect(advance).toBeDisabled();

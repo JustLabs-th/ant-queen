@@ -136,12 +136,15 @@ type replica struct {
 	key    string
 	adapter engines.Adapter
 	epoch  uint64
+ qualificationEpoch uint64
 	last   uint64
 	profile bool
 	registered bool
 	definition string
 	requireReady bool
 	latencies map[latencyKey]latencySample
+	prefixEpoch uint64
+	prefixSample prefixCacheSample
 	admissions uint64
 	benchmarkSlots int
 	activation *ActivationRun
@@ -171,6 +174,10 @@ type Fleet struct {
 	scaling map[string]*ScalingRun
  scheduler map[string]*schedulingPool
  schedulerQueued,schedulerBytes int
+ tokenizing int
+ qualificationRunning bool
+ lastQualification time.Time
+ lastQualificationPool string
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -248,7 +255,7 @@ func (f *Fleet) Views() []ReplicaView {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
-		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r)
+		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r)
 		v.Ready = ready(v, time.Now())
 		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -287,7 +294,10 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 	defer f.mu.Unlock()
 	if r.visible() && r.epoch == epoch {
 		if !caps.Health || !caps.Discovery { r.latencies=nil }
-		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, time.Now().UTC()
+  now:=time.Now().UTC()
+  if r.view.Ready&&(!caps.Health||!caps.Discovery||len(models)!=1||len(r.view.Models)!=1||models[0]!=r.view.Models[0]||now.Sub(r.view.ObservedAt)>freshness){r.qualificationEpoch++}
+  r.observePrefix(metrics,models,caps.Health&&caps.Discovery,now)
+		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, now
 		r.view.Capabilities, r.view.Metrics = caps, metrics
 	}
 }
@@ -299,7 +309,7 @@ func (f *Fleet) Run(ctx context.Context) {
 		go func(){
 			defer wg.Done()
 			ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
-			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{})}}
+			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{});f.reconcileQualification()}}
 		}()
 	}
 	for _, r := range f.replicas {
@@ -326,6 +336,9 @@ func (f *Fleet) admit(pool, model string) *replica {
 func (f *Fleet) release(r *replica) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.releaseLocked(r)
+}
+func (f *Fleet) releaseLocked(r *replica) {
 	r.view.InFlight--
 	if f.cordoned[r.view.Node] && r.view.InFlight == 0 { clearIdleObservation(r) }
 	if r.view.State == "draining" && r.view.InFlight == 0 {
@@ -442,7 +455,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
-	if activationOwned(r) || f.rolloutOwned(r) {return 409,errors.New("activation wizard or canary rollout owns replica; finish or cancel it first")}
+	if activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r) {return 409,errors.New("activation, canary or scaling qualification owns replica; finish or cancel it first")}
 	status,err:=f.actionLocked(r,action)
 	if err==nil {r.activation=nil}
 	return status,err
@@ -457,6 +470,7 @@ func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
 		if v.State != "active" && v.State != "draining" && v.State != "drained" {
 			return 409, errors.New("replica not active or draining")
 		}
+		if v.State=="active"{r.qualificationEpoch++}
 		v.State = "draining"
 		if v.InFlight == 0 {
 			v.State = "drained"
@@ -467,6 +481,7 @@ func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
 		}
 		if (r.profile || r.requireReady) && !ready(*v,time.Now()) { return 409,errors.New("wait for fresh engine readiness before resume") }
 		r.requireReady=false
+		r.qualificationEpoch++
 		v.State = "active"
 	case "start", "stop", "restart":
 		if (v.State != "drained" && !(action == "start" && v.State == "stopped")) || v.InFlight != 0 {

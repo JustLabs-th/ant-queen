@@ -920,3 +920,424 @@ fleet scheduler; use managed pools and dedicated engine origins.
 Scheduler queue depth is not a new auto-scaling trigger; existing engine telemetry and in-flight
 capacity signals remain unchanged. The generic routing preview remains a base routing preview;
 workload-specific decisions appear in scheduling history.
+
+### V4.18 — Workload performance and optimization
+
+Capacity benchmark now offers reproducible presets (same existing authenticated
+capacity API, owner confirmation, exact operator-approved model and ceilings):
+
+| Profile | Synthetic prompt bytes | Requested output tokens | First output / total SLO |
+| --- | ---: | ---: | ---: |
+| Interactive | 1,024 | 64 | 5 / 30 s |
+| Generation | 4,096 | 256 | 10 / 60 s |
+| Long-context probe | 65,536 | 128 | 30 / 60 s |
+
+Select a preset and concurrency independently (up to the existing limit of 8,
+operator ceilings and 1 MiB synthetic prompt bytes per wave). The preset never
+silently shrinks to fit hardware; unsupported plans are rejected. Custom runs
+remain supported. These are synthetic workload sizes, not model-specific context
+lengths or model-quality tests. No actual GPU, speculative-decoding or quantization
+benchmark has been run by CI.
+
+The GET /capacity-benchmarks response adds profiles, performance and comparisons
+without changing the POST contract. The latest attempt per replica and exact
+profile is used; a newer failed/interrupted attempt suppresses older evidence for
+that profile. A completed but SLO-limited escalation may retain earlier passing
+stages. Evidence expires after 24 hours, is tied to the replica definition and
+epoch, and disappears if the current operator ceilings no longer allow the plan.
+Each row reports the lower passing concurrency (if available), its sample count,
+nearest-rank p50/p95 first streamed output, p95 total latency, aggregate output
+tokens/s, and measured engine-reported prompt/output token ranges. Small sample
+percentiles are descriptive, not statistically robust production SLOs.
+Pairwise comparisons require a shared passing concurrency, same pool, exact model
+and preset, different nodes, and both observed input and output token ranges
+within 5%; they use the largest shared comparable level. No cross-model ranking.
+
+The report displays whether the synthetic serialized request would fit the
+current declared V4.17 scheduling envelope and its current classification.
+That is a static check, not a runtime admission guarantee. No scheduler tuning,
+weights, context limits, or autoscaling settings are automatically applied.
+Existing benchmark reservation, opt-in, rate/cooldown, SSE and output checks
+remain. Capacity benchmark reservations and later waves reject a pool with active
+canary rollout, auto scaling or queued scheduler workloads, and check the
+declared workload and fresh pressure guards for the synthetic request. A wave
+already committed finishes under existing drain semantics. Quick benchmarks
+also reject active rollout, scaling and queued workloads. History is bounded and
+in memory; results reset on controller restart.
+
+
+### V4.19 — Cache-aware adaptive routing
+
+For a managed pool, select the optional `cache_aware` routing strategy through
+the same Owner-authorized routing/configuration workflow (all existing
+revision, audit, validation and rollback rules apply). It preserves adaptive
+load scoring and all admission, pressure, Canary and scheduling gates.
+Default weighted and adaptive strategies do not use the new signal.
+
+The vLLM adapter reads optional `vllm:prefix_cache_queries_total` and
+`vllm:prefix_cache_hits_total` Prometheus counters (queried and cached
+tokens). Source: https://docs.vllm.ai/en/v0.20.2/api/vllm/v1/metrics/loggers/
+A measurement requires two consecutive healthy observations within 30 seconds,
+the same replica epoch, one exact advertised model, identical bounded series
+sets (at most 64), non-resetting counters, and at least 128 queried tokens.
+No activity, counter resets, disappearing labels, missing or malformed
+optional metrics invalidate only the cache signal; they do not break existing
+health or idle metrics. Metric labels are hashed for continuity and not
+exposed. No request content, prompt hash or tenant identifiers are stored.
+
+The optimization is a small bounded score preference (maximum score
+difference 0.25) only when all eligible candidates have fresh comparable
+vLLM prefix-cache and KV utilization observations. A replica with KV
+utilization at or above 90% receives no bonus; configured pressure gates
+still take precedence. Otherwise the strategy falls back to adaptive scoring.
+Routing preview displays the observed hit ratio and number of queried tokens,
+including when the strategy is disabled. These are engine-wide observations
+for a single served model, not request-specific hit probabilities.
+SGLang, TensorFold, llama.cpp and generic OpenAI adapters retain their existing
+capabilities; unsupported prefix metrics remain unknown and never grant
+a cache preference. This change does not enable, flush, resize or move engine
+KV caches, change context sizing, cache responses, or implement session affinity.
+Actual cache behavior and throughput must be measured on target hardware.
+
+### V4.20 — Token-aware admission and context management
+
+Opt in per existing scheduling pool with an operator-owned policy field:
+
+```json
+"token_admission": {
+  "reference_replica": "gpu-0",
+  "same_tokenizer_and_template": true,
+  "timeout_ms": 2000
+}
+```
+
+The reference must be a fixed, configured active vLLM replica. All configured
+members (including deployment profiles) must use vLLM and declare the same
+exact model. The operator must verify identical tokenizer revision, chat
+template and rendering configuration on all members and use dedicated trusted
+engine origins: the request text is sent once to the named reference for
+counting, and the unchanged original request is sent to the selected replica
+only after admission. No fan-out or fallback tokenization origin is used.
+The tokenizer request carries engine credentials only, no client credentials.
+
+The optional vLLM chat POST /tokenize contract receives model, messages,
+add_generation_prompt=true and add_special_tokens=false. The response
+must contain a positive count, matching token ID array and max_model_len.
+See https://docs.vllm.ai/en/v0.15.0/api/vllm/entrypoints/serve/tokenize/protocol/
+and https://docs.vllm.ai/en/v0.23.0/api/vllm/entrypoints/serve/tokenize/serving/.
+Only plain string messages with system/developer/user/assistant roles are
+supported in this initial strict mode. Tools, tool choice, response-format,
+reasoning effort, message extensions and multimodal inputs are rejected rather
+than estimated ambiguously. Pools without token_admission retain the existing
+byte-based proxy and broader legacy scheduler contract.
+
+Measured input + requested output must fit both the operator-declared
+replica context and reference-reported model context limit. Independent
+request-byte and output ceilings remain; the reference-byte ceiling also
+bounds the preflight. The reference's smaller context may conservatively
+limit other replicas. The system does not truncate, summarize, rewrite
+messages, or infer memory capacity. The existing pressure, drain, exact model,
+rollout and scheduler gates remain. The reference probe uses a real in-flight
+slot, waits for no existing queue to avoid taking its capacity, and cannot
+target a running canary candidate. A drain or lifecycle change during the
+probe aborts admission after releasing the slot. A single preflight per pool
+and at most four globally are allowed; timeout 100–4000 ms; response 16 MiB max.
+Busy preflight or queue returns 429; unavailable, invalid or stale tokenizer
+returns 503; unsupported input 400; over-budget 422. No silent byte fallback
+in token-aware pools. Queue deadline starts after preflight; decision elapsed
+time includes it. Queue class remains byte/output-based. Live policy tuning
+is rejected while a probe or queue is active.
+
+Admin scheduling view shows the reference, active probe count, measured input
+tokens and reference limit in bounded metadata-only traces (no prompt, token
+IDs or tokenizer responses retained). Native tokenizer availability and
+equivalence require operator verification on the actual engine/model versions.
+Existing direct providers and performance benchmark behavior are unchanged
+(the synthetic benchmark remains subject to its conservative byte proxy).
+
+### V4.21 — Full-chat render admission (tools and inline vision)
+
+This is a separate opt-in extending V4.20; omit `render_chat` to retain
+plain-text `/tokenize` admission exactly as before. Existing byte-mode pools
+are unchanged. Example operator-owned scheduling policy field:
+
+```json
+"token_admission": {
+  "reference_replica": "gpu-0",
+  "same_tokenizer_and_template": true,
+  "timeout_ms": 4000,
+  "render_chat": {
+    "same_renderer_and_processor": true,
+    "allow_tools": true,
+    "allow_inline_images": true
+  }
+}
+```
+
+The fixed reference must be a trusted active vLLM instance exposing
+`POST /v1/chat/completions/render`. This is vLLM's full chat preprocessing
+endpoint, not a second generation request. See:
+- https://docs.vllm.ai/en/v0.32.0/serving/online_serving/renderer/
+- https://docs.vllm.ai/en/v0.23.0/api/vllm/entrypoints/serve/render/serving/
+- https://docs.vllm.ai/en/v0.32.0/api/vllm/entrypoints/scale_out/token_in_token_out/protocol/
+
+On supported vLLM versions the scale-out endpoints are opt-in
+(`vllm serve ... --enable-scale-out`); Queen does not enable them or change
+engine startup flags. Enabling all scale-out routes may expand the engine's
+attack surface: keep the engine on a private network and restrict access to
+trusted Queen instances. Never expose its render/generate endpoints publicly.
+Verify that the deployed version returns the documented GenerateRequest
+with token_ids, model, sampling_params.max_tokens and image placeholder
+ranges when applicable. Disabled or incompatible endpoint returns 503,
+never a silent byte or tokenize fallback.
+
+Before attesting, test representative tool history, tool schema, image and
+plain text prompts against the exact production model and compare render
+token count with actual input usage. Use equivalent decoder-only models,
+tokenizer and weights revisions, parser, default sampling/render/template
+configuration, deterministic templates, and image processor on every pool
+replica. Do not enable for unverified model families or engine configurations.
+A matching model name alone does not prove render equivalence.
+
+The renderer receives the original **built provider** chat payload, including
+tool definitions, tool calls/results, inline images and explicit max_tokens.
+Queen reuses its existing provider decoder and never executes a tool or
+rewrites, truncates, summarizes or changes the generated request. Only
+the current provider request subset is supported; response format overrides,
+reasoning-effort overrides, engine-specific template or processor overrides,
+and unsupported content types remain rejected. Tool definitions, tool choice
+(auto/none/required or named function) and tool history require allow_tools.
+At most 64 definitions and 128 historical tool calls are admitted.
+
+Images require allow_inline_images and must be inline base64 PNG/JPEG with
+matching decoded header, valid encoded bytes and recognized detail option,
+maximum two images, 1 MiB decoded compressed data per image, 2048 pixels per
+side, and 4 Mi pixels total. Outside this mode, the existing scheduler continues
+rejecting multimodal traffic. Remote HTTP(S), file paths, audio, video, GIF,
+WebP, embeddings and caller-controlled processor settings are not admitted.
+Decoded headers are validated without decoding the full pixel buffer;
+the engine must still protect its image decoder and bound processing costs.
+The original scheduling 4 MiB request limit and per-replica byte gate remain.
+
+The response is capped at 16 MiB, including any serialized multimodal
+features, so large processor outputs may be rejected. Queen counts token_ids,
+checks that the response identifies the expected model and that output budget
+is not clamped, and requires one valid non-overlapping in-range image
+placeholder per input image. Image spans already occupy token_ids; they are
+not added again. No generated features, image bytes, tool schema, arguments,
+token IDs or engine diagnostics are retained in Fleet traces. Engine-side
+request logging is controlled by the operator; disable payload logging for
+sensitive traffic. Reference receives the full payload once for preflight;
+the chosen replica receives it once for generation. The response is not
+forwarded to the token-in generation API.
+
+Render does not report max_model_len. The configured fixed reference's
+context_tokens is a conservative ceiling alongside each selected replica's
+context_tokens. An output budget clamped by the renderer or an otherwise
+over-budget workload returns 422. Invalid metadata, a disabled/failed
+renderer, deadline, or reference lifecycle change fails closed with 503.
+Rejected unsupported input returns 400 before a network probe. The existing
+preflight slot/queue/global bounds, drain, cancellation, pressure, rollout
+and authorization gates apply unchanged. Admin scheduling now shows the
+enabled render workload types and counts of tool definitions, history calls
+and inline images beside measured input tokens; the reference limit is labeled
+configured rather than engine-reported. Policies remain operator-owned;
+Admin cannot enable render mode from the UI.
+The gateway's existing model authorization, image capability flag, estimated
+input cap, output clamp and tenant quotas still apply before the scheduler.
+Render admission validates the effective provider payload after those checks;
+it does not replace quota accounting or override the public gateway policy.
+
+### V4.22 — Engine compatibility qualification
+
+For V4.20/V4.21 token-admission pools the Workload scheduling panel now has
+Engine compatibility. Owner explicitly acknowledges a synthetic check and
+starts it; Admin can inspect the latest report but cannot start it. The
+management API uses the same separate management credential and Owner audit
+gate as scheduling tuning:
+
+```http
+POST /admin/api/infrastructure/scheduling/{pool}/qualification
+Content-Type: application/json
+
+{"revision":1,"acknowledge":true}
+```
+
+Returns 202 on acceptance; the latest report appears in
+`GET /admin/api/infrastructure/scheduling` (schema version 1, additive
+qualification fields). No arbitrary prompt, tool schema, image, engine URL,
+credential, or command is accepted by this endpoint. The V4.22 result is ephemeral
+and advisory by default (see V4.23 for optional enforcement): **it never enables token admission, changes weights,
+cordons/drains replicas, starts/stops engines, or blocks normal routing based
+on a previous qualification result**. Byte-mode and non-vLLM pools are not
+qualified by this version.
+
+The controller automatically chooses a fixed synthetic fixture suite for
+the configured mode: text with whitespace, multilingual multi-turn chat,
+and (when enabled) function definition/call/result history and a small
+inline PNG. The reference is tested twice per fixture for repeatability.
+Each configured visible, ready, idle candidate is compared against the
+reference; unavailable or busy candidates are skipped rather than treated
+as passing. Only the existing vLLM `/tokenize` or
+`/v1/chat/completions/render` contract is exercised. No actual generation,
+tool execution or customer request replay occurs.
+See the verified token/renderer contracts:
+https://docs.vllm.ai/en/v0.9.2/api/vllm/entrypoints/openai/protocol.html
+and https://docs.vllm.ai/en/v0.32.0/serving/online_serving/renderer/.
+
+For fixed synthetic probes only, compare ordered token IDs using SHA-256
+over a length-delimited fixed-width encoding; render mode also compares
+validated image placeholder ranges. Equal counts with different tokens
+are a mismatch. Synthetic digests stay local to the active run and are not
+published or retained in default advisory mode. V4.23 optionally retains a
+bounded synthetic reference signature in memory. Normal admission still returns only the count and
+limit; it does not fingerprint customer prompts. Report stores case name,
+safe reason, input/reference counts and context limit. Tokenize results
+check that engine-reported max_model_len covers the declared replica context.
+Render returns no model context limit, so the report labels the declared
+context as configured and checks the fixed output budget was honored.
+Different configured contexts need not be identical; context adequacy is
+checked separately per replica.
+
+There is one fleet-wide run at a time, a 60-second start-to-start cooldown,
+a 90-second total deadline, and the existing per-probe timeout/response size
+bounds. The check takes one real in-flight slot per probe and respects pool
+capacity, observed idle gauges, freshness, pressure limits, existing queue,
+benchmark, lifecycle, scaling and canary gates. A request arriving during
+a probe can receive the existing 429 response; schedule checks in a quiet
+maintenance window without active lifecycle operations. No queued work is
+leapfrogged. A drain waits for the in-flight probe; no subsequent probe
+occurs on that replica. If reference fails or changes, remaining candidates
+are skipped. Large pools may produce incomplete results at deadline; rerun
+when idle. Only the latest report per pool is retained. It expires after
+15 minutes and is invalidated on observed readiness/model or lifecycle
+epoch change (including drain/resume) or scheduling revision change.
+
+A passing fixture suite is **evidence, not proof of identical model weights,
+vocabulary, all possible chat templates, full model context capacity,
+arbitrary tool grammars, image processor tensors, generation usage, or
+accuracy**. The operator still must verify exact deployed configuration
+and representative production-shaped usage before enabling token admission.
+This is not a cryptographic attestation of the remote engine or GPU.
+
+### V4.23 — Qualification-aware routing and automatic revalidation
+
+Existing pools remain advisory, with no automatic probes or new routing
+restrictions. Operators may extend a configured V4.20/V4.21 token-admission
+policy with the following optional fields (inside `token_admission`):
+
+```json
+{
+  "qualification_routing": {
+    "require_passed": true,
+    "auto_revalidate": true
+  }
+}
+```
+
+The two switches are independent. Start with automatic revalidation in
+advisory mode to inspect results, then enable enforcement only after
+verifying model configuration and planning a maintenance window. These
+settings are static operator configuration, not user-request overrides or
+new Admin write actions. Owner retains the existing acknowledged manual
+check; Admin can read status. The scheduling panel displays mode, automatic
+revalidation, last run source, per-member evidence and expiry. Evidence
+passing the qualification gate is not a guarantee of available capacity.
+
+When `require_passed` is true, the fixed reference must have fresh evidence
+before receiving a customer's tokenizer/render request, and every selected
+inference replica must have matching current evidence. There is no
+byte-count or unqualified fallback. A request with no qualified fitting
+member fails with 503 (trace outcome `qualification_required`); queued
+requests stop waiting if all qualified fitting members lose evidence. Other
+routing, pressure, capacity, policy and drain gates still apply. Existing
+in-flight generation is not interrupted. A newly started/restarted
+controller has no evidence: strict traffic remains unavailable until a
+successful manual or automatic qualification. Drain/resume, observed model
+or readiness changes, revision changes, and elapsed freshness invalidate
+evidence; newly activated replicas must qualify before serving. Do not
+assume a strict pool can immediately serve a new canary or scaling member:
+the existing operation guards can defer qualification until the operation
+ends. Capacity benchmarks also respect workload gating.
+
+Evidence is stored in RAM only, one record per configured member. A bounded
+SHA-256 signature of the fixed synthetic reference suite binds candidate
+passes to the observed reference version. It is never exposed by the API
+or persisted and contains no customer data or raw token IDs. A changed or
+failed reference invalidates its previous candidate baseline; a failed
+candidate loses only its own evidence. Skipped checks retain still-current
+evidence, while each successful check renews that member's 15-minute TTL.
+Every candidate additionally depends on fresh reference evidence. The
+latest report is separate from these per-member records.
+
+Automatic revalidation uses the same bounded runner and operation guards
+as manual qualification: one fleet run, 60-second fleet cooldown, 90-second
+deadline, at least two minutes between runs per pool. The existing
+five-second reconciliation ticker considers enabled pools in rotating
+order. It requests checks for newly ready or stale members or evidence
+within two minutes of expiry. It skips unavailable or dormant members;
+busy pools may defer beyond expiry. This does not promise continuous
+service under sustained load: strict mode intentionally fails closed.
+Probes use the existing real in-flight accounting and may briefly cause
+429 responses; no automatic start, stop, cordon, rollout or deploy occurs.
+Qualification is still limited to fixed synthetic tokenizer/render
+fixtures, not proof of identical model weights, behavior or all inputs.
+
+### V4.24 — Qualification-aware rollout and scaling
+
+This is an additive integration of V4.15/V4.16 and the V4.23 strict
+qualification gate. No new switch, API write action, engine lifecycle
+command or external dependency is needed. Only pools explicitly configured
+with `token_admission.qualification_routing.require_passed: true` use these
+lifecycle checks. Advisory/legacy pools retain their prior behavior.
+Owner must still authorize the existing rollout/scaling window and approved
+engine origins; Admin has observation-only access.
+
+- **Canary:** the start action requires the existing fresh activation
+  verification and a qualified matching baseline on other nodes. The
+  candidate stays drained at a 0% cap while a scoped compatibility check
+  runs. Only after the reference and candidate pass, and all original
+  guards are rechecked, does the controller resume the candidate and start
+  the first 5% traffic stage. Pending checks do not accumulate canary or
+  baseline stage samples. Stage advancement and promotion continue to
+  require the original observation gates plus fresh qualification. Loss
+  of evidence in a running canary uses existing rollback/drain behavior.
+- **Scaling:** require fresh evidence for all initial active members.
+  Three fresh high-load samples and the existing cooldown/bounds still
+  select a standby. The selected warm replica remains drained, is not
+  counted in active capacity, and cannot be manually resumed or removed
+  during the pending check. A successful check revalidates the approved
+  inventory, current policy, capacity, origin and lifecycle stamps before
+  adding it. A mismatch or verification/operation failure suspends the
+  scaling window without adding capacity. Unqualified active members
+  cause a strict scaling window to suspend rather than risking scale-in.
+  Operator stop preserves current membership. No engine is started or
+  stopped by the check.
+- **Safety:** qualification is the same fixed synthetic V4.22 suite and
+  bounded fleet worker. A scope permits only the exact current approved
+  operation to check its selected drained candidate and active reference;
+  other maintenance, lifecycle, readiness, pressure, in-flight, idle
+  metrics and queue guards remain in force. Evidence stays in RAM and
+  never enables arbitrary drained traffic. On a successful controlled
+  routing-only resume the evidence stamp is updated with the new
+  qualification epoch under the same lock. Ordinary drain/resume still
+  invalidates evidence. Rollback, stop, timeout, policy/identity change
+  or lifecycle cancellation cannot authorize a late resume.
+- **Limits:** pending preflight waits at most three minutes, capped by
+  the owner-approved operation window and the existing 60-second canary
+  activation verification lifetime. Qualify the baseline and let the
+  fleet qualification cooldown elapse before verifying and starting a
+  canary. Qualification never jumps queued or active inference. Sustained
+  traffic may prevent a quiet check and cause a safe rollback/suspension;
+  it is not a guarantee of instantaneous capacity under overload. Strict
+  preflight is part of the approved operation even when periodic
+  `auto_revalidate` is false. With auto revalidation enabled, the same
+  scoped runner can renew active evidence during an approved window;
+  expiry or mismatch can still fail closed. An owner must reauthorize a
+  suspended scaling window or rolled-back candidate after remediation.
+
+The existing Admin rollout and scaling panels expose a read-only
+`qualification` object (candidate, pending/checking/passed/failed/cancelled,
+safe reason and timestamps). No additional permissions are granted.
+Workload scheduling shows rollout/scaling as the qualification report
+source. Management responses remain schema version 1 (additive fields).

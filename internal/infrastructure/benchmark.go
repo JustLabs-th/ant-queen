@@ -52,6 +52,7 @@ func (f *Fleet) reserveBenchmarkSlots(id string,slots int,plan *CapacityPlan) (*
 		if p.MaxInFlight>0 && f.poolInFlight(v.Pool)+slots>p.MaxInFlight { return nil,errors.New("pool admission limit reached") }
 		if limit:=f.replicaTuning(r).MaxInFlight;limit>0 && slots>limit { return nil,errors.New("replica admission limit reached") }
 		if plan!=nil && !capacityPlanAllowed(r.spec,*plan) {return nil,errors.New("capacity benchmark exceeds operator limits")}
+		if why:=f.performanceGuardLocked(r,plan,time.Now());why!="" {return nil,errors.New(why)}
 		if f.replicaRoutingReason(r,time.Now())!="" { return nil,errors.New("replica unavailable under routing policy") }
 		if r.spec.BenchmarkModel=="" || f.cordoned[v.Node] || v.State!="active" || !ready(*v,time.Now()) || v.InFlight!=0 || v.Benchmarking || !v.Capabilities.Idle {
 			return nil,errors.New("benchmark requires an opted-in, ready, idle replica with request gauges")
@@ -144,10 +145,7 @@ func (f *Fleet) benchmarkRequestWith(ctx context.Context,r *replica,prompt strin
 	}()
 	// No user prompt, extra parameters, retries, or arbitrary URL. This
 	// synthetic operator test never enters the customer request capture path.
-	b,_:=json.Marshal(map[string]any{
-		"model":r.spec.BenchmarkModel,"messages":[]map[string]string{{"role":"user","content":prompt}},
-		"max_tokens":maxTokens,"temperature":0,"stream":true,"stream_options":map[string]bool{"include_usage":true},
-	})
+	b:=benchmarkPayload(r.spec.BenchmarkModel,prompt,maxTokens)
 	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,r.origin.String()+"/v1/chat/completions",bytes.NewReader(b))
 	if err!=nil { s.Error="benchmark request invalid"; return }
 	req.Header.Set("Content-Type","application/json")
@@ -185,4 +183,12 @@ func (f *Fleet) benchmarkRequestWith(ctx context.Context,r *replica,prompt strin
 	})
 	if err!=nil || reader.N<=0 || !done || s.FirstOutputMS==nil { s.Error="incomplete, oversized, or invalid engine stream" }
 	return
+}
+
+func benchmarkPayload(model,prompt string,maxTokens int) []byte {
+	b,_:=json.Marshal(map[string]any{
+		"model":model,"messages":[]map[string]string{{"role":"user","content":prompt}},
+		"max_tokens":maxTokens,"temperature":0,"stream":true,"stream_options":map[string]bool{"include_usage":true},
+	})
+	return b
 }

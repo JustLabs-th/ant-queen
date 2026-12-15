@@ -58,6 +58,44 @@ type Recommendation = {
   suggested_weight: number | null;
   comparable_replicas: number;
 };
+type Profile = { id: string; label: string; plan: Plan };
+type Measurement = {
+  profile: string;
+  run_id: string;
+  replica: string;
+  node: string;
+  engine: string;
+  pool: string;
+  model: string;
+  finished_at: string;
+  highest_passing: number;
+  suggested_concurrency: number;
+  samples: number;
+  p50_first_output_ms: number;
+  p95_first_output_ms: number;
+  p95_latency_ms: number;
+  output_tokens_per_second: number;
+  prompt_tokens_min: number;
+  prompt_tokens_max: number;
+  output_tokens_min: number;
+  output_tokens_max: number;
+  scheduler_envelope: string;
+  scheduler_class?: string;
+};
+type Comparison = {
+  profile: string;
+  pool: string;
+  model: string;
+  concurrency: number;
+  replica_a: string;
+  replica_b: string;
+  run_a: string;
+  run_b: string;
+  output_tps_a: number;
+  output_tps_b: number;
+  p95_first_output_a: number;
+  p95_first_output_b: number;
+};
 type View = {
   enabled: boolean;
   running: boolean;
@@ -65,6 +103,9 @@ type View = {
   targets: Target[];
   runs: Run[];
   recommendations: Recommendation[];
+  profiles?: Profile[];
+  performance?: Measurement[];
+  comparisons?: Comparison[];
 };
 const endpoint = "/infrastructure/capacity-benchmarks";
 const number = (n: number | null | undefined) =>
@@ -87,6 +128,23 @@ export function CapacityManagementPanel({
   const [view, setView] = useState<View | null>(null);
   const [targetID, setTargetID] = useState("");
   const [plan, setPlan] = useState<Plan>(defaults());
+  const [profileFilter, setProfileFilter] = useState("");
+  const profiles = view?.profiles ?? [];
+  const selectedProfile =
+    profiles.find(
+      (p) =>
+        p.plan.prompt_bytes === plan.prompt_bytes &&
+        p.plan.output_tokens === plan.output_tokens &&
+        p.plan.first_output_target_ms === plan.first_output_target_ms &&
+        p.plan.latency_target_ms === plan.latency_target_ms,
+    )?.id ?? "";
+  const measurements = (view?.performance ?? []).filter(
+    (m) => !profileFilter || m.profile === profileFilter,
+  );
+  const comparisons = (view?.comparisons ?? []).filter(
+    (m) => !profileFilter || m.profile === profileFilter,
+  );
+  const profileLabel = (id: string) => profiles.find((p) => p.id === id)?.label ?? id;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -148,10 +206,14 @@ export function CapacityManagementPanel({
     setError("");
     setNotice("");
     try {
-      await api(endpoint + "/" + encodeURIComponent(target.replica), {
-        method: "POST",
-        body: JSON.stringify(plan),
-      });
+      const result = await api<{ accepted: boolean }>(
+        endpoint + "/" + encodeURIComponent(target.replica),
+        {
+          method: "POST",
+          body: JSON.stringify(plan),
+        },
+      );
+      if (result?.accepted !== true) throw new Error("Benchmark was not acknowledged.");
       setNotice("Capacity benchmark accepted. Monitor results below.");
       setView((v) => (v ? { ...v, running: true } : v));
     } catch (e) {
@@ -238,6 +300,37 @@ export function CapacityManagementPanel({
                     {target.max_concurrency} concurrent, {number(target.max_prompt_bytes)} bytes,{" "}
                     {target.max_output_tokens} output tokens
                   </p>
+                  {profiles.length > 0 && (
+                    <label className="field">
+                      Workload profile
+                      <select
+                        aria-label="Workload profile"
+                        value={selectedProfile}
+                        disabled={busy}
+                        onChange={(e) => {
+                          const profile = profiles.find((p) => p.id === e.target.value);
+                          if (profile)
+                            setPlan((p) => ({
+                              ...profile.plan,
+                              max_concurrency: p.max_concurrency,
+                            }));
+                          else
+                            setPlan((p) => ({
+                              ...p,
+                              prompt_bytes: Math.min(512, target.max_prompt_bytes),
+                            }));
+                        }}
+                      >
+                        <option value="">Custom workload</option>
+                        {profiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label} · {number(p.plan.prompt_bytes)} bytes / {p.plan.output_tokens}{" "}
+                            output
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   {fields.map((f) => (
                     <label className="field" key={f.key}>
                       {f.label}
@@ -275,6 +368,116 @@ export function CapacityManagementPanel({
             <p className="error" role="alert">
               {error}
             </p>
+          )}
+          {profiles.length > 0 && (
+            <section aria-label="Performance optimization">
+              <h3>Workload performance &amp; optimization</h3>
+              <p>
+                Latest fresh passing evidence per replica and exact profile. Small-sample
+                nearest-rank percentiles measure first streamed output, not true token timing.
+                Suggestions use measured headroom only; no policy changes are applied.
+              </p>
+              <label className="field">
+                Compare workload profile
+                <select
+                  aria-label="Compare workload profile"
+                  value={profileFilter}
+                  onChange={(e) => setProfileFilter(e.target.value)}
+                >
+                  <option value="">All profiles</option>
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {measurements.length === 0 ? (
+                <p>No current passing profile measurements.</p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Profile / target</th>
+                      <th>Measured headroom</th>
+                      <th>First output p50 / p95 (ms)</th>
+                      <th>Total p95 (ms)</th>
+                      <th>Output tok/s</th>
+                      <th>Observed tokens</th>
+                      <th>Scheduler envelope</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {measurements.map((m) => (
+                      <tr key={m.run_id}>
+                        <td>
+                          {profileLabel(m.profile)} · {m.replica} · {m.engine} / {m.model}
+                          <div>
+                            {m.node} · {m.samples} samples ·{" "}
+                            {new Date(m.finished_at).toLocaleString()}
+                          </div>
+                        </td>
+                        <td>
+                          {m.suggested_concurrency} / {m.highest_passing} passing
+                        </td>
+                        <td>
+                          {number(m.p50_first_output_ms)} / {number(m.p95_first_output_ms)}
+                        </td>
+                        <td>{number(m.p95_latency_ms)}</td>
+                        <td>{number(m.output_tokens_per_second)}</td>
+                        <td>
+                          Input {number(m.prompt_tokens_min)}–{number(m.prompt_tokens_max)}; output{" "}
+                          {number(m.output_tokens_min)}–{number(m.output_tokens_max)}
+                        </td>
+                        <td>
+                          {m.scheduler_envelope === "fits_declared_envelope"
+                            ? `Fits declared envelope · ${m.scheduler_class}`
+                            : m.scheduler_envelope === "outside_envelope"
+                              ? "Outside declared envelope"
+                              : "Scheduling not configured"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              <h4>Comparable replicas</h4>
+              <p>
+                Same model, pool, exact profile, distinct nodes and a shared passing concurrency,
+                with reported input and output token ranges within 5%. No hardware or model-quality
+                ranking is inferred.
+              </p>
+              {comparisons.length === 0 ? (
+                <p>No comparable replica pairs.</p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Profile / pool / model</th>
+                      <th>Concurrency</th>
+                      <th>Replica A · output tok/s · first output p95 ms</th>
+                      <th>Replica B · output tok/s · first output p95 ms</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {comparisons.map((c) => (
+                      <tr key={c.run_a + ":" + c.run_b}>
+                        <td>
+                          {profileLabel(c.profile)} · {c.pool} / {c.model}
+                        </td>
+                        <td>{c.concurrency}</td>
+                        <td>
+                          {c.replica_a} · {number(c.output_tps_a)} · {number(c.p95_first_output_a)}
+                        </td>
+                        <td>
+                          {c.replica_b} · {number(c.output_tps_b)} · {number(c.p95_first_output_b)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
           )}
           <h3>Advisory capacity recommendations</h3>
           <p>

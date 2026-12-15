@@ -4,7 +4,7 @@ for (const owner of [true, false]) {
   test(
     "autoscaling " + (owner ? "requires explicit Owner acknowledgement" : "is read-only for Admin"),
     async ({ page }) => {
-      let started = false;
+      let started = !owner;
       let stopped = false;
       const actions: string[] = [];
       await page.route("**/admin/api/infrastructure/**", async (route) => {
@@ -50,6 +50,11 @@ for (const owner of [true, false]) {
                       utilization_percent: 0,
                       expires_at: new Date().toISOString(),
                       events: [],
+                      qualification: {
+                        replica: "standby",
+                        state: stopped ? "cancelled" : "checking",
+                        requested_at: new Date().toISOString(),
+                      },
                     }
                   : undefined,
               },
@@ -81,6 +86,7 @@ for (const owner of [true, false]) {
       if (!owner) {
         await expect(panel.getByText(/Admin observation only/)).toBeVisible();
         await expect(enable).toHaveCount(0);
+        await expect(panel.getByText("standby: checking")).toBeVisible();
         expect(actions).toHaveLength(0);
         return;
       }
@@ -90,9 +96,12 @@ for (const owner of [true, false]) {
       await expect(panel.getByRole("heading", { name: "Scaling window: running" })).toBeVisible();
       await expect(panel.getByRole("button", { name: "Stop autoscaling" })).toBeDisabled();
       expect(started).toBe(true);
+      await expect(panel.getByText("standby: checking")).toBeVisible();
+      await expect(panel.getByText(/Replica remains drained/)).toBeVisible();
       await panel.getByRole("checkbox", { name: /I authorize/ }).check();
       await panel.getByRole("button", { name: "Stop autoscaling" }).click();
       await expect(panel.getByRole("heading", { name: "Scaling window: stopped" })).toBeVisible();
+      await expect(panel.getByText("standby: cancelled")).toBeVisible();
       expect(actions).toEqual(["autoscaling/coding/start", "autoscaling/coding/stop"]);
     },
   );
