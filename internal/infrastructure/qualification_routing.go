@@ -58,12 +58,12 @@ func qualificationSignature(baseline []engines.PromptFingerprint)[32]byte{
 // Publish each completed result atomically with the advisory report. A skipped
 // check is not a failure; existing evidence still expires independently.
 func (f *Fleet) recordQualificationEvidenceLocked(s *schedulingPool,run *QualificationRun,res QualificationResult,reference qualificationStamp,baseline []engines.PromptFingerprint,now time.Time){
- if s.revision!=run.Revision{return}
+ if s.revision!=run.Revision||!f.lifecycleScopeValidLocked(run.Pool,run.lifecycle,now){return}
  if res.State=="error"||res.State=="mismatch"{
   if res.Replica==run.Reference{s.qualificationEvidence=nil}else{delete(s.qualificationEvidence,res.Replica)}
   return
  }
- if res.State!="passed"||!f.qualificationCurrentLocked(run.Pool,run.Reference,run.Model,reference,now)||!f.qualificationCurrentLocked(run.Pool,res.Replica,run.Model,res.stamp,now){return}
+ if res.State!="passed"||!f.qualificationRunCurrentLocked(run,run.Reference,reference,now)||!f.qualificationRunCurrentLocked(run,res.Replica,res.stamp,now){return}
  signature:=qualificationSignature(baseline)
  old,ok:=s.qualificationEvidence[run.Reference]
  if res.Replica==run.Reference{
@@ -116,14 +116,20 @@ func (f *Fleet) qualificationRoutingViewLocked(pool string,s *schedulingPool,now
 func (f *Fleet) reconcileQualification(){
  f.mu.Lock();defer f.mu.Unlock()
  now:=time.Now()
+ f.refreshRolloutsLocked(now)
  if f.qualificationRunning||now.Sub(f.lastQualification)<qualificationCooldown||f.ctx==nil||f.ctx.Err()!=nil{return}
  pools:=[]string{}
- for pool,s:=range f.scheduler{if q:=s.qualificationRouting();q!=nil&&q.AutoRevalidate{pools=append(pools,pool)}}
+ for pool,s:=range f.scheduler{if q:=s.qualificationRouting();q!=nil&&(q.AutoRevalidate||q.RequirePassed){pools=append(pools,pool)}}
  sort.Strings(pools)
  start:=sort.Search(len(pools),func(i int)bool{return pools[i]>f.lastQualificationPool})
  for i:=0;i<len(pools);i++{
   pool:=pools[(start+i)%len(pools)];s:=f.scheduler[pool]
-  if s.qualification!=nil&&now.Sub(s.qualification.StartedAt)<qualificationRenewal{continue}
+  if l,ids:=f.lifecycleQualificationWorkLocked(pool,s,now);l!=nil{
+   if !l.preflight&&s.qualification!=nil&&now.Sub(s.qualification.StartedAt)<qualificationRenewal{continue}
+   if status,_:=f.startScopedQualificationLocked(pool,s.revision,l.kind,l,ids);status==202{return}
+   continue
+  }
+  if !s.qualificationRouting().AutoRevalidate|| (s.qualification!=nil&&now.Sub(s.qualification.StartedAt)<qualificationRenewal){continue}
   config:=s.policy.TokenAdmission
   model:=s.policy.Replicas[config.ReferenceReplica].Model
   needed:=false

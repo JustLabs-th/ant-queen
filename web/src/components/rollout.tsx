@@ -2,6 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import {
+  LifecycleQualificationStatus,
+  type LifecycleQualification,
+} from "./lifecycle-qualification";
 
 type Plan = {
   min_samples: number;
@@ -31,6 +35,7 @@ type Run = {
   model: string;
   state: string;
   message: string;
+  qualification?: LifecycleQualification;
   plan: Plan;
   expires_at: string;
   stage_index: number;
@@ -95,7 +100,8 @@ export function RolloutPanel({ owner, generation }: { owner: boolean; generation
       </div>
       <p>
         Test a verified, drained replica at 5%, 10%, 25% and 50% of matching requests. Preserve the
-        baseline; promote to normal routing or safely drain the candidate.
+        baseline; promote to normal routing or safely drain the candidate. Strict qualification
+        pools check the drained replica before starting 5% traffic.
       </p>
       {open && <Rollout key={generation} owner={owner} />}
     </section>
@@ -281,9 +287,13 @@ function Rollout({ owner }: { owner: boolean }) {
           {run && (
             <>
               <h3>
-                {run.state} · Stage {run.stage_index + 1}/4 · {run.stage.percent}% cap
+                {run.state} ·{" "}
+                {run.stage.percent === 0
+                  ? "Pre-traffic qualification"
+                  : `Stage ${run.stage_index + 1}/4 · ${run.stage.percent}% cap`}
               </h3>
               <p>{run.message}</p>
+              {run.qualification && <LifecycleQualificationStatus value={run.qualification} />}
               <p>
                 Expires: {new Date(run.expires_at).toLocaleString()} · Observation:{" "}
                 {Math.floor(run.stage.elapsed_seconds)} seconds
@@ -296,7 +306,7 @@ function Rollout({ owner }: { owner: boolean }) {
               {running && (
                 <p>{run.gate_reason || "Stage passed; Owner may authorize the next action."}</p>
               )}
-              <StageMetrics stage={run.stage} />
+              {run.stage.percent > 0 && <StageMetrics stage={run.stage} />}
               {run.history.length > 0 && (
                 <details>
                   <summary>Completed stages ({run.history.length})</summary>

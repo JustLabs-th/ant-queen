@@ -46,7 +46,7 @@ type Qualification = {
   model: string;
   reference_replica: string;
   method: "tokenize" | "render";
-  source?: "manual" | "automatic";
+  source?: "manual" | "automatic" | "rollout" | "scaling";
   state: "running" | "passed" | "failed" | "incomplete" | "stale";
   reason?: string;
   revision: number;

@@ -1282,3 +1282,62 @@ Probes use the existing real in-flight accounting and may briefly cause
 429 responses; no automatic start, stop, cordon, rollout or deploy occurs.
 Qualification is still limited to fixed synthetic tokenizer/render
 fixtures, not proof of identical model weights, behavior or all inputs.
+
+### V4.24 — Qualification-aware rollout and scaling
+
+This is an additive integration of V4.15/V4.16 and the V4.23 strict
+qualification gate. No new switch, API write action, engine lifecycle
+command or external dependency is needed. Only pools explicitly configured
+with `token_admission.qualification_routing.require_passed: true` use these
+lifecycle checks. Advisory/legacy pools retain their prior behavior.
+Owner must still authorize the existing rollout/scaling window and approved
+engine origins; Admin has observation-only access.
+
+- **Canary:** the start action requires the existing fresh activation
+  verification and a qualified matching baseline on other nodes. The
+  candidate stays drained at a 0% cap while a scoped compatibility check
+  runs. Only after the reference and candidate pass, and all original
+  guards are rechecked, does the controller resume the candidate and start
+  the first 5% traffic stage. Pending checks do not accumulate canary or
+  baseline stage samples. Stage advancement and promotion continue to
+  require the original observation gates plus fresh qualification. Loss
+  of evidence in a running canary uses existing rollback/drain behavior.
+- **Scaling:** require fresh evidence for all initial active members.
+  Three fresh high-load samples and the existing cooldown/bounds still
+  select a standby. The selected warm replica remains drained, is not
+  counted in active capacity, and cannot be manually resumed or removed
+  during the pending check. A successful check revalidates the approved
+  inventory, current policy, capacity, origin and lifecycle stamps before
+  adding it. A mismatch or verification/operation failure suspends the
+  scaling window without adding capacity. Unqualified active members
+  cause a strict scaling window to suspend rather than risking scale-in.
+  Operator stop preserves current membership. No engine is started or
+  stopped by the check.
+- **Safety:** qualification is the same fixed synthetic V4.22 suite and
+  bounded fleet worker. A scope permits only the exact current approved
+  operation to check its selected drained candidate and active reference;
+  other maintenance, lifecycle, readiness, pressure, in-flight, idle
+  metrics and queue guards remain in force. Evidence stays in RAM and
+  never enables arbitrary drained traffic. On a successful controlled
+  routing-only resume the evidence stamp is updated with the new
+  qualification epoch under the same lock. Ordinary drain/resume still
+  invalidates evidence. Rollback, stop, timeout, policy/identity change
+  or lifecycle cancellation cannot authorize a late resume.
+- **Limits:** pending preflight waits at most three minutes, capped by
+  the owner-approved operation window and the existing 60-second canary
+  activation verification lifetime. Qualify the baseline and let the
+  fleet qualification cooldown elapse before verifying and starting a
+  canary. Qualification never jumps queued or active inference. Sustained
+  traffic may prevent a quiet check and cause a safe rollback/suspension;
+  it is not a guarantee of instantaneous capacity under overload. Strict
+  preflight is part of the approved operation even when periodic
+  `auto_revalidate` is false. With auto revalidation enabled, the same
+  scoped runner can renew active evidence during an approved window;
+  expiry or mismatch can still fail closed. An owner must reauthorize a
+  suspended scaling window or rolled-back candidate after remediation.
+
+The existing Admin rollout and scaling panels expose a read-only
+`qualification` object (candidate, pending/checking/passed/failed/cancelled,
+safe reason and timestamps). No additional permissions are granted.
+Workload scheduling shows rollout/scaling as the qualification report
+source. Management responses remain schema version 1 (additive fields).

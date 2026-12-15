@@ -90,6 +90,8 @@ type RolloutRun struct {
 	CanAdvance bool `json:"can_advance"`
 	CanPromote bool `json:"can_promote"`
 	GateReason string `json:"gate_reason,omitempty"`
+ Qualification *LifecycleQualification `json:"qualification,omitempty"`
+ qualificationRevision uint64
 	candidateEpoch uint64
 	policyRevision string
 }
@@ -140,16 +142,33 @@ func (f *Fleet) rolloutStartReason(r *replica,now time.Time) string {
 	if run:=f.rollouts[r.view.Pool];run!=nil && run.State=="running" {return "pool already has an active rollout"}
 	if why:=f.activationResumeReason(r,now);why!="" {return why}
 	if f.rolloutBaselineCount(r,r.activation.Model,now)<f.minimumReady() {return "fresh active matching baseline replicas on other nodes required"}
+ if s:=f.strictScheduling(r.view.Pool);s!=nil{
+  if existing:=f.scaling[r.view.Pool];existing!=nil&&existing.State=="running"{return "stop scaling window before qualified rollout"}
+  if _,ok:=s.policy.Replicas[r.view.ID];!ok{return "candidate is outside the qualification policy"}
+  if f.qualifiedBaselineCountLocked(r,r.activation.Model,now)<f.minimumReady(){return "fresh qualified baseline replicas required"}
+ }
 	return ""
 }
 func (f *Fleet) rolloutGuardReason(run *RolloutRun,now time.Time) string {
 	r:=f.rolloutReplica(run)
 	if !now.Before(run.ExpiresAt) {return "rollout window expired"}
 	if f.activationMaintenance() {return "maintenance window started"}
-	if r==nil || !r.visible() || r.view.State!="active" || f.cordoned[r.view.Node] || r.view.Benchmarking ||
+	state:="active"
+ if run.Qualification.waiting(){
+  state="drained"
+  if !now.Before(run.Qualification.RequestedAt.Add(lifecycleQualificationWait)){return "candidate qualification deadline exceeded"}
+  if r==nil||qualificationIdentity(r)!=run.Qualification.stamp||r.activation==nil||r.activation.State!="verified"||!r.activation.SmokePassed||r.activation.VerifiedAt==nil||!freshAt(*r.activation.VerifiedAt,now,activationVerificationTTL)||r.activation.verifiedEpoch!=r.epoch{return "candidate verification or identity changed"}
+ }
+ if r==nil || !r.visible() || r.view.State!=state || f.cordoned[r.view.Node] || r.view.Benchmarking ||
 		r.epoch!=run.candidateEpoch || !r.view.Ready || !freshAt(r.view.ObservedAt,now,freshness) || !activationExactModel(r.view.Models,run.Model) {return "candidate readiness, exact model or lifecycle changed"}
 	if f.policyRevision(f.policy(run.Pool))!=run.policyRevision {return "routing configuration changed"}
 	if f.rolloutBaselineCount(r,run.Model,now)<f.minimumReady() {return "insufficient healthy baseline on other nodes"}
+ if run.Qualification!=nil{
+  s:=f.strictScheduling(run.Pool)
+  if s==nil||s.revision!=run.qualificationRevision{return "qualification policy changed"}
+  if f.qualifiedBaselineCountLocked(r,run.Model,now)<f.minimumReady(){return "insufficient qualified baseline"}
+  if !run.Qualification.waiting()&&f.qualificationEvidenceReasonLocked(run.Pool,s,run.Candidate,now)!=""{return "candidate qualification no longer current"}
+ }
 	return ""
 }
 func rolloutThresholdFailure(run *RolloutRun) string {
@@ -164,7 +183,8 @@ func rolloutThresholdFailure(run *RolloutRun) string {
 func (f *Fleet) rolloutGate(run *RolloutRun,now time.Time) string {
 	if run.State!="running" {return "rollout is not running"}
 	if why:=f.rolloutGuardReason(run,now);why!="" {return why}
-	if why:=rolloutThresholdFailure(run);why!="" {return why}
+	if run.Qualification.waiting(){return "waiting for candidate qualification before canary traffic"}
+ if why:=rolloutThresholdFailure(run);why!="" {return why}
 	p,s:=run.Plan,run.Stage
 	if now.Sub(s.StartedAt)<time.Duration(p.MinStageSeconds)*time.Second {return "minimum observation duration not reached"}
 	if s.Canary.Success<p.MinSamples || s.Baseline.Success<p.MinSamples {return "insufficient successful header samples in both cohorts"}
@@ -176,6 +196,7 @@ func (f *Fleet) rolloutGate(run *RolloutRun,now time.Time) string {
 func (f *Fleet) rollbackRolloutLocked(run *RolloutRun,reason string,now time.Time) {
 	if run.State!="running" {return}
 	run.State,run.Message,run.FinishedAt="rolled_back",reason,&now
+ if run.Qualification.waiting(){run.Qualification.finish("cancelled",reason,now)}
 	run.Stage=run.Stage.snapshot(now)
 	r:=f.rolloutReplica(run)
 	if r==nil {return}
@@ -201,6 +222,7 @@ func (f *Fleet) rolloutTargetLocked(r *replica,now time.Time)RolloutTarget {
 	if run:=f.rollouts[r.view.Pool];run!=nil && run.Candidate==t.ID {
 		x:=*run
 		x.History=append([]RolloutStage{},run.History...)
+  x.Qualification=run.Qualification.snapshot()
 		if run.State=="running" {x.Stage=run.Stage.snapshot(now)}
 		x.GateReason=f.rolloutGate(run,now)
 		x.CanAdvance=x.GateReason=="" && run.StageIndex<len(rolloutPercents)-1
@@ -233,8 +255,15 @@ func (f *Fleet) RolloutAction(id,action string,req RolloutRequest)(RolloutTarget
 		run=&RolloutRun{ID:rand.Text(),Pool:r.view.Pool,Candidate:id,Model:r.activation.Model,State:"running",Message:"canary limited to first stage; baseline preserved",
 			Plan:*req.Draft.Plan,StartedAt:now,ExpiresAt:now.Add(time.Duration(req.Draft.Plan.WindowMinutes)*time.Minute),Stage:RolloutStage{Percent:rolloutPercents[0],StartedAt:now},
 			History:[]RolloutStage{},candidateEpoch:r.epoch,policyRevision:f.policyRevision(f.policy(r.view.Pool))}
-		if status,err:=f.actionLocked(r,"resume");err!=nil {return RolloutTarget{},status,err}
-		r.activation.State,r.activation.Message="activated","routing controlled by canary rollout"
+		if s:=f.strictScheduling(r.view.Pool);s!=nil{
+   run.qualificationRevision=s.revision
+   run.Qualification=newLifecycleQualification(r,now)
+   run.Stage.Percent=0
+   run.Message="candidate drained while waiting for compatibility qualification"
+  }else{
+   if status,err:=f.actionLocked(r,"resume");err!=nil {return RolloutTarget{},status,err}
+   r.activation.State,r.activation.Message="activated","routing controlled by canary rollout"
+  }
 		if f.rollouts==nil {f.rollouts=map[string]*RolloutRun{}}
 		f.rollouts[run.Pool]=run
 	} else {
@@ -261,7 +290,7 @@ func (f *Fleet) RolloutAction(id,action string,req RolloutRequest)(RolloutTarget
 // Decision is read-only and deterministic. It cannot accumulate catch-up
 // traffic: each percentage slot is used at most once per admitted request.
 func (f *Fleet) rolloutSlotLocked(run *RolloutRun,model string,now time.Time)bool {
-	if run==nil || run.State!="running" || run.Model!=model || f.rolloutGuardReason(run,now)!="" || rolloutThresholdFailure(run)!="" {return false}
+	if run==nil || run.State!="running" || run.Qualification.waiting() || run.Model!=model || f.rolloutGuardReason(run,now)!="" || rolloutThresholdFailure(run)!="" {return false}
 	r:=f.rolloutReplica(run)
 	if r==nil || f.replicaRoutingReason(r,now)!="" || f.poolAtCapacity(run.Pool) {return false}
 	baseline:=false
@@ -277,7 +306,7 @@ func (f *Fleet) rolloutSlotLocked(run *RolloutRun,model string,now time.Time)boo
 type rolloutTicket struct {Pool,RunID string; StageIndex int; Canary bool}
 func (f *Fleet) rolloutAdmissionLocked(r *replica,pool,model string)*rolloutTicket {
 	run:=f.rollouts[pool]
-	if run==nil || run.State!="running" || run.Model!=model {return nil}
+	if run==nil || run.State!="running" || run.Qualification.waiting() || run.Model!=model {return nil}
 	canary:=r.view.ID==run.Candidate
 	if canary {run.Stage.Canary.Admitted++} else {run.Stage.Baseline.Admitted++}
 	return &rolloutTicket{Pool:pool,RunID:run.ID,StageIndex:run.StageIndex,Canary:canary}

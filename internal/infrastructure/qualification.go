@@ -48,6 +48,7 @@ type QualificationRun struct {
  Cases []string `json:"cases"`
  Results []QualificationResult `json:"results"`
  Reason string `json:"reason,omitempty"`
+ lifecycle *qualificationLifecycle
 }
 type qualificationStamp struct {
  found bool
@@ -106,11 +107,15 @@ func (f *Fleet) qualificationCurrentLocked(pool,id,model string,stamp qualificat
 
 // Called under f.mu; qualification must not take capacity from active inference,
 // queued work, lifecycle orchestration, or a simultaneous tokenizer probe.
-func (f *Fleet) qualificationReasonLocked(s *schedulingPool,r *replica,model string,now time.Time)string{
+func (f *Fleet) qualificationReasonLocked(s *schedulingPool,r *replica,model string,now time.Time,l *qualificationLifecycle)string{
  if r==nil||!r.visible(){return "not_registered"}
- if why:=f.replicaRoutingReason(r,now);why!=""{return why}
+ candidate:=*r
+ drained:=l!=nil&&l.preflight&&l.candidate==r.view.ID&&r.view.State=="drained"
+ if drained{candidate.view.State="active"}
+ if why:=f.replicaRoutingReason(&candidate,now);why!=""{return why}
  if !freshAt(r.view.ObservedAt,now,freshness){return "unready_or_stale"}
- if f.maintenanceLocked()||activationOwned(r)||f.performanceGuardLocked(r,nil,now)!=""{return "operation_active"}
+ if f.maintenanceLocked()||(activationOwned(r)&&!(drained&&l.kind=="rollout")){return "operation_active"}
+ if l==nil{if f.performanceGuardLocked(r,nil,now)!=""{return "operation_active"}}else if !f.lifecycleScopeValidLocked(r.view.Pool,l,now){return "operation_changed"}
  if s.tokenizing!=0||len(s.queue)!=0||f.tokenizing>=globalTokenProbes||f.poolAtCapacity(r.view.Pool)||f.poolInFlight(r.view.Pool)!=0||!r.view.Metrics.Idle(){return "busy_or_idle_unknown"}
  if r.adapter.Name()!="vllm"||len(r.view.Models)!=1||!exactModel(r.view.Models,model){return "unsupported_or_model_mismatch"}
  if _,ok:=r.adapter.(engines.ChatFingerprintProbe);!ok{return "unsupported_adapter"}
@@ -125,6 +130,9 @@ func (f *Fleet) StartQualification(pool string,req QualificationRequest)(int,err
 }
 
 func (f *Fleet) startQualificationLocked(pool string,revision uint64,source string)(int,error){
+ return f.startScopedQualificationLocked(pool,revision,source,nil,nil)
+}
+func (f *Fleet) startScopedQualificationLocked(pool string,revision uint64,source string,l *qualificationLifecycle,selected []string)(int,error){
  s:=f.scheduler[pool]
  if s==nil||s.policy.TokenAdmission==nil{return 404,errors.New("token admission not configured for pool")}
  now:=time.Now().UTC()
@@ -132,16 +140,17 @@ func (f *Fleet) startQualificationLocked(pool string,revision uint64,source stri
  config:=*s.policy.TokenAdmission
  ref:=f.qualificationReplicaLocked(pool,config.ReferenceReplica)
  model:=s.policy.Replicas[config.ReferenceReplica].Model
- if f.qualificationReasonLocked(s,ref,model,now)!=""{return 409,errors.New("reference must be ready, idle and eligible")}
+ if f.qualificationReasonLocked(s,ref,model,now,l)!=""{return 409,errors.New("reference must be ready, idle and eligible")}
  cases:=qualificationCases(config,model)
  method:="tokenize";if config.RenderChat!=nil{method="render"}
- run:=&QualificationRun{Pool:pool,Model:model,Reference:config.ReferenceReplica,Method:method,State:"running",Source:source,Revision:s.revision,StartedAt:now,Cases:[]string{},Results:[]QualificationResult{}}
+ run:=&QualificationRun{Pool:pool,Model:model,Reference:config.ReferenceReplica,Method:method,State:"running",Source:source,Revision:s.revision,StartedAt:now,Cases:[]string{},Results:[]QualificationResult{},lifecycle:l}
  for _,c:=range cases{run.Cases=append(run.Cases,c.name)}
  ids:=make([]string,0,len(s.policy.Replicas))
- for id:=range s.policy.Replicas{if id!=run.Reference{ids=append(ids,id)}}
+ if l==nil{for id:=range s.policy.Replicas{if id!=run.Reference{ids=append(ids,id)}}}else{for _,id:=range selected{if id!=run.Reference{ids=append(ids,id)}}}
  sort.Strings(ids);ids=append([]string{run.Reference},ids...)
  for _,id:=range ids{run.Results=append(run.Results,QualificationResult{Replica:id,State:"pending",Checks:[]QualificationCheck{},stamp:qualificationIdentity(f.qualificationReplicaLocked(pool,id))})}
  s.qualification=run;f.qualificationRunning=true;f.lastQualification=now;f.lastQualificationPool=pool
+ if l!=nil{f.markLifecycleCheckingLocked(pool,l)}
  go f.runQualification(s,run,config,cases)
  return 202,nil
 }
@@ -154,10 +163,10 @@ func (f *Fleet) qualificationProbe(ctx context.Context,s *schedulingPool,run *Qu
  now:=time.Now()
  r:=f.qualificationReplicaLocked(run.Pool,res.Replica)
  if ctx.Err()!=nil{result.Reason="qualification_deadline";f.mu.Unlock();return engines.PromptFingerprint{},result}
- if s.revision!=run.Revision||!f.qualificationCurrentLocked(run.Pool,run.Reference,run.Model,reference,now){result.Reason="reference_or_policy_changed";f.mu.Unlock();return engines.PromptFingerprint{},result}
- if !f.qualificationCurrentLocked(run.Pool,res.Replica,run.Model,res.stamp,now){result.Reason="replica_not_ready_or_changed";f.mu.Unlock();return engines.PromptFingerprint{},result}
+ if s.revision!=run.Revision||!f.qualificationRunCurrentLocked(run,run.Reference,reference,now){result.Reason="reference_or_policy_changed";f.mu.Unlock();return engines.PromptFingerprint{},result}
+ if !f.qualificationRunCurrentLocked(run,res.Replica,res.stamp,now){result.Reason="replica_not_ready_or_changed";f.mu.Unlock();return engines.PromptFingerprint{},result}
  cap:=s.policy.Replicas[res.Replica]
- if why:=f.qualificationReasonLocked(s,r,run.Model,now);why!=""{result.Reason=why;f.mu.Unlock();return engines.PromptFingerprint{},result}
+ if why:=f.qualificationReasonLocked(s,r,run.Model,now,run.lifecycle);why!=""{result.Reason=why;f.mu.Unlock();return engines.PromptFingerprint{},result}
  if !basicWorkloadFits(cap,schedulingWork{model:run.Model,bytes:len(c.body),output:qualificationOutput}){result.Reason="fixture_exceeds_declared_envelope";f.mu.Unlock();return engines.PromptFingerprint{},result}
  adapter:=r.adapter.(engines.ChatFingerprintProbe)
  r.view.InFlight++;s.tokenizing++;f.tokenizing++
@@ -175,7 +184,7 @@ func (f *Fleet) qualificationProbe(ctx context.Context,s *schedulingPool,run *Qu
  expired:=probeCtx.Err()!=nil;cancel()
  f.mu.Lock()
  s.tokenizing--;f.tokenizing--;f.releaseLocked(r)
- valid:=s.revision==run.Revision&&f.qualificationCurrentLocked(run.Pool,res.Replica,run.Model,res.stamp,time.Now())&&f.qualificationCurrentLocked(run.Pool,run.Reference,run.Model,reference,time.Now())
+ valid:=s.revision==run.Revision&&f.qualificationRunCurrentLocked(run,res.Replica,res.stamp,time.Now())&&f.qualificationRunCurrentLocked(run,run.Reference,reference,time.Now())
  f.mu.Unlock()
  if !valid{result.Reason="replica_or_reference_changed";return engines.PromptFingerprint{},result}
  if err!=nil||expired{
@@ -236,6 +245,7 @@ func (f *Fleet) runQualification(s *schedulingPool,run *QualificationRun,config 
   if res.State=="error"||res.State=="mismatch"{run.State="failed";run.Reason="qualification_failed";break}
   if res.State!="passed"{run.State="incomplete";run.Reason="not_all_replicas_checked"}
  }
+ f.finishLifecycleQualificationLocked(s,run,now)
 }
 
 // Clone the latest report while locked; no retained token IDs, digests, images,

@@ -135,7 +135,7 @@ func (f *Fleet) Deployments() DeploymentView {
 		out.Profiles=append(out.Profiles,DeploymentProfileView{
 			ID:v.ID,Node:v.Node,Pool:v.Pool,Engine:v.Engine,Origin:r.origin.String(),Registered:r.registered,
 			CanStart:v.CanStart,CanStop:v.CanStop,Weight:v.Weight,MaxInFlight:v.MaxInFlight,State:state,
-			CanRemove:r.registered && !activationOwned(r) && !f.rolloutOwned(r) && v.InFlight==0 && !v.Benchmarking && (v.State=="drained" || v.State=="stopped"),
+			CanRemove:r.registered && !activationOwned(r) && !f.rolloutOwned(r) && !f.scalingQualificationOwned(r) && v.InFlight==0 && !v.Benchmarking && (v.State=="drained" || v.State=="stopped"),
 		})
 	}
 	return out
@@ -157,7 +157,7 @@ func (f *Fleet) setDeploymentLocked(id string,registered bool) (int,error) {
 	for _,r:=range f.replicas {
 		if !r.profile || r.spec.ID!=id { continue }
 		if r.registered==registered { return 200,nil }
-		if activationOwned(r) || f.rolloutOwned(r) {return 409,errors.New("activation wizard or canary rollout owns replica; finish or cancel it first")}
+		if activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r) {return 409,errors.New("activation, canary or scaling qualification owns replica; finish or cancel it first")}
 		v:=&r.view
 		if !registered && (v.InFlight!=0 || v.Benchmarking || (v.State!="drained" && v.State!="stopped")) {
 			return 409,errors.New("drain the replica and finish lifecycle operations before unregistering")

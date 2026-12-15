@@ -255,7 +255,7 @@ func (f *Fleet) Views() []ReplicaView {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
-		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r)
+		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r)
 		v.Ready = ready(v, time.Now())
 		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -455,7 +455,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
-	if activationOwned(r) || f.rolloutOwned(r) {return 409,errors.New("activation wizard or canary rollout owns replica; finish or cancel it first")}
+	if activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r) {return 409,errors.New("activation, canary or scaling qualification owns replica; finish or cancel it first")}
 	status,err:=f.actionLocked(r,action)
 	if err==nil {r.activation=nil}
 	return status,err

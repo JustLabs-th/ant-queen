@@ -2,6 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import {
+  LifecycleQualificationStatus,
+  type LifecycleQualification,
+} from "./lifecycle-qualification";
 
 type Plan = {
   min_replicas: number;
@@ -15,6 +19,7 @@ type Run = {
   id: string;
   state: string;
   message: string;
+  qualification?: LifecycleQualification;
   active: number;
   capacity: number;
   in_flight: number;
@@ -183,6 +188,7 @@ function AutoscalingControls({ generation, owner }: { generation: number; owner:
         <>
           <h3>Scaling window: {run.state}</h3>
           <p>{run.message}</p>
+          {run.qualification && <LifecycleQualificationStatus value={run.qualification} />}
           <p>
             {run.active} active · {run.capacity} slots · {run.in_flight} in-flight
           </p>
