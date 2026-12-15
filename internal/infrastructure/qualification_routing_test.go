@@ -55,7 +55,11 @@ func TestQualificationRoutingReferenceChangeAndExpiry(t *testing.T){
  if run:=waitQualification(t,f);run.State!="passed"{t.Fatal(run)}
  qualificationAdmission(t,f,20,200,"r1")
  // A new stable reference token sequence must not reuse the prior baseline.
- a.mode.Store(1);resetQualificationCooldown(f);f.reconcileQualification()
+ a.mode.Store(1)
+ // Enter the renewal window; a remote change that is not visible in health
+ // observations is detected at the next scheduled synthetic comparison.
+ f.mu.Lock();ref:=s.qualificationEvidence["r0"];ref.checkedAt=time.Now().Add(-14*time.Minute);s.qualificationEvidence["r0"]=ref;f.mu.Unlock()
+ resetQualificationCooldown(f);f.reconcileQualification()
  if run:=waitQualification(t,f);run.State!="failed"{t.Fatal(run)}
  qualificationAdmission(t,f,20,503,"")
  qualificationAdmission(t,f,4,200,"r0")
