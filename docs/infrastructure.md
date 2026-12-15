@@ -1166,8 +1166,8 @@ Content-Type: application/json
 Returns 202 on acceptance; the latest report appears in
 `GET /admin/api/infrastructure/scheduling` (schema version 1, additive
 qualification fields). No arbitrary prompt, tool schema, image, engine URL,
-credential, or command is accepted by this endpoint. The result is ephemeral
-and advisory: **it never enables token admission, changes weights,
+credential, or command is accepted by this endpoint. The V4.22 result is ephemeral
+and advisory by default (see V4.23 for optional enforcement): **it never enables token admission, changes weights,
 cordons/drains replicas, starts/stops engines, or blocks normal routing based
 on a previous qualification result**. Byte-mode and non-vLLM pools are not
 qualified by this version.
@@ -1189,7 +1189,8 @@ For fixed synthetic probes only, compare ordered token IDs using SHA-256
 over a length-delimited fixed-width encoding; render mode also compares
 validated image placeholder ranges. Equal counts with different tokens
 are a mismatch. Synthetic digests stay local to the active run and are not
-published or retained. Normal admission still returns only the count and
+published or retained in default advisory mode. V4.23 optionally retains a
+bounded synthetic reference signature in memory. Normal admission still returns only the count and
 limit; it does not fingerprint customer prompts. Report stores case name,
 safe reason, input/reference counts and context limit. Tokenize results
 check that engine-reported max_model_len covers the declared replica context.
@@ -1218,3 +1219,66 @@ arbitrary tool grammars, image processor tensors, generation usage, or
 accuracy**. The operator still must verify exact deployed configuration
 and representative production-shaped usage before enabling token admission.
 This is not a cryptographic attestation of the remote engine or GPU.
+
+### V4.23 — Qualification-aware routing and automatic revalidation
+
+Existing pools remain advisory, with no automatic probes or new routing
+restrictions. Operators may extend a configured V4.20/V4.21 token-admission
+policy with the following optional fields (inside `token_admission`):
+
+```json
+{
+  "qualification_routing": {
+    "require_passed": true,
+    "auto_revalidate": true
+  }
+}
+```
+
+The two switches are independent. Start with automatic revalidation in
+advisory mode to inspect results, then enable enforcement only after
+verifying model configuration and planning a maintenance window. These
+settings are static operator configuration, not user-request overrides or
+new Admin write actions. Owner retains the existing acknowledged manual
+check; Admin can read status. The scheduling panel displays mode, automatic
+revalidation, last run source, per-member evidence and expiry. Evidence
+passing the qualification gate is not a guarantee of available capacity.
+
+When `require_passed` is true, the fixed reference must have fresh evidence
+before receiving a customer's tokenizer/render request, and every selected
+inference replica must have matching current evidence. There is no
+byte-count or unqualified fallback. A request with no qualified fitting
+member fails with 503 (trace outcome `qualification_required`); queued
+requests stop waiting if all qualified fitting members lose evidence. Other
+routing, pressure, capacity, policy and drain gates still apply. Existing
+in-flight generation is not interrupted. A newly started/restarted
+controller has no evidence: strict traffic remains unavailable until a
+successful manual or automatic qualification. Drain/resume, observed model
+or readiness changes, revision changes, and elapsed freshness invalidate
+evidence; newly activated replicas must qualify before serving. Do not
+assume a strict pool can immediately serve a new canary or scaling member:
+the existing operation guards can defer qualification until the operation
+ends. Capacity benchmarks also respect workload gating.
+
+Evidence is stored in RAM only, one record per configured member. A bounded
+SHA-256 signature of the fixed synthetic reference suite binds candidate
+passes to the observed reference version. It is never exposed by the API
+or persisted and contains no customer data or raw token IDs. A changed or
+failed reference invalidates its previous candidate baseline; a failed
+candidate loses only its own evidence. Skipped checks retain still-current
+evidence, while each successful check renews that member's 15-minute TTL.
+Every candidate additionally depends on fresh reference evidence. The
+latest report is separate from these per-member records.
+
+Automatic revalidation uses the same bounded runner and operation guards
+as manual qualification: one fleet run, 60-second fleet cooldown, 90-second
+deadline, at least two minutes between runs per pool. The existing
+five-second reconciliation ticker considers enabled pools in rotating
+order. It requests checks for newly ready or stale members or evidence
+within two minutes of expiry. It skips unavailable or dormant members;
+busy pools may defer beyond expiry. This does not promise continuous
+service under sustained load: strict mode intentionally fails closed.
+Probes use the existing real in-flight accounting and may briefly cause
+429 responses; no automatic start, stop, cordon, rollout or deploy occurs.
+Qualification is still limited to fixed synthetic tokenizer/render
+fixtures, not proof of identical model weights, behavior or all inputs.

@@ -46,6 +46,7 @@ type Qualification = {
   model: string;
   reference_replica: string;
   method: "tokenize" | "render";
+  source?: "manual" | "automatic";
   state: "running" | "passed" | "failed" | "incomplete" | "stale";
   reason?: string;
   revision: number;
@@ -78,6 +79,11 @@ type Pool = {
   qualification_busy?: boolean;
   qualification_cooldown_seconds?: number;
   qualification?: Qualification;
+  qualification_routing?: {
+    require_passed: boolean;
+    auto_revalidate: boolean;
+    replicas: { replica: string; passed: boolean; reason?: string; valid_until?: string }[];
+  };
   token_admission?: {
     reference_replica: string;
     same_tokenizer_and_template: boolean;
@@ -328,14 +334,37 @@ function SchedulingControls({ owner }: { owner: boolean }) {
             <section aria-label="Engine compatibility">
               <h3>Engine compatibility</h3>
               <p>
-                Compare fixed synthetic prompts against the reference. Results are advisory and
-                expire after 15 minutes; routing is not changed.
+                Compare fixed synthetic prompts against the reference. Evidence expires after 15
+                minutes.{" "}
+                {pool.qualification_routing?.require_passed
+                  ? "Routing requires current qualification."
+                  : "Results are advisory; routing is not changed."}
               </p>
+              {pool.qualification_routing && (
+                <>
+                  <p>
+                    Automatic revalidation:{" "}
+                    {pool.qualification_routing.auto_revalidate ? "on (idle pools only)" : "off"}
+                  </p>
+                  <ul aria-label="Qualification gate evidence">
+                    {pool.qualification_routing.replicas.map((entry) => (
+                      <li key={entry.replica}>
+                        {entry.replica}: {entry.passed ? "qualified" : "not qualified"}
+                        {entry.reason ? " · " + entry.reason : ""}
+                        {entry.valid_until
+                          ? " · valid until " + new Date(entry.valid_until).toLocaleString()
+                          : ""}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
               {pool.qualification ? (
                 <>
                   <p>
                     Qualification: {pool.qualification.state} · {pool.qualification.method} ·
                     reference {pool.qualification.reference_replica}
+                    {pool.qualification.source ? " · " + pool.qualification.source : ""}
                     {pool.qualification.reason ? " · " + pool.qualification.reason : ""}
                   </p>
                   <p>

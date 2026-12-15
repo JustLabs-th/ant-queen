@@ -18,6 +18,7 @@ type TokenAdmissionConfig struct {
  SameTokenizer bool `json:"same_tokenizer_and_template"`
  TimeoutMS int `json:"timeout_ms"`
  RenderChat *RenderAdmissionConfig `json:"render_chat,omitempty"`
+ QualificationRouting *QualificationRoutingConfig `json:"qualification_routing,omitempty"`
 }
 func validateTokenAdmission(c Config,pool string,p SchedulingPolicy) error {
  q:=p.TokenAdmission

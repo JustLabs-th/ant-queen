@@ -91,6 +91,7 @@ type schedulingPool struct {
  admitted,rejected,timedOut,cancelled uint64
  trace []SchedulingTrace
  qualification *QualificationRun
+ qualificationEvidence map[string]qualificationEvidence
 }
 type SchedulingReplicaView struct {
  ID string `json:"id"`
@@ -115,6 +116,7 @@ type SchedulingPoolView struct {
  QualificationBusy bool `json:"qualification_busy,omitempty"`
  QualificationCooldownSeconds int `json:"qualification_cooldown_seconds,omitempty"`
  Qualification *QualificationRun `json:"qualification,omitempty"`
+ QualificationRouting *QualificationRoutingView `json:"qualification_routing,omitempty"`
  Admitted uint64 `json:"admitted"`
  Rejected uint64 `json:"rejected"`
  TimedOut uint64 `json:"timed_out"`
@@ -129,7 +131,7 @@ func (f *Fleet) initScheduling(c Config) {
  for pool,p:=range c.SchedulingPolicies {
   copied:=map[string]WorkloadCapability{}
   for id,v:=range p.Replicas{copied[id]=v};p.Replicas=copied
-  if p.TokenAdmission!=nil {q:=*p.TokenAdmission;if q.RenderChat!=nil{render:=*q.RenderChat;q.RenderChat=&render};p.TokenAdmission=&q}
+  if p.TokenAdmission!=nil {q:=*p.TokenAdmission;if q.RenderChat!=nil{render:=*q.RenderChat;q.RenderChat=&render};if q.QualificationRouting!=nil{routing:=*q.QualificationRouting;q.QualificationRouting=&routing};p.TokenAdmission=&q}
   f.scheduler[pool]=&schedulingPool{policy:p,revision:1}
  }
 }
@@ -145,6 +147,7 @@ func (f *Fleet) SchedulingView() SchedulingView {
    v.QualificationAvailable=true;v.QualificationBusy=f.qualificationRunning
    if left:=qualificationCooldown-now.Sub(f.lastQualification);left>0{v.QualificationCooldownSeconds=int((left+time.Second-1)/time.Second)}
    v.Qualification=f.qualificationViewLocked(s,now)
+   v.QualificationRouting=f.qualificationRoutingViewLocked(pool,s,now)
   }
   for _,r:=range f.replicas {
    cap,ok:=s.policy.Replicas[r.view.ID];if !ok || r.view.Pool!=pool {continue}
@@ -205,6 +208,7 @@ func (f *Fleet) workloadReason(r *replica,w *schedulingWork,now time.Time)string
  s:=f.scheduler[r.view.Pool];if s==nil{return ""}
  cap,ok:=s.policy.Replicas[r.view.ID];if !ok||!workloadFits(cap,*w){return "workload_envelope"}
  if w.counted && len(r.view.Models)!=1{return "tokenizer_model_ambiguous"}
+ if s.requireQualification() && f.qualificationEvidenceReasonLocked(r.view.Pool,s,r.view.ID,now)!=""{return "qualification_required"}
  return f.schedulerPressureReason(r,s,now)
 }
 func (f *Fleet) schedulerPressureReason(r *replica,s *schedulingPool,now time.Time)string {
@@ -263,9 +267,11 @@ func (f *Fleet) scheduledAdmission(ctx context.Context,pool,model string,stream 
   if err!=nil{return finish("tokenizer_unsupported_input",400,RoutingDecision{})}
   tuning=s.policy.Tuning;interactive=w.bytes<=tuning.InteractiveBytes&&w.output<=tuning.InteractiveOutput
   if ctx.Err()!=nil{return finish("cancelled",499,RoutingDecision{})}
+  if s.requireQualification() && f.qualificationEvidenceReasonLocked(pool,s,config.ReferenceReplica,time.Now())!=""{return finish("qualification_required",503,RoutingDecision{})}
   r,status:=f.reserveTokenProbeLocked(s,pool,w,time.Now())
   if r==nil {outcome:="tokenizer_unavailable";if status==429{outcome="tokenizer_busy"}else if status==422{outcome="envelope_rejected"};return finish(outcome,status,RoutingDecision{})}
   epoch:=r.epoch
+  stamp,revision:=qualificationIdentity(r),s.revision
   // Render response does not contain max_model_len. Use the declared
   // fixed reference context, and never accept a clamped output budget.
   referenceLimit:=s.policy.Replicas[r.view.ID].ContextTokens
@@ -283,6 +289,7 @@ func (f *Fleet) scheduledAdmission(ctx context.Context,pool,model string,stream 
   s.tokenizing--;f.tokenizing--;f.releaseLocked(r)
   if ctx.Err()!=nil{return finish("cancelled",499,RoutingDecision{})}
   if expired||!valid{return finish("tokenizer_unavailable",503,RoutingDecision{})}
+  if s.requireQualification()&&(s.revision!=revision||qualificationIdentity(r)!=stamp||f.qualificationEvidenceReasonLocked(pool,s,config.ReferenceReplica,time.Now())!=""){return finish("qualification_required",503,RoutingDecision{})}
   if render&&errors.Is(err,engines.ErrRenderBudget){
    w.counted,w.input,w.contextLimit=true,result.Count,result.MaxModelLen
    return finish("renderer_output_clamped",422,RoutingDecision{})
@@ -292,6 +299,7 @@ func (f *Fleet) scheduledAdmission(ctx context.Context,pool,model string,stream 
  }
  fits=false;for _,cap:=range s.policy.Replicas{if workloadFits(cap,w){fits=true;break}}
  if !fits{return finish("envelope_rejected",422,RoutingDecision{})}
+ if !f.hasQualifiedWorkloadLocked(pool,s,w,time.Now()){return finish("qualification_required",503,RoutingDecision{})}
  f.refreshRolloutsLocked(time.Now())
  best,d:=f.chooseWorkloadLocked(pool,model,stream,time.Now(),&w)
  if len(s.queue)==0&&best!=nil {ticket:=f.commitAdmissionLocked(best,pool,model);s.record(w,interactive,"admitted",start,d);f.mu.Unlock();return best,ticket,200}
@@ -308,6 +316,7 @@ func (f *Fleet) scheduledAdmission(ctx context.Context,pool,model string,stream 
   f.mu.Lock()
   now:=time.Now()
   if ctx.Err()!=nil {f.removeWaiter(s,waiter);return finish("cancelled",499,RoutingDecision{})}
+  if !f.hasQualifiedWorkloadLocked(pool,s,w,now){f.removeWaiter(s,waiter);return finish("qualification_required",503,RoutingDecision{})}
   if !now.Before(deadline){f.removeWaiter(s,waiter);return finish("timeout",503,d)}
   if s.next()==waiter {
    f.refreshRolloutsLocked(now);best,d=f.chooseWorkloadLocked(pool,model,stream,now,&w)

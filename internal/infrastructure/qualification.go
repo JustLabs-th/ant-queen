@@ -41,6 +41,7 @@ type QualificationRun struct {
  Reference string `json:"reference_replica"`
  Method string `json:"method"`
  State string `json:"state"`
+ Source string `json:"source,omitempty"`
  Revision uint64 `json:"revision"`
  StartedAt time.Time `json:"started_at"`
  FinishedAt *time.Time `json:"finished_at,omitempty"`
@@ -120,23 +121,27 @@ func (f *Fleet) StartQualification(pool string,req QualificationRequest)(int,err
  if !nodeID.MatchString(pool)||!req.Acknowledge||req.Revision==0{return 400,errors.New("invalid compatibility qualification approval")}
  if f==nil{return 409,errors.New("scheduler unavailable")}
  f.mu.Lock();defer f.mu.Unlock()
+ return f.startQualificationLocked(pool,req.Revision,"manual")
+}
+
+func (f *Fleet) startQualificationLocked(pool string,revision uint64,source string)(int,error){
  s:=f.scheduler[pool]
  if s==nil||s.policy.TokenAdmission==nil{return 404,errors.New("token admission not configured for pool")}
  now:=time.Now().UTC()
- if s.revision!=req.Revision||f.qualificationRunning||now.Sub(f.lastQualification)<qualificationCooldown||f.ctx==nil||f.ctx.Err()!=nil{return 409,errors.New("qualification busy, cooling down, or policy changed")}
+ if s.revision!=revision||f.qualificationRunning||now.Sub(f.lastQualification)<qualificationCooldown||f.ctx==nil||f.ctx.Err()!=nil{return 409,errors.New("qualification busy, cooling down, or policy changed")}
  config:=*s.policy.TokenAdmission
  ref:=f.qualificationReplicaLocked(pool,config.ReferenceReplica)
  model:=s.policy.Replicas[config.ReferenceReplica].Model
  if f.qualificationReasonLocked(s,ref,model,now)!=""{return 409,errors.New("reference must be ready, idle and eligible")}
  cases:=qualificationCases(config,model)
  method:="tokenize";if config.RenderChat!=nil{method="render"}
- run:=&QualificationRun{Pool:pool,Model:model,Reference:config.ReferenceReplica,Method:method,State:"running",Revision:s.revision,StartedAt:now,Cases:[]string{},Results:[]QualificationResult{}}
+ run:=&QualificationRun{Pool:pool,Model:model,Reference:config.ReferenceReplica,Method:method,State:"running",Source:source,Revision:s.revision,StartedAt:now,Cases:[]string{},Results:[]QualificationResult{}}
  for _,c:=range cases{run.Cases=append(run.Cases,c.name)}
  ids:=make([]string,0,len(s.policy.Replicas))
  for id:=range s.policy.Replicas{if id!=run.Reference{ids=append(ids,id)}}
  sort.Strings(ids);ids=append([]string{run.Reference},ids...)
  for _,id:=range ids{run.Results=append(run.Results,QualificationResult{Replica:id,State:"pending",Checks:[]QualificationCheck{},stamp:qualificationIdentity(f.qualificationReplicaLocked(pool,id))})}
- s.qualification=run;f.qualificationRunning=true;f.lastQualification=now
+ s.qualification=run;f.qualificationRunning=true;f.lastQualification=now;f.lastQualificationPool=pool
  go f.runQualification(s,run,config,cases)
  return 202,nil
 }
@@ -219,7 +224,9 @@ func (f *Fleet) runQualification(s *schedulingPool,run *QualificationRun,config 
    }
    if i==0{referencePassed=res.State=="passed"}
   }
-  f.mu.Lock();run.Results[i]=res;f.mu.Unlock()
+  f.mu.Lock();run.Results[i]=res
+  if config.QualificationRouting!=nil{f.recordQualificationEvidenceLocked(s,run,res,reference,baseline,time.Now())}
+  f.mu.Unlock()
  }
  f.mu.Lock();defer f.mu.Unlock()
  now:=time.Now().UTC();run.FinishedAt=&now;f.qualificationRunning=false
@@ -232,8 +239,8 @@ func (f *Fleet) runQualification(s *schedulingPool,run *QualificationRun,config 
 }
 
 // Clone the latest report while locked; no retained token IDs, digests, images,
-// tool contents or mutable slices escape Fleet. Evidence expires, is not a
-// routing gate, and is invalidated by observed model/lifecycle changes.
+// tool contents or mutable slices escape Fleet. The latest report is separate
+// from optional per-replica routing evidence.
 func (f *Fleet) qualificationViewLocked(s *schedulingPool,now time.Time)*QualificationRun{
  if s.qualification==nil{return nil}
  run:=*s.qualification

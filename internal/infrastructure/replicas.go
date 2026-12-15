@@ -177,6 +177,7 @@ type Fleet struct {
  tokenizing int
  qualificationRunning bool
  lastQualification time.Time
+ lastQualificationPool string
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -308,7 +309,7 @@ func (f *Fleet) Run(ctx context.Context) {
 		go func(){
 			defer wg.Done()
 			ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
-			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{})}}
+			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{});f.reconcileQualification()}}
 		}()
 	}
 	for _, r := range f.replicas {

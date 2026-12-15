@@ -44,11 +44,25 @@ for (const owner of [true, false]) {
                     ? {
                         qualification_available: true,
                         qualification_cooldown_seconds: qualificationWrites ? 50 : 0,
+                        qualification_routing: {
+                          require_passed: true,
+                          auto_revalidate: true,
+                          replicas: [
+                            {
+                              replica: "gpu",
+                              passed: qualificationWrites > 0,
+                              ...(qualificationWrites
+                                ? { valid_until: new Date(Date.now() + 900000).toISOString() }
+                                : { reason: "reference_not_qualified" }),
+                            },
+                          ],
+                        },
                         qualification: {
                           pool: "coding",
                           model: "model",
                           reference_replica: "gpu",
                           method: "render",
+                          source: qualificationWrites ? "manual" : "automatic",
                           revision: 1,
                           state: qualificationWrites ? "passed" : "stale",
                           started_at: new Date().toISOString(),
@@ -186,11 +200,15 @@ for (const owner of [true, false]) {
         if (render) {
           const section = panel.getByRole("region", { name: "Engine compatibility" });
           await expect(section.getByText(/Qualification: stale/)).toBeVisible();
+          await expect(section.getByText(/Routing requires current qualification/)).toBeVisible();
+          await expect(section.getByText(/Automatic revalidation: on/)).toBeVisible();
+          await expect(section.getByText(/gpu: not qualified/)).toBeVisible();
           if (owner) {
             await expect(qualify).toBeDisabled();
             await section.getByRole("checkbox", { name: /I approve synthetic probes/ }).check();
             await qualify.click();
             await expect(section.getByText(/Qualification: passed/)).toBeVisible();
+            await expect(section.getByText(/gpu: qualified/)).toBeVisible();
             await expect(section.getByText(/Cooldown: 50 s/)).toBeVisible();
             await expect(qualify).toBeDisabled();
             expect(qualificationWrites).toBe(1);
