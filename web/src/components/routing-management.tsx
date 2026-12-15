@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 
 type Policy = {
-  strategy: "weighted_least_inflight" | "adaptive";
+  strategy: "weighted_least_inflight" | "adaptive" | "cache_aware";
   max_in_flight: number;
   max_waiting_requests: number;
   max_kv_cache_ratio: number;
@@ -36,6 +36,8 @@ type Candidate = {
   running_requests: number | null;
   waiting_requests: number | null;
   kv_cache_ratio: number | null;
+  prefix_cache_hit_ratio?: number | null;
+  prefix_cache_queried_tokens?: number | null;
   memory_pressure: number | null;
   memory_kind?: string;
   header_latency_ms: number | null;
@@ -67,6 +69,7 @@ const endpoint = "/infrastructure/routing";
 const strategies = {
   weighted_least_inflight: "Weighted least in-flight",
   adaptive: "Adaptive (observed pressure)",
+  cache_aware: "Cache-aware adaptive",
 };
 const reasonLabels: Record<string, string> = {
   not_registered: "Not registered",
@@ -90,6 +93,7 @@ const signalLabels: Record<string, string> = {
   engine_running: "Engine running",
   engine_queue: "Engine queue",
   kv_cache: "KV cache",
+  prefix_cache_hit_ratio: "Observed prefix cache hit rate",
   node_memory_pressure: "Node memory pressure",
   header_latency: "Upstream header latency",
 };
@@ -294,6 +298,7 @@ export function RoutingManagementPanel({
                   >
                     <option value="weighted_least_inflight">Weighted least in-flight</option>
                     <option value="adaptive">Adaptive (observed pressure)</option>
+                    <option value="cache_aware">Cache-aware adaptive</option>
                   </select>
                 </label>
                 <label className="field">
@@ -423,6 +428,7 @@ export function RoutingManagementPanel({
                 Latency is observed upstream response-header latency, not time to first token.
                 Unknown or stale measurements are not treated as zero.
               </p>
+              <p>Prefix hit rate is observed, not a prediction for the next request.</p>
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -455,7 +461,13 @@ export function RoutingManagementPanel({
                         <td>
                           {value(c.running_requests)} / {value(c.waiting_requests)}
                         </td>
-                        <td>{pct(c.kv_cache_ratio)}</td>
+                        <td>
+                          {pct(c.kv_cache_ratio)}
+                          <small>Prefix hit: {pct(c.prefix_cache_hit_ratio ?? null)}</small>
+                          <small>
+                            Queried tokens: {value(c.prefix_cache_queried_tokens ?? null)}
+                          </small>
+                        </td>
                         <td>
                           {pct(c.memory_pressure)}
                           <small>

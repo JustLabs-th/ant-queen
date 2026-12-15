@@ -26,7 +26,7 @@ type RoutingPolicy struct {
 }
 func DefaultRoutingPolicy() RoutingPolicy { return RoutingPolicy{Strategy:WeightedRouting} }
 func ValidateRoutingPolicy(p RoutingPolicy) error {
-	if p.Strategy!=WeightedRouting && p.Strategy!=AdaptiveRouting { return errors.New("unknown routing strategy") }
+	if p.Strategy!=WeightedRouting && p.Strategy!=AdaptiveRouting && p.Strategy!=CacheAwareRouting { return errors.New("unknown routing strategy") }
 	if p.MaxInFlight<0 || p.MaxInFlight>640000 || p.MaxWaiting<0 || p.MaxWaiting>10000 ||
 		math.IsNaN(p.MaxKVRatio) || math.IsInf(p.MaxKVRatio,0) || p.MaxKVRatio<0 || p.MaxKVRatio>1 {
 		return errors.New("invalid routing limits")
@@ -49,6 +49,8 @@ type RoutingCandidate struct {
 	Running *float64 `json:"running_requests"`
 	Waiting *float64 `json:"waiting_requests"`
 	KVCache *float64 `json:"kv_cache_ratio"`
+	PrefixHitRatio *float64 `json:"prefix_cache_hit_ratio"`
+	PrefixQueriedTokens *float64 `json:"prefix_cache_queried_tokens"`
 	MemoryPressure *float64 `json:"memory_pressure"`
 	MemoryKind string `json:"memory_kind,omitempty"`
 	HeaderLatencyMS *float64 `json:"header_latency_ms"`
@@ -140,6 +142,7 @@ func (f *Fleet) routingCandidate(r *replica,model string,stream bool,now time.Ti
 		if validGauge(v.Metrics.Running,false) {c.Running=v.Metrics.Running}
 		if validGauge(v.Metrics.Waiting,false) {c.Waiting=v.Metrics.Waiting}
 		if validGauge(v.Metrics.KVCache,true) {c.KVCache=v.Metrics.KVCache}
+		c.PrefixHitRatio,c.PrefixQueriedTokens=r.cacheObservation(model,now)
 	}
 	if p,ok:=f.nodePressure[v.Node];ok && freshAt(p.At,now,nodePressureFreshness) {
 		value:=p.Ratio;c.MemoryPressure=&value;c.MemoryKind=p.Kind
@@ -170,7 +173,7 @@ func (f *Fleet) chooseWorkloadLocked(pool,model string,stream bool,now time.Time
   if canarySlot {for _,r:=range f.replicas {if r!=candidate && r.view.Pool==pool && r.view.Node!=candidate.view.Node && f.replicaRoutingReason(r,now)=="" && exactModel(r.view.Models,model) && f.workloadReason(r,work,now)=="" {baseline=true;break}}}
   canarySlot=canarySlot&&baseline
  }
-	running,queue,kv,memory,latency:=true,true,true,true,true
+	running,queue,kv,memory,latency,cache:=true,true,true,true,true,true
 	for _,r:=range f.replicas {
 		if !r.visible() || r.view.Pool!=pool {continue}
 		c:=f.routingCandidate(r,model,stream,now)
@@ -186,19 +189,22 @@ func (f *Fleet) chooseWorkloadLocked(pool,model string,stream bool,now time.Time
 			kv=kv && c.KVCache!=nil
 			memory=memory && c.MemoryPressure!=nil
 			latency=latency && c.HeaderLatencyMS!=nil && c.LatencySamples>=2
+			cache=cache && c.PrefixHitRatio!=nil && c.KVCache!=nil
 		}
 		d.Candidates=append(d.Candidates,c);choices=append(choices,r)
 	}
-	adaptive:=p.Strategy==AdaptiveRouting || work!=nil
+	adaptive:=p.Strategy==AdaptiveRouting || p.Strategy==CacheAwareRouting || work!=nil
  if work!=nil {d.Signals=append(d.Signals,"workload_envelope");d.Strategy="workload_adaptive"}
 	count:=0
 	for _,c:=range d.Candidates {if c.Eligible {count++}}
+	cache=cache && p.Strategy==CacheAwareRouting && count>1
 	if adaptive && count>0 {
 		if running {d.Signals=append(d.Signals,"engine_running")}
 		if queue {d.Signals=append(d.Signals,"engine_queue")}
 		if kv {d.Signals=append(d.Signals,"kv_cache")}
 		if memory {d.Signals=append(d.Signals,"node_memory_pressure")}
 		if latency {d.Signals=append(d.Signals,"header_latency")}
+		if cache {d.Signals=append(d.Signals,"prefix_cache_hit_ratio")}
 	}
 	var best *replica
 	bestScore:=0.0
@@ -213,6 +219,8 @@ func (f *Fleet) chooseWorkloadLocked(pool,model string,stream bool,now time.Time
 			if kv {score+=4*(*c.KVCache)}
 			if memory {score+=2*(*c.MemoryPressure)}
 			if latency {score+=math.Min(*c.HeaderLatencyMS/1000,10)}
+			// Small bounded preference only; high KV pressure gets no bonus.
+			if cache {score+=maxCacheScoreBonus;if *c.KVCache<.9 {score-=maxCacheScoreBonus*(*c.PrefixHitRatio)}}
 		}
 		c.Score=&score
 		if best==nil || score<bestScore || (score==bestScore && r.last<best.last) {best,bestScore=r,score}

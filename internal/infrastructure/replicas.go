@@ -142,6 +142,8 @@ type replica struct {
 	definition string
 	requireReady bool
 	latencies map[latencyKey]latencySample
+	prefixEpoch uint64
+	prefixSample prefixCacheSample
 	admissions uint64
 	benchmarkSlots int
 	activation *ActivationRun
@@ -287,7 +289,9 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 	defer f.mu.Unlock()
 	if r.visible() && r.epoch == epoch {
 		if !caps.Health || !caps.Discovery { r.latencies=nil }
-		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, time.Now().UTC()
+		now:=time.Now().UTC()
+		r.observePrefix(metrics,models,caps.Health&&caps.Discovery,now)
+		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, now
 		r.view.Capabilities, r.view.Metrics = caps, metrics
 	}
 }

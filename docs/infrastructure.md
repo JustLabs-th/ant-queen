@@ -964,3 +964,37 @@ declared workload and fresh pressure guards for the synthetic request. A wave
 already committed finishes under existing drain semantics. Quick benchmarks
 also reject active rollout, scaling and queued workloads. History is bounded and
 in memory; results reset on controller restart.
+
+
+### V4.19 — Cache-aware adaptive routing
+
+For a managed pool, select the optional `cache_aware` routing strategy through
+the same Owner-authorized routing/configuration workflow (all existing
+revision, audit, validation and rollback rules apply). It preserves adaptive
+load scoring and all admission, pressure, Canary and scheduling gates.
+Default weighted and adaptive strategies do not use the new signal.
+
+The vLLM adapter reads optional `vllm:prefix_cache_queries_total` and
+`vllm:prefix_cache_hits_total` Prometheus counters (queried and cached
+tokens). Source: https://docs.vllm.ai/en/v0.20.2/api/vllm/v1/metrics/loggers/
+A measurement requires two consecutive healthy observations within 30 seconds,
+the same replica epoch, one exact advertised model, identical bounded series
+sets (at most 64), non-resetting counters, and at least 128 queried tokens.
+No activity, counter resets, disappearing labels, missing or malformed
+optional metrics invalidate only the cache signal; they do not break existing
+health or idle metrics. Metric labels are hashed for continuity and not
+exposed. No request content, prompt hash or tenant identifiers are stored.
+
+The optimization is a small bounded score preference (maximum score
+difference 0.25) only when all eligible candidates have fresh comparable
+vLLM prefix-cache and KV utilization observations. A replica with KV
+utilization at or above 90% receives no bonus; configured pressure gates
+still take precedence. Otherwise the strategy falls back to adaptive scoring.
+Routing preview displays the observed hit ratio and number of queried tokens,
+including when the strategy is disabled. These are engine-wide observations
+for a single served model, not request-specific hit probabilities.
+SGLang, TensorFold, llama.cpp and generic OpenAI adapters retain their existing
+capabilities; unsupported prefix metrics remain unknown and never grant
+a cache preference. This change does not enable, flush, resize or move engine
+KV caches, change context sizing, cache responses, or implement session affinity.
+Actual cache behavior and throughput must be measured on target hardware.

@@ -45,7 +45,7 @@ test("edit routing policy and preview exact model without inference", async ({ p
       const d = req.postDataJSON();
       expect(d.revision).toBe(revision);
       expect(d.policy).toEqual({
-        strategy: "adaptive",
+        strategy: "cache_aware",
         max_in_flight: 8,
         max_waiting_requests: 4,
         max_kv_cache_ratio: 0.9,
@@ -63,7 +63,7 @@ test("edit routing policy and preview exact model without inference", async ({ p
         pool: "coding",
         model: "qwen/coder",
         stream: true,
-        strategy: "adaptive",
+        strategy: "cache_aware",
         selected: "gpu-2",
         signals: ["weighted_in_flight", "engine_queue"],
         candidates: [
@@ -96,6 +96,8 @@ test("edit routing policy and preview exact model without inference", async ({ p
             running_requests: 0,
             waiting_requests: 0,
             kv_cache_ratio: 0.3,
+            prefix_cache_hit_ratio: 0.75,
+            prefix_cache_queried_tokens: 256,
             memory_pressure: 0.4,
             memory_kind: "peak_gpu",
             header_latency_ms: null,
@@ -115,16 +117,18 @@ test("edit routing policy and preview exact model without inference", async ({ p
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   const panel = page.getByRole("region", { name: "Routing and capacity" });
   await panel.getByRole("button", { name: "Edit routing policy" }).click();
-  await panel.getByLabel("Strategy").selectOption("adaptive");
+  await panel.getByLabel("Strategy").selectOption("cache_aware");
   await panel.getByLabel("Max pool in-flight").fill("8");
   await panel.getByLabel("Max engine waiting requests").fill("4");
   await panel.getByLabel("Max KV cache percent").fill("90");
   await panel.getByRole("button", { name: "Save routing policy" }).click();
   await expect.poll(() => saves).toBe(1);
   await expect(panel.getByText("Routing policy saved.", { exact: false })).toBeVisible();
-  await expect(panel.getByText("Adaptive (observed pressure)", { exact: false })).toBeVisible();
+  await expect(panel.getByText("Cache-aware adaptive", { exact: false })).toBeVisible();
   await panel.getByRole("button", { name: "Preview routing" }).click();
   await expect.poll(() => previews).toBe(1);
   await expect(panel.getByText("Would select: gpu-2", { exact: false })).toBeVisible();
   await expect(panel.getByText("Queue limit reached", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Prefix hit: 75%")).toBeVisible();
+  await expect(panel.getByText("Queried tokens: 256")).toBeVisible();
 });
