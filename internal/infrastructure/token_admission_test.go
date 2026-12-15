@@ -21,7 +21,7 @@ func tokenFleet(t *testing.T, count http.HandlerFunc)(*Fleet,*atomic.Int32,*atom
    case "/health":w.WriteHeader(200)
    case "/v1/models":_,_=w.Write([]byte(`{"data":[{"id":"model"}]}`))
    case "/metrics":_,_=w.Write([]byte("vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n"))
-   case "/tokenize":if !reference{t.Error("prompt fanned out");http.Error(w,"unexpected",500);return};count(w,r)
+   case "/tokenize","/v1/chat/completions/render":if !reference{t.Error("prompt fanned out");http.Error(w,"unexpected",500);return};count(w,r)
    case "/v1/chat/completions":gen.Add(1);_,_=w.Write([]byte("{}"))
    default:http.NotFound(w,r)
    }
@@ -105,3 +105,4 @@ func TestTokenAdmissionConfig(t *testing.T){
  c.Nodes[0].EngineType="vllm";c.DeploymentProfiles=c.Replicas;c.Replicas=nil
  if validateScheduling(c)==nil{t.Fatal("replaceable reference accepted")}
 }
+

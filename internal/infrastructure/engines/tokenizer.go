@@ -36,23 +36,33 @@ func (a *httpAdapter) TokenizeChat(ctx context.Context, input TokenizeRequest)(T
  if a.kind!="vllm" {return Tokenization{},errors.New("no verified chat tokenizer contract")}
  b,err:=json.Marshal(input)
  if err!=nil||len(b)>5<<20{return Tokenization{},failed}
- req,err:=http.NewRequestWithContext(ctx,http.MethodPost,a.origin+"/tokenize",bytes.NewReader(b))
+ body,err:=a.postPreflight(ctx,"/tokenize",b,maxTokenizerResponse)
  if err!=nil{return Tokenization{},failed}
+ // Never retain the actual token IDs, strings or response body in Fleet.
+ var out struct { Count int `json:"count"`; MaxModelLen int `json:"max_model_len"`; Tokens []int `json:"tokens"` }
+ if json.Unmarshal(body,&out)!=nil||out.Count<1||out.Count>MaxContextTokens||out.MaxModelLen<1||out.MaxModelLen>MaxContextTokens||len(out.Tokens)!=out.Count{return Tokenization{},failed}
+ for _,id:=range out.Tokens{if id<0{return Tokenization{},failed}}
+ return Tokenization{Count:out.Count,MaxModelLen:out.MaxModelLen},nil
+}
+
+
+// postPreflight is used only with fixed adapter-owned routes. Never forward
+// caller headers, follow redirects, or expose upstream response/errors.
+func (a *httpAdapter) postPreflight(ctx context.Context,route string,b []byte,limit int64)([]byte,error){
+ failed:=errors.New("engine preflight request failed")
+ req,err:=http.NewRequestWithContext(ctx,http.MethodPost,a.origin+route,bytes.NewReader(b))
+ if err!=nil{return nil,failed}
  req.Header.Set("Content-Type","application/json")
  req.Header.Set("Accept-Encoding","identity")
  if a.key!=""{req.Header.Set("Authorization","Bearer "+a.key)}
  client:=*a.client
  client.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
  res,err:=client.Do(req)
- if err!=nil{return Tokenization{},failed}
+ if err!=nil{return nil,failed}
  defer res.Body.Close()
  media,_,_:=mime.ParseMediaType(res.Header.Get("Content-Type"))
- if res.StatusCode!=200||media!="application/json"{return Tokenization{},failed}
- body,err:=io.ReadAll(io.LimitReader(res.Body,maxTokenizerResponse+1))
- if err!=nil||len(body)>maxTokenizerResponse{return Tokenization{},failed}
- // Never retain the actual token IDs, strings or response body in Fleet.
- var out struct { Count int `json:"count"`; MaxModelLen int `json:"max_model_len"`; Tokens []int `json:"tokens"` }
- if json.Unmarshal(body,&out)!=nil||out.Count<1||out.Count>MaxContextTokens||out.MaxModelLen<1||out.MaxModelLen>MaxContextTokens||len(out.Tokens)!=out.Count{return Tokenization{},failed}
- for _,id:=range out.Tokens{if id<0{return Tokenization{},failed}}
- return Tokenization{Count:out.Count,MaxModelLen:out.MaxModelLen},nil
+ if res.StatusCode!=200||media!="application/json"{return nil,failed}
+ body,err:=io.ReadAll(io.LimitReader(res.Body,limit+1))
+ if err!=nil||int64(len(body))>limit{return nil,failed}
+ return body,nil
 }

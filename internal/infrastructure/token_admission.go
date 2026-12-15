@@ -17,11 +17,13 @@ type TokenAdmissionConfig struct {
  ReferenceReplica string `json:"reference_replica"`
  SameTokenizer bool `json:"same_tokenizer_and_template"`
  TimeoutMS int `json:"timeout_ms"`
+ RenderChat *RenderAdmissionConfig `json:"render_chat,omitempty"`
 }
 func validateTokenAdmission(c Config,pool string,p SchedulingPolicy) error {
  q:=p.TokenAdmission
  if q==nil{return nil}
  if !q.SameTokenizer||!nodeID.MatchString(q.ReferenceReplica)||q.TimeoutMS<100||q.TimeoutMS>4000{return errors.New("token admission requires an approved reference, matching tokenizers and a bounded timeout")}
+ if q.RenderChat!=nil && (!q.RenderChat.SameRenderer || (!q.RenderChat.AllowTools && !q.RenderChat.AllowInlineImages)){return errors.New("render admission requires verified equivalent renderers and at least one enabled workload type")}
  ref,ok:=p.Replicas[q.ReferenceReplica];if !ok{return errors.New("tokenizer reference is not a pool member")}
  regular:=false
  for _,r:=range c.Replicas{if r.ID==q.ReferenceReplica&&r.Pool==pool{regular=true}}
@@ -70,19 +72,23 @@ func basicWorkloadFits(cap WorkloadCapability,w schedulingWork)bool{
 
 // A probe owns an ordinary in-flight slot until the HTTP call completes.
 // Do not leapfrog an existing queue, benchmark, drain, or canary candidate.
-func (f *Fleet) reserveTokenProbeLocked(s *schedulingPool,pool string,w schedulingWork,now time.Time)(*replica,engines.ChatTokenizer,int){
- if s.tokenizing!=0||f.tokenizing>=globalTokenProbes||len(s.queue)!=0{return nil,nil,429}
- if f.poolAtCapacity(pool){return nil,nil,429}
+func (f *Fleet) reserveTokenProbeLocked(s *schedulingPool,pool string,w schedulingWork,now time.Time)(*replica,int){
+ if s.tokenizing!=0||f.tokenizing>=globalTokenProbes||len(s.queue)!=0{return nil,429}
+ if f.poolAtCapacity(pool){return nil,429}
  for _,r:=range f.replicas {
   if r.view.ID!=s.policy.TokenAdmission.ReferenceReplica||r.view.Pool!=pool{continue}
   cap,ok:=s.policy.Replicas[r.view.ID]
   // No reference traffic beyond its independent byte envelope. Output is
   // not generated here; the selected inference replica owns its limit.
-  if !ok||cap.Model!=w.model||w.bytes>cap.MaxRequestBytes{return nil,nil,422}
-  tokenizer,ok:=r.adapter.(engines.ChatTokenizer)
-  if !ok||r.adapter.Name()!="vllm"||len(r.view.Models)!=1||!exactModel(r.view.Models,w.model)||f.replicaRoutingReason(r,now)!=""||f.rolloutOwned(r)||f.schedulerPressureReason(r,s,now)!=""{return nil,nil,503}
+  if !ok||cap.Model!=w.model||w.bytes>cap.MaxRequestBytes{return nil,422}
+  _,tokenizerOK:=r.adapter.(engines.ChatTokenizer)
+  _,rendererOK:=r.adapter.(engines.ChatRenderer)
+  supported:=tokenizerOK
+  if s.policy.TokenAdmission.RenderChat!=nil{supported=rendererOK}
+  if !supported||r.adapter.Name()!="vllm"||len(r.view.Models)!=1||!exactModel(r.view.Models,w.model)||f.replicaRoutingReason(r,now)!=""||f.rolloutOwned(r)||f.schedulerPressureReason(r,s,now)!=""{return nil,503}
   r.view.InFlight++;s.tokenizing++;f.tokenizing++
-  return r,tokenizer,200
+  return r,200
  }
- return nil,nil,503
+ return nil,503
 }
+

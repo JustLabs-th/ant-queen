@@ -1054,3 +1054,96 @@ IDs or tokenizer responses retained). Native tokenizer availability and
 equivalence require operator verification on the actual engine/model versions.
 Existing direct providers and performance benchmark behavior are unchanged
 (the synthetic benchmark remains subject to its conservative byte proxy).
+
+### V4.21 — Full-chat render admission (tools and inline vision)
+
+This is a separate opt-in extending V4.20; omit `render_chat` to retain
+plain-text `/tokenize` admission exactly as before. Existing byte-mode pools
+are unchanged. Example operator-owned scheduling policy field:
+
+```json
+"token_admission": {
+  "reference_replica": "gpu-0",
+  "same_tokenizer_and_template": true,
+  "timeout_ms": 4000,
+  "render_chat": {
+    "same_renderer_and_processor": true,
+    "allow_tools": true,
+    "allow_inline_images": true
+  }
+}
+```
+
+The fixed reference must be a trusted active vLLM instance exposing
+`POST /v1/chat/completions/render`. This is vLLM's full chat preprocessing
+endpoint, not a second generation request. See:
+- https://docs.vllm.ai/en/v0.32.0/serving/online_serving/renderer/
+- https://docs.vllm.ai/en/v0.23.0/api/vllm/entrypoints/serve/render/serving/
+- https://docs.vllm.ai/en/v0.32.0/api/vllm/entrypoints/scale_out/token_in_token_out/protocol/
+
+On supported vLLM versions the scale-out endpoints are opt-in
+(`vllm serve ... --enable-scale-out`); Queen does not enable them or change
+engine startup flags. Enabling all scale-out routes may expand the engine's
+attack surface: keep the engine on a private network and restrict access to
+trusted Queen instances. Never expose its render/generate endpoints publicly.
+Verify that the deployed version returns the documented GenerateRequest
+with token_ids, model, sampling_params.max_tokens and image placeholder
+ranges when applicable. Disabled or incompatible endpoint returns 503,
+never a silent byte or tokenize fallback.
+
+Before attesting, test representative tool history, tool schema, image and
+plain text prompts against the exact production model and compare render
+token count with actual input usage. Use equivalent decoder-only models,
+tokenizer and weights revisions, parser, default sampling/render/template
+configuration, deterministic templates, and image processor on every pool
+replica. Do not enable for unverified model families or engine configurations.
+A matching model name alone does not prove render equivalence.
+
+The renderer receives the original **built provider** chat payload, including
+tool definitions, tool calls/results, inline images and explicit max_tokens.
+Queen reuses its existing provider decoder and never executes a tool or
+rewrites, truncates, summarizes or changes the generated request. Only
+the current provider request subset is supported; response format overrides,
+reasoning-effort overrides, engine-specific template or processor overrides,
+and unsupported content types remain rejected. Tool definitions, tool choice
+(auto/none/required or named function) and tool history require allow_tools.
+At most 64 definitions and 128 historical tool calls are admitted.
+
+Images require allow_inline_images and must be inline base64 PNG/JPEG with
+matching decoded header, valid encoded bytes and recognized detail option,
+maximum two images, 1 MiB decoded compressed data per image, 2048 pixels per
+side, and 4 Mi pixels total. Outside this mode, the existing scheduler continues
+rejecting multimodal traffic. Remote HTTP(S), file paths, audio, video, GIF,
+WebP, embeddings and caller-controlled processor settings are not admitted.
+Decoded headers are validated without decoding the full pixel buffer;
+the engine must still protect its image decoder and bound processing costs.
+The original scheduling 4 MiB request limit and per-replica byte gate remain.
+
+The response is capped at 16 MiB, including any serialized multimodal
+features, so large processor outputs may be rejected. Queen counts token_ids,
+checks that the response identifies the expected model and that output budget
+is not clamped, and requires one valid non-overlapping in-range image
+placeholder per input image. Image spans already occupy token_ids; they are
+not added again. No generated features, image bytes, tool schema, arguments,
+token IDs or engine diagnostics are retained in Fleet traces. Engine-side
+request logging is controlled by the operator; disable payload logging for
+sensitive traffic. Reference receives the full payload once for preflight;
+the chosen replica receives it once for generation. The response is not
+forwarded to the token-in generation API.
+
+Render does not report max_model_len. The configured fixed reference's
+context_tokens is a conservative ceiling alongside each selected replica's
+context_tokens. An output budget clamped by the renderer or an otherwise
+over-budget workload returns 422. Invalid metadata, a disabled/failed
+renderer, deadline, or reference lifecycle change fails closed with 503.
+Rejected unsupported input returns 400 before a network probe. The existing
+preflight slot/queue/global bounds, drain, cancellation, pressure, rollout
+and authorization gates apply unchanged. Admin scheduling now shows the
+enabled render workload types and counts of tool definitions, history calls
+and inline images beside measured input tokens; the reference limit is labeled
+configured rather than engine-reported. Policies remain operator-owned;
+Admin cannot enable render mode from the UI.
+The gateway's existing model authorization, image capability flag, estimated
+input cap, output clamp and tenant quotas still apply before the scheduler.
+Render admission validates the effective provider payload after those checks;
+it does not replace quota accounting or override the public gateway policy.

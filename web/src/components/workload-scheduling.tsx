@@ -31,6 +31,10 @@ type Trace = {
   output_tokens: number;
   input_tokens?: number;
   reference_context_limit?: number;
+  count_method?: "tokenize" | "render";
+  tool_definitions?: number;
+  history_tool_calls?: number;
+  inline_images?: number;
   class: string;
   outcome: string;
   selected?: string;
@@ -49,6 +53,11 @@ type Pool = {
     reference_replica: string;
     same_tokenizer_and_template: boolean;
     timeout_ms: number;
+    render_chat?: {
+      same_renderer_and_processor: boolean;
+      allow_tools: boolean;
+      allow_inline_images: boolean;
+    };
   };
   admitted: number;
   rejected: number;
@@ -84,8 +93,8 @@ export function WorkloadSchedulingPanel({
         </button>
       </div>
       <p>
-        Route text requests using operator-defined workload envelopes, live engine pressure and
-        bounded priority queues.
+        Route requests using operator-defined workload envelopes, live engine pressure and bounded
+        priority queues.
       </p>
       {open && <SchedulingControls key={generation} owner={owner} />}
     </section>
@@ -231,7 +240,15 @@ function SchedulingControls({ owner }: { owner: boolean }) {
             <p>
               Token-aware context · reference {pool.token_admission.reference_replica} ·{" "}
               {pool.tokenizing ?? 0} tokenizing · {pool.token_admission.timeout_ms} ms timeout.
-              Plain text only; unavailable tokenizer rejects requests.
+              {pool.token_admission.render_chat
+                ? " Full-chat render admission; tools " +
+                  (pool.token_admission.render_chat.allow_tools ? "enabled" : "off") +
+                  " · inline PNG/JPEG " +
+                  (pool.token_admission.render_chat.allow_inline_images
+                    ? "enabled (max 2)"
+                    : "off") +
+                  ". Renderer failure rejects requests."
+                : " Plain text only; unavailable tokenizer rejects requests."}
             </p>
           ) : (
             <p>Context uses the legacy request-byte proxy.</p>
@@ -340,6 +357,8 @@ function SchedulingControls({ owner }: { owner: boolean }) {
                   {t.model} · {t.request_bytes} bytes · {t.output_tokens} output tokens
                   {t.input_tokens !== undefined &&
                     ` · ${t.input_tokens} measured input tokens · ${t.input_tokens + t.output_tokens} total / ${t.reference_context_limit} reference limit`}
+                  {t.count_method === "render" &&
+                    `${t.input_tokens === undefined ? "" : " (configured)"} · render admission · ${t.tool_definitions ?? 0} tool definitions · ${t.history_tool_calls ?? 0} history tool calls · ${t.inline_images ?? 0} inline images`}
                   {t.reasons.length > 0 ? " · " + t.reasons.join("; ") : ""}
                 </p>
               </div>
