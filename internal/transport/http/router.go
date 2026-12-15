@@ -220,6 +220,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 				r.Post("/infrastructure/rollouts/{id}/{action}", a.infrastructureRolloutAction)
 				r.Post("/infrastructure/autoscaling/{pool}/{action}", a.infrastructureScalingAction)
  r.Put("/infrastructure/scheduling/{pool}", a.infrastructureSchedulingUpdate)
+ r.Post("/infrastructure/scheduling/{pool}/qualification", a.infrastructureQualificationStart)
 				r.Put("/infrastructure/routing/{pool}", a.infrastructureRoutingUpdate)
 				r.Post("/infrastructure/configuration/preview", infrastructureConfigurationPreview)
 				r.Put("/infrastructure/configuration", a.infrastructureConfigurationApply)

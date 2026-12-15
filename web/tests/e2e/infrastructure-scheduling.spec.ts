@@ -15,6 +15,7 @@ for (const owner of [true, false]) {
           interactive_output_tokens: 32,
         };
         let writes = 0;
+        let qualificationWrites = 0;
         await page.route("**/admin/api/infrastructure/**", async (route) => {
           const req = route.request();
           const path = new URL(req.url()).pathname.split("/infrastructure/")[1];
@@ -39,6 +40,38 @@ for (const owner of [true, false]) {
                   max_kv_ratio: 0,
                   queued: 0,
                   tokenizing: 0,
+                  ...(render
+                    ? {
+                        qualification_available: true,
+                        qualification_cooldown_seconds: qualificationWrites ? 50 : 0,
+                        qualification: {
+                          pool: "coding",
+                          model: "model",
+                          reference_replica: "gpu",
+                          method: "render",
+                          revision: 1,
+                          state: qualificationWrites ? "passed" : "stale",
+                          started_at: new Date().toISOString(),
+                          finished_at: new Date().toISOString(),
+                          cases: ["inline_image"],
+                          results: [
+                            {
+                              replica: "gpu",
+                              state: qualificationWrites ? "passed" : "stale",
+                              checks: [
+                                {
+                                  case: "inline_image",
+                                  state: "passed",
+                                  input_tokens: 50,
+                                  reference_tokens: 50,
+                                  context_limit: 8192,
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      }
+                    : {}),
                   token_admission: {
                     reference_replica: "gpu",
                     same_tokenizer_and_template: true,
@@ -99,7 +132,13 @@ for (const owner of [true, false]) {
                 },
               ],
             };
-          else if (path === "scheduling/coding") {
+          else if (path === "scheduling/coding/qualification") {
+            expect(owner && render).toBe(true);
+            expect(req.method()).toBe("POST");
+            expect(req.postDataJSON()).toEqual({ revision, acknowledge: true });
+            qualificationWrites++;
+            result = { accepted: true };
+          } else if (path === "scheduling/coding") {
             expect(owner).toBe(true);
             expect(req.method()).toBe("PUT");
             const data = req.postDataJSON();
@@ -142,6 +181,25 @@ for (const owner of [true, false]) {
           ).toBeVisible();
         } else {
           await expect(panel.getByText(/Plain text only/)).toBeVisible();
+        }
+        const qualify = panel.getByRole("button", { name: "Run compatibility check" });
+        if (render) {
+          const section = panel.getByRole("region", { name: "Engine compatibility" });
+          await expect(section.getByText(/Qualification: stale/)).toBeVisible();
+          if (owner) {
+            await expect(qualify).toBeDisabled();
+            await section.getByRole("checkbox", { name: /I approve synthetic probes/ }).check();
+            await qualify.click();
+            await expect(section.getByText(/Qualification: passed/)).toBeVisible();
+            await expect(section.getByText(/Cooldown: 50 s/)).toBeVisible();
+            await expect(qualify).toBeDisabled();
+            expect(qualificationWrites).toBe(1);
+          } else {
+            await expect(qualify).toHaveCount(0);
+            expect(qualificationWrites).toBe(0);
+          }
+        } else {
+          await expect(qualify).toHaveCount(0);
         }
         const apply = panel.getByRole("button", { name: "Apply queue tuning" });
         if (!owner) {

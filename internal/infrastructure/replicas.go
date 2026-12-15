@@ -136,6 +136,7 @@ type replica struct {
 	key    string
 	adapter engines.Adapter
 	epoch  uint64
+ qualificationEpoch uint64
 	last   uint64
 	profile bool
 	registered bool
@@ -174,6 +175,8 @@ type Fleet struct {
  scheduler map[string]*schedulingPool
  schedulerQueued,schedulerBytes int
  tokenizing int
+ qualificationRunning bool
+ lastQualification time.Time
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -290,8 +293,9 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 	defer f.mu.Unlock()
 	if r.visible() && r.epoch == epoch {
 		if !caps.Health || !caps.Discovery { r.latencies=nil }
-		now:=time.Now().UTC()
-		r.observePrefix(metrics,models,caps.Health&&caps.Discovery,now)
+  now:=time.Now().UTC()
+  if r.view.Ready&&(!caps.Health||!caps.Discovery||len(models)!=1||len(r.view.Models)!=1||models[0]!=r.view.Models[0]||now.Sub(r.view.ObservedAt)>freshness){r.qualificationEpoch++}
+  r.observePrefix(metrics,models,caps.Health&&caps.Discovery,now)
 		r.view.Models, r.view.Ready, r.view.ObservedAt = models, caps.Health && caps.Discovery, now
 		r.view.Capabilities, r.view.Metrics = caps, metrics
 	}
@@ -465,6 +469,7 @@ func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
 		if v.State != "active" && v.State != "draining" && v.State != "drained" {
 			return 409, errors.New("replica not active or draining")
 		}
+		if v.State=="active"{r.qualificationEpoch++}
 		v.State = "draining"
 		if v.InFlight == 0 {
 			v.State = "drained"
@@ -475,6 +480,7 @@ func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
 		}
 		if (r.profile || r.requireReady) && !ready(*v,time.Now()) { return 409,errors.New("wait for fresh engine readiness before resume") }
 		r.requireReady=false
+		r.qualificationEpoch++
 		v.State = "active"
 	case "start", "stop", "restart":
 		if (v.State != "drained" && !(action == "start" && v.State == "stopped")) || v.InFlight != 0 {

@@ -1147,3 +1147,74 @@ The gateway's existing model authorization, image capability flag, estimated
 input cap, output clamp and tenant quotas still apply before the scheduler.
 Render admission validates the effective provider payload after those checks;
 it does not replace quota accounting or override the public gateway policy.
+
+### V4.22 — Engine compatibility qualification
+
+For V4.20/V4.21 token-admission pools the Workload scheduling panel now has
+Engine compatibility. Owner explicitly acknowledges a synthetic check and
+starts it; Admin can inspect the latest report but cannot start it. The
+management API uses the same separate management credential and Owner audit
+gate as scheduling tuning:
+
+```http
+POST /admin/api/infrastructure/scheduling/{pool}/qualification
+Content-Type: application/json
+
+{"revision":1,"acknowledge":true}
+```
+
+Returns 202 on acceptance; the latest report appears in
+`GET /admin/api/infrastructure/scheduling` (schema version 1, additive
+qualification fields). No arbitrary prompt, tool schema, image, engine URL,
+credential, or command is accepted by this endpoint. The result is ephemeral
+and advisory: **it never enables token admission, changes weights,
+cordons/drains replicas, starts/stops engines, or blocks normal routing based
+on a previous qualification result**. Byte-mode and non-vLLM pools are not
+qualified by this version.
+
+The controller automatically chooses a fixed synthetic fixture suite for
+the configured mode: text with whitespace, multilingual multi-turn chat,
+and (when enabled) function definition/call/result history and a small
+inline PNG. The reference is tested twice per fixture for repeatability.
+Each configured visible, ready, idle candidate is compared against the
+reference; unavailable or busy candidates are skipped rather than treated
+as passing. Only the existing vLLM `/tokenize` or
+`/v1/chat/completions/render` contract is exercised. No actual generation,
+tool execution or customer request replay occurs.
+See the verified token/renderer contracts:
+https://docs.vllm.ai/en/v0.9.2/api/vllm/entrypoints/openai/protocol.html
+and https://docs.vllm.ai/en/v0.32.0/serving/online_serving/renderer/.
+
+For fixed synthetic probes only, compare ordered token IDs using SHA-256
+over a length-delimited fixed-width encoding; render mode also compares
+validated image placeholder ranges. Equal counts with different tokens
+are a mismatch. Synthetic digests stay local to the active run and are not
+published or retained. Normal admission still returns only the count and
+limit; it does not fingerprint customer prompts. Report stores case name,
+safe reason, input/reference counts and context limit. Tokenize results
+check that engine-reported max_model_len covers the declared replica context.
+Render returns no model context limit, so the report labels the declared
+context as configured and checks the fixed output budget was honored.
+Different configured contexts need not be identical; context adequacy is
+checked separately per replica.
+
+There is one fleet-wide run at a time, a 60-second start-to-start cooldown,
+a 90-second total deadline, and the existing per-probe timeout/response size
+bounds. The check takes one real in-flight slot per probe and respects pool
+capacity, observed idle gauges, freshness, pressure limits, existing queue,
+benchmark, lifecycle, scaling and canary gates. A request arriving during
+a probe can receive the existing 429 response; schedule checks in a quiet
+maintenance window without active lifecycle operations. No queued work is
+leapfrogged. A drain waits for the in-flight probe; no subsequent probe
+occurs on that replica. If reference fails or changes, remaining candidates
+are skipped. Large pools may produce incomplete results at deadline; rerun
+when idle. Only the latest report per pool is retained. It expires after
+15 minutes and is invalidated on observed readiness/model or lifecycle
+epoch change (including drain/resume) or scheduling revision change.
+
+A passing fixture suite is **evidence, not proof of identical model weights,
+vocabulary, all possible chat templates, full model context capacity,
+arbitrary tool grammars, image processor tensors, generation usage, or
+accuracy**. The operator still must verify exact deployed configuration
+and representative production-shaped usage before enabling token admission.
+This is not a cryptographic attestation of the remote engine or GPU.

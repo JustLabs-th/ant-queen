@@ -90,6 +90,7 @@ type schedulingPool struct {
  tokenizing int
  admitted,rejected,timedOut,cancelled uint64
  trace []SchedulingTrace
+ qualification *QualificationRun
 }
 type SchedulingReplicaView struct {
  ID string `json:"id"`
@@ -110,6 +111,10 @@ type SchedulingPoolView struct {
  Queued int `json:"queued"`
  TokenAdmission *TokenAdmissionConfig `json:"token_admission,omitempty"`
  Tokenizing int `json:"tokenizing"`
+ QualificationAvailable bool `json:"qualification_available,omitempty"`
+ QualificationBusy bool `json:"qualification_busy,omitempty"`
+ QualificationCooldownSeconds int `json:"qualification_cooldown_seconds,omitempty"`
+ Qualification *QualificationRun `json:"qualification,omitempty"`
  Admitted uint64 `json:"admitted"`
  Rejected uint64 `json:"rejected"`
  TimedOut uint64 `json:"timed_out"`
@@ -136,6 +141,11 @@ func (f *Fleet) SchedulingView() SchedulingView {
  for pool,s:=range f.scheduler {
   v:=SchedulingPoolView{Pool:pool,Revision:s.revision,Tuning:s.policy.Tuning,MaxMemoryRatio:s.policy.MaxMemoryRatio,MaxKVRatio:s.policy.MaxKVRatio,Queued:len(s.queue),TokenAdmission:s.policy.TokenAdmission,Tokenizing:s.tokenizing,
    Admitted:s.admitted,Rejected:s.rejected,TimedOut:s.timedOut,Cancelled:s.cancelled,Replicas:[]SchedulingReplicaView{},Trace:append([]SchedulingTrace{},s.trace...)}
+  if s.policy.TokenAdmission!=nil {
+   v.QualificationAvailable=true;v.QualificationBusy=f.qualificationRunning
+   if left:=qualificationCooldown-now.Sub(f.lastQualification);left>0{v.QualificationCooldownSeconds=int((left+time.Second-1)/time.Second)}
+   v.Qualification=f.qualificationViewLocked(s,now)
+  }
   for _,r:=range f.replicas {
    cap,ok:=s.policy.Replicas[r.view.ID];if !ok || r.view.Pool!=pool {continue}
    x:=SchedulingReplicaView{ID:r.view.ID,Node:r.view.Node,Engine:r.view.Engine,Kind:r.node.Kind,Capability:cap,State:r.view.State}

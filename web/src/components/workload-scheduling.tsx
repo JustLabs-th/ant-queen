@@ -41,6 +41,31 @@ type Trace = {
   wait_ms: number;
   reasons: string[];
 };
+type Qualification = {
+  pool: string;
+  model: string;
+  reference_replica: string;
+  method: "tokenize" | "render";
+  state: "running" | "passed" | "failed" | "incomplete" | "stale";
+  reason?: string;
+  revision: number;
+  started_at: string;
+  finished_at?: string;
+  cases: string[];
+  results: {
+    replica: string;
+    state: string;
+    reason?: string;
+    checks: {
+      case: string;
+      state: string;
+      input_tokens?: number;
+      reference_tokens?: number;
+      context_limit?: number;
+      reason?: string;
+    }[];
+  }[];
+};
 type Pool = {
   pool: string;
   revision: number;
@@ -49,6 +74,10 @@ type Pool = {
   max_kv_ratio: number;
   queued: number;
   tokenizing?: number;
+  qualification_available?: boolean;
+  qualification_busy?: boolean;
+  qualification_cooldown_seconds?: number;
+  qualification?: Qualification;
   token_admission?: {
     reference_replica: string;
     same_tokenizer_and_template: boolean;
@@ -106,6 +135,10 @@ function SchedulingControls({ owner }: { owner: boolean }) {
   const [draft, setDraft] = useState<Tuning | null>(null);
   const [revision, setRevision] = useState(0);
   const [ack, setAck] = useState(false);
+  const [qualificationApproval, setQualificationApproval] = useState<{
+    pool: string;
+    revision: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -125,6 +158,7 @@ function SchedulingControls({ owner }: { owner: boolean }) {
         if (!c.signal.aborted) {
           setPools(null);
           setAck(false);
+          setQualificationApproval(null);
         }
       }
       if (!c.signal.aborted) timer = setTimeout(poll, 3000);
@@ -142,11 +176,24 @@ function SchedulingControls({ owner }: { owner: boolean }) {
       (f) => Number.isInteger(draft[f.key]) && draft[f.key] >= f.min && draft[f.key] <= f.max,
     );
   const stale = !!pool && pool.revision !== revision;
+  const qualificationApproved =
+    !!pool &&
+    qualificationApproval !== null &&
+    qualificationApproval.pool === pool.pool &&
+    qualificationApproval.revision === pool.revision;
+  const qualificationBlocked =
+    !pool ||
+    !pool.qualification_available ||
+    !!pool.qualification_busy ||
+    (pool.qualification_cooldown_seconds ?? 0) > 0 ||
+    (pool.tokenizing ?? 0) > 0 ||
+    pool.queued > 0;
   function review(p?: Pool) {
     setSelected(p?.pool ?? "");
     setDraft(p?.tuning ?? null);
     setRevision(p?.revision ?? 0);
     setAck(false);
+    setQualificationApproval(null);
     setError("");
     setNotice("");
   }
@@ -186,15 +233,39 @@ function SchedulingControls({ owner }: { owner: boolean }) {
       setRefresh((v) => v + 1);
     }
   }
+  async function qualify() {
+    if (!owner || !pool || !qualificationApproved || qualificationBlocked || busy) return;
+    setBusy(true);
+    setQualificationApproval(null);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api<{ accepted: boolean }>(
+        endpoint + "/" + encodeURIComponent(pool.pool) + "/qualification",
+        { method: "POST", body: JSON.stringify({ revision: pool.revision, acknowledge: true }) },
+      );
+      if (result?.accepted !== true) throw new Error("Qualification was not acknowledged.");
+      setNotice("Qualification started. Results refresh automatically.");
+    } catch (e) {
+      setError(String(e));
+      setPools(null);
+    } finally {
+      setBusy(false);
+      setRefresh((v) => v + 1);
+    }
+  }
   return (
     <>
       <p>
-        Text-only scheduling requires an explicit output budget. Context is measured in token-aware
-        pools; other pools use request bytes as a proxy. Capability and pressure limits are operator
+        Scheduling requires an explicit output budget. Context is measured in token-aware pools;
+        other pools use request bytes as a proxy. Capability and pressure limits are operator
         configuration; queue tuning is runtime-only and resets on restart.
       </p>
       {!owner && (
-        <p>Admin observation only. Owner authorization required to change queue tuning.</p>
+        <p>
+          Admin observation only. Owner authorization required to change queue tuning or start
+          qualification.
+        </p>
       )}
       {!pools && <p>Scheduler unavailable or older controller.</p>}
       {pools?.length === 0 && (
@@ -252,6 +323,101 @@ function SchedulingControls({ owner }: { owner: boolean }) {
             </p>
           ) : (
             <p>Context uses the legacy request-byte proxy.</p>
+          )}
+          {pool.qualification_available && (
+            <section aria-label="Engine compatibility">
+              <h3>Engine compatibility</h3>
+              <p>
+                Compare fixed synthetic prompts against the reference. Results are advisory and
+                expire after 15 minutes; routing is not changed.
+              </p>
+              {pool.qualification ? (
+                <>
+                  <p>
+                    Qualification: {pool.qualification.state} · {pool.qualification.method} ·
+                    reference {pool.qualification.reference_replica}
+                    {pool.qualification.reason ? " · " + pool.qualification.reason : ""}
+                  </p>
+                  <p>
+                    {new Date(pool.qualification.started_at).toLocaleString()} ·
+                    {pool.qualification.results.filter((r) => r.state === "passed").length} /{" "}
+                    {pool.qualification.results.length} replicas passed
+                  </p>
+                  {pool.qualification.results.map((r) => (
+                    <details key={r.replica}>
+                      <summary>
+                        {r.replica} · {r.state}
+                        {r.reason ? " · " + r.reason : ""}
+                      </summary>
+                      {r.checks.length > 0 && (
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Fixture</th>
+                              <th>Result</th>
+                              <th>Input / reference tokens</th>
+                              <th>Context limit</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {r.checks.map((check) => (
+                              <tr key={check.case}>
+                                <th>{check.case}</th>
+                                <td>
+                                  {check.state}
+                                  {check.reason ? " · " + check.reason : ""}
+                                </td>
+                                <td>
+                                  {check.input_tokens ?? "—"} / {check.reference_tokens ?? "—"}
+                                </td>
+                                <td>
+                                  {check.context_limit ?? "—"} (
+                                  {pool.qualification?.method === "render"
+                                    ? "configured"
+                                    : "reported"}
+                                  )
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </details>
+                  ))}
+                </>
+              ) : (
+                <p>No qualification run yet.</p>
+              )}
+              {pool.qualification_busy && <p>A fleet qualification is running.</p>}
+              {(pool.qualification_cooldown_seconds ?? 0) > 0 && (
+                <p>Cooldown: {pool.qualification_cooldown_seconds} s</p>
+              )}
+              {owner && (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={qualificationApproved}
+                      disabled={busy || qualificationBlocked}
+                      onChange={(e) =>
+                        setQualificationApproval(
+                          e.target.checked ? { pool: pool.pool, revision: pool.revision } : null,
+                        )
+                      }
+                    />
+                    I approve synthetic probes on idle replicas (requests arriving during a probe
+                    may receive 429).
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busy || qualificationBlocked || !qualificationApproved}
+                    onClick={() => void qualify()}
+                  >
+                    Run compatibility check
+                  </button>
+                </>
+              )}
+            </section>
           )}
           <table>
             <thead>

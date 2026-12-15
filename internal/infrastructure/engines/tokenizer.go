@@ -32,17 +32,28 @@ type TokenizeRequest struct {
 type Tokenization struct { Count, MaxModelLen int }
 
 func (a *httpAdapter) TokenizeChat(ctx context.Context, input TokenizeRequest)(Tokenization,error) {
+ result,err:=a.tokenizeChat(ctx,input,false)
+ return Tokenization{Count:result.Count,MaxModelLen:result.MaxModelLen},err
+}
+
+func (a *httpAdapter) FingerprintTokenize(ctx context.Context,input TokenizeRequest)(PromptFingerprint,error){
+ return a.tokenizeChat(ctx,input,true)
+}
+func (a *httpAdapter) tokenizeChat(ctx context.Context,input TokenizeRequest,fingerprint bool)(PromptFingerprint,error){
  failed:=errors.New("tokenizer request failed or returned an invalid count")
- if a.kind!="vllm" {return Tokenization{},errors.New("no verified chat tokenizer contract")}
+ if a.kind!="vllm" {return PromptFingerprint{},errors.New("no verified chat tokenizer contract")}
  b,err:=json.Marshal(input)
- if err!=nil||len(b)>5<<20{return Tokenization{},failed}
+ if err!=nil||len(b)>5<<20{return PromptFingerprint{},failed}
  body,err:=a.postPreflight(ctx,"/tokenize",b,maxTokenizerResponse)
- if err!=nil{return Tokenization{},failed}
+ if err!=nil{return PromptFingerprint{},failed}
  // Never retain the actual token IDs, strings or response body in Fleet.
- var out struct { Count int `json:"count"`; MaxModelLen int `json:"max_model_len"`; Tokens []int `json:"tokens"` }
- if json.Unmarshal(body,&out)!=nil||out.Count<1||out.Count>MaxContextTokens||out.MaxModelLen<1||out.MaxModelLen>MaxContextTokens||len(out.Tokens)!=out.Count{return Tokenization{},failed}
- for _,id:=range out.Tokens{if id<0{return Tokenization{},failed}}
- return Tokenization{Count:out.Count,MaxModelLen:out.MaxModelLen},nil
+ var out struct { Count int `json:"count"`; MaxModelLen int `json:"max_model_len"`; Tokens json.RawMessage `json:"tokens"` }
+ var ids []int
+ if json.Unmarshal(body,&out)!=nil||out.Count<1||out.Count>MaxContextTokens||out.MaxModelLen<1||out.MaxModelLen>MaxContextTokens||bytes.Contains(out.Tokens,[]byte("null"))||json.Unmarshal(out.Tokens,&ids)!=nil||len(ids)!=out.Count{return PromptFingerprint{},failed}
+ for _,id:=range ids{if id<0{return PromptFingerprint{},failed}}
+ result:=PromptFingerprint{Count:out.Count,MaxModelLen:out.MaxModelLen}
+ if fingerprint{result.Digest=promptDigest(ids,nil)}
+ return result,nil
 }
 
 
