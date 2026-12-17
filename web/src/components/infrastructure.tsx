@@ -15,6 +15,7 @@ import { PlacementPlannerPanel } from "./placement-planner";
 import { ActivationWizardPanel } from "./activation-wizard";
 import { RolloutPanel } from "./rollout";
 import { AutoscalingPanel } from "./autoscaling";
+import { WarmStandbyPanel } from "./warm-standby";
 import { WorkloadSchedulingPanel } from "./workload-scheduling";
 import { ConfirmDialog, Empty, ErrorNote, PanelHeading, StatusPill, sentence } from "./ui";
 import {
@@ -120,7 +121,12 @@ export function InfrastructurePanel({
     case "rollout":
       return <RolloutPanel {...props} />;
     case "autoscaling":
-      return <AutoscalingPanel {...props} />;
+      return (
+        <>
+          <AutoscalingPanel {...props} />
+          <WarmStandbyPanel />
+        </>
+      );
     case "scheduling":
       return <WorkloadSchedulingPanel {...props} />;
     case "operations":
