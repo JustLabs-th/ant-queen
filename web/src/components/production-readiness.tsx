@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ErrorNote, PanelHeading, StatusPill } from "./ui";
 
 type Status = "pass" | "warning" | "blocker" | "unknown";
 type Report = {
@@ -61,20 +62,25 @@ export function ProductionReadinessPanel({ generation }: { generation: number })
   const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Production readiness">
-      <div className="side-head">
-        <h2>Production readiness center</h2>
+      <PanelHeading
+        title="Production readiness center"
+        description="Review existing evidence without starting benchmarks, sending inference or changing infrastructure."
+      >
         <button type="button" onClick={() => setOpen((v) => !v)}>
           {open ? "Close readiness center" : "Open readiness center"}
         </button>
-      </div>
-      <p>
-        Review existing evidence without starting benchmarks, sending inference or changing
-        infrastructure.
-      </p>
+      </PanelHeading>
       {open && <ReadinessAssessment key={generation} />}
     </section>
   );
 }
+
+const statusTone: Record<Status, string> = {
+  pass: "online",
+  warning: "degraded",
+  blocker: "offline",
+  unknown: "pending",
+};
 
 function ReadinessAssessment() {
   const [request, setRequest] = useState(0);
@@ -122,136 +128,157 @@ function ReadinessAssessment() {
         (filter === "all" || check.status === filter) && (group === "all" || check.group === group),
     ) ?? [];
   return (
-    <div>
-      <button type="button" className="primary" disabled={loading} onClick={assess}>
-        {report ? "Refresh assessment" : "Run readiness assessment"}
-      </button>
-      {loading && <p role="status">Collecting existing readiness evidence…</p>}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {report && (
-        <>
-          <h3>{overallLabels[report.overall]}</h3>
-          <p>
-            Assessment snapshot: {new Date(report.observed_at).toLocaleString()}. Evidence changes
-            over time; refresh before any decision.
+    <>
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        <div className="actions">
+          <button type="button" className="primary" disabled={loading} onClick={assess}>
+            {report ? "Refresh assessment" : "Run readiness assessment"}
+          </button>
+        </div>
+        {loading && (
+          <p role="status" className="hint">
+            Collecting existing readiness evidence…
           </p>
-          <p>
-            <strong>Not production sign-off.</strong> Even when automated checks pass, this
-            assessment does not exercise live traffic, validate actual workload SLOs or prove
-            failover.
-          </p>
-          <div className="side-head">
+        )}
+        {report && (
+          <>
+            <h3>{overallLabels[report.overall]}</h3>
+            <p className="hint">
+              Assessment snapshot: {new Date(report.observed_at).toLocaleString()}. Evidence changes
+              over time; refresh before any decision.
+            </p>
+            <p>
+              <strong>Not production sign-off.</strong> Even when automated checks pass, this
+              assessment does not exercise live traffic, validate actual workload SLOs or prove
+              failover.
+            </p>
             <p>
               {(Object.keys(statuses) as Status[])
                 .map((status) => `${statuses[status]}: ${report.counts[status] ?? 0}`)
                 .join(" · ")}
             </p>
-            <button type="button" onClick={() => exportReport(report, checked)}>
-              Export readiness report
-            </button>
-          </div>
-          <div className="side-head">
-            <label>
-              Check group{" "}
-              <select
-                aria-label="Readiness check group"
-                value={group}
-                onChange={(e) => setGroup(e.target.value)}
-              >
-                <option value="all">All groups</option>
-                {groups.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Status{" "}
-              <select
-                aria-label="Readiness check status"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value as Status | "all")}
-              >
-                <option value="all">All statuses</option>
-                {(Object.keys(statuses) as Status[]).map((status) => (
-                  <option key={status} value={status}>
-                    {statuses[status]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <table aria-label="Readiness checks">
-            <thead>
-              <tr>
-                <th>Group / check</th>
-                <th>Status</th>
-                <th>Evidence</th>
-              </tr>
-            </thead>
-            <tbody>
-              {checks.map((check, i) => (
-                <tr key={i}>
-                  <td>
-                    {check.group} / {check.subject}
-                  </td>
-                  <td>
-                    <strong>{statuses[check.status] ?? "Unknown"}</strong>
-                  </td>
-                  <td>{check.evidence}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!checks.length && <p>No checks match these filters.</p>}
-          <h3>Exact model availability and node-loss estimate</h3>
-          {report.inventory_truncated && (
-            <p role="alert">Model inventory is truncated; coverage is incomplete.</p>
-          )}
-          {!report.models.length ? (
-            <p>No current model evidence.</p>
-          ) : (
-            <table aria-label="Model failover evidence">
-              <thead>
-                <tr>
-                  <th>Pool / model</th>
-                  <th>Eligible replicas</th>
-                  <th>Eligible nodes</th>
-                  <th>Replicas after largest node loss</th>
-                  <th>Minimum ready</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.models.map((model) => (
-                  <tr key={JSON.stringify([model.pool, model.model])}>
-                    <td>
-                      {model.pool} / {model.model}
-                    </td>
-                    <td>{model.eligible_replicas}</td>
-                    <td>{model.eligible_nodes}</td>
-                    <td>{model.surviving_replicas_after_node_loss}</td>
-                    <td>{model.minimum_ready}</td>
+            <div className="toolbar">
+              <label className="field">
+                Check group
+                <select
+                  aria-label="Readiness check group"
+                  value={group}
+                  onChange={(e) => setGroup(e.target.value)}
+                >
+                  <option value="all">All groups</option>
+                  {groups.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Status
+                <select
+                  aria-label="Readiness check status"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value as Status | "all")}
+                >
+                  <option value="all">All statuses</option>
+                  {(Object.keys(statuses) as Status[]).map((status) => (
+                    <option key={status} value={status}>
+                      {statuses[status]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" onClick={() => exportReport(report, checked)}>
+                Export readiness report
+              </button>
+            </div>
+            {!checks.length && <p className="hint">No checks match these filters.</p>}
+          </>
+        )}
+      </div>
+      {report && (
+        <>
+          {checks.length > 0 && (
+            <div className="table-scroll">
+              <table aria-label="Readiness checks">
+                <thead>
+                  <tr>
+                    <th>Group / check</th>
+                    <th>Status</th>
+                    <th>Evidence</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {checks.map((check, i) => (
+                    <tr key={i}>
+                      <td>
+                        {check.group} / {check.subject}
+                      </td>
+                      <td>
+                        <StatusPill
+                          state={statusTone[check.status] ?? "pending"}
+                          label={statuses[check.status] ?? "Unknown"}
+                        />
+                      </td>
+                      <td>{check.evidence}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-          <h3>Manual production acceptance checklist</h3>
-          <p>
-            Operator self-attestation only. These local checkboxes are not saved to Queen, reset on
-            a new assessment, and cannot change the automated result. Export to retain your notes.
-          </p>
-          <p>
-            {checked.filter(Boolean).length} of {acceptance.length} attested
-          </p>
-          {acceptance.map((item, i) => (
-            <p key={item}>
-              <label>
+          <div className="settings-body fill">
+            <h3>Exact model availability and node-loss estimate</h3>
+            <ErrorNote
+              error={
+                report.inventory_truncated
+                  ? "Model inventory is truncated; coverage is incomplete."
+                  : ""
+              }
+            />
+            {!report.models.length && <p className="hint">No current model evidence.</p>}
+          </div>
+          {report.models.length > 0 && (
+            <div className="table-scroll">
+              <table aria-label="Model failover evidence">
+                <thead>
+                  <tr>
+                    <th>Pool / model</th>
+                    <th>Eligible replicas</th>
+                    <th>Eligible nodes</th>
+                    <th>Replicas after largest node loss</th>
+                    <th>Minimum ready</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.models.map((model) => (
+                    <tr key={JSON.stringify([model.pool, model.model])}>
+                      <td>
+                        {model.pool} / {model.model}
+                      </td>
+                      <td>{model.eligible_replicas}</td>
+                      <td>{model.eligible_nodes}</td>
+                      <td>{model.surviving_replicas_after_node_loss}</td>
+                      <td>{model.minimum_ready}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="settings-body fill">
+            <h3>Manual production acceptance checklist</h3>
+            <p className="hint">
+              Operator self-attestation only. These local checkboxes are not saved to Queen, reset
+              on a new assessment, and cannot change the automated result. Export to retain your
+              notes.
+            </p>
+            <p>
+              {checked.filter(Boolean).length} of {acceptance.length} attested
+            </p>
+            {acceptance.map((item, i) => (
+              <label key={item}>
                 <input
                   type="checkbox"
                   checked={checked[i] ?? false}
@@ -264,10 +291,10 @@ function ReadinessAssessment() {
                 />{" "}
                 {item}
               </label>
-            </p>
-          ))}
+            ))}
+          </div>
         </>
       )}
-    </div>
+    </>
   );
 }

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { DeploymentWizard, type PlacementDraft } from "./deployment-wizard";
+import { ErrorNote, PanelHeading, StatusPill } from "./ui";
 
 type Model = {
   alias?: string;
@@ -73,15 +74,14 @@ export function PlacementPlannerPanel({
   const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Model placement planner">
-      <div className="side-head">
-        <h2>Model placement planner</h2>
+      <PanelHeading
+        title="Model placement planner"
+        description="Estimate memory and compare single-device placements without loading or deploying a model."
+      >
         <button type="button" onClick={() => setOpen((v) => !v)}>
           {open ? "Close placement planner" : "Open placement planner"}
         </button>
-      </div>
-      <p>
-        Estimate memory and compare single-device placements without loading or deploying a model.
-      </p>
+      </PanelHeading>
       {open && <Planner key={generation} owner={owner} />}
     </section>
   );
@@ -167,7 +167,7 @@ function Planner({ owner }: { owner: boolean }) {
   const selected = options?.models[alias];
   function field(label: string, name: string, min: number, max: number, initial?: number) {
     return (
-      <label>
+      <label className="field">
         {label}
         <input
           aria-label={label}
@@ -185,51 +185,69 @@ function Planner({ owner }: { owner: boolean }) {
 
   return (
     <>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      <button type="button" disabled={busy || wizardBusy} onClick={() => setReload((v) => v + 1)}>
-        Refresh catalog
-      </button>
-      {options && (
-        <form
-          onSubmit={calculate}
-          onChange={() => {
-            setReport(null);
-            setError("");
-          }}
-        >
-          <fieldset disabled={busy || wizardBusy}>
-            <legend>Model and workload</legend>
-            <div className="form-grid">
-              <label>
-                Catalog alias
-                <select
-                  aria-label="Catalog alias"
-                  value={alias}
-                  onChange={(e) => setAlias(e.target.value)}
-                >
-                  <option value="">Manual model</option>
-                  {Object.keys(options.models)
-                    .sort()
-                    .map((name) => (
-                      <option key={name} value={name}>
-                        {name}
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        <div className="actions">
+          <button
+            type="button"
+            disabled={busy || wizardBusy}
+            onClick={() => setReload((v) => v + 1)}
+          >
+            Refresh catalog
+          </button>
+        </div>
+        {options && (
+          <form
+            className="stack"
+            onSubmit={calculate}
+            onChange={() => {
+              setReport(null);
+              setError("");
+            }}
+          >
+            <fieldset className="stack" disabled={busy || wizardBusy}>
+              <legend>Model and workload</legend>
+              <div className="form-pair">
+                <label className="field">
+                  Catalog alias
+                  <select
+                    aria-label="Catalog alias"
+                    value={alias}
+                    onChange={(e) => setAlias(e.target.value)}
+                  >
+                    <option value="">Manual model</option>
+                    {Object.keys(options.models)
+                      .sort()
+                      .map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label className="field">
+                  Target engine
+                  <select aria-label="Target engine" name="engine" required defaultValue="">
+                    <option value="" disabled>
+                      Choose an engine
+                    </option>
+                    {options.engines.map((e) => (
+                      <option key={e.name} value={e.name}>
+                        {e.name}
                       </option>
                     ))}
-                </select>
-              </label>
+                  </select>
+                </label>
+              </div>
               {selected ? (
-                <p>
+                <p className="hint">
                   {selected.model} · Declared context: {number(selected.context_window_tokens)}{" "}
                   tokens · Quantization: {selected.quantization || "Unspecified"} · Input/output
                   limits: {number(selected.max_input_tokens)} / {number(selected.max_output_tokens)}
                 </p>
               ) : (
-                <>
-                  <label>
+                <div className="form-pair">
+                  <label className="field">
                     Model label
                     <input aria-label="Model label" name="model" required maxLength={512} />
                   </label>
@@ -240,101 +258,100 @@ function Planner({ owner }: { owner: boolean }) {
                     11000000,
                     0,
                   )}
-                </>
+                </div>
               )}
-              <label>
-                Target engine
-                <select aria-label="Target engine" name="engine" required defaultValue="">
-                  <option value="" disabled>
-                    Choose an engine
-                  </option>
-                  {options.engines.map((e) => (
-                    <option key={e.name} value={e.name}>
-                      {e.name}
-                    </option>
-                  ))}
+              <div className="form-pair">
+                {field("Prompt tokens", "prompt_tokens", 1, 10000000, 8192)}
+                {field("Output tokens", "output_tokens", 1, 1000000, 1024)}
+                {field("Concurrent sequences", "concurrency", 1, 1024, 1)}
+                {field("Reserve (% of total memory)", "reserve_percent", 5, 90, 15)}
+                {field("Resident weights (MiB)", "weights_mib", 1, 16777216)}
+                {field("Runtime overhead (MiB)", "runtime_mib", 1, 16777216)}
+              </div>
+              <p className="hint">
+                Enter resident memory, not download size. Overhead includes engine workspace,
+                temporary buffers and fragmentation. Reserve is additional headroom.
+              </p>
+            </fieldset>
+            <fieldset className="stack" disabled={busy || wizardBusy}>
+              <legend>KV cache assumptions</legend>
+              <label className="field">
+                KV calculation
+                <select
+                  aria-label="KV calculation"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value)}
+                >
+                  <option value="attention">Conventional attention geometry</option>
+                  <option value="manual">Manual bytes per token</option>
                 </select>
               </label>
-              {field("Prompt tokens", "prompt_tokens", 1, 10000000, 8192)}
-              {field("Output tokens", "output_tokens", 1, 1000000, 1024)}
-              {field("Concurrent sequences", "concurrency", 1, 1024, 1)}
-              {field("Resident weights (MiB)", "weights_mib", 1, 16777216)}
-              {field("Runtime overhead (MiB)", "runtime_mib", 1, 16777216)}
-              {field("Reserve (% of total memory)", "reserve_percent", 5, 90, 15)}
+              <div className="form-pair" key={mode}>
+                {mode === "attention" ? (
+                  <>
+                    {field("Attention layers", "layers", 1, 1024)}
+                    {field("KV heads", "kv_heads", 1, 1024)}
+                    {field("Head dimension", "head_dimension", 1, 4096)}
+                    <label className="field">
+                      Bytes per KV element
+                      <select
+                        name="kv_element_bytes"
+                        aria-label="Bytes per KV element"
+                        required
+                        defaultValue=""
+                      >
+                        <option value="" disabled>
+                          Choose KV precision
+                        </option>
+                        <option value="1">1 byte</option>
+                        <option value="2">2 bytes</option>
+                        <option value="4">4 bytes</option>
+                      </select>
+                    </label>
+                  </>
+                ) : (
+                  field("KV bytes per token", "kv_bytes_per_token", 1, 67108864)
+                )}
+              </div>
+              <p className="hint">
+                Conventional KV = 2 × layers × KV heads × head dimension × bytes per element. Use
+                measured manual bytes/token for MLA, hybrid, SSM or other nonstandard caches. Weight
+                quantization does not determine KV precision.
+              </p>
+            </fieldset>
+            <div className="actions">
+              <button className="primary" type="submit" disabled={busy || wizardBusy}>
+                {busy ? "Calculating…" : "Calculate placement plan"}
+              </button>
             </div>
-            <p>
-              Enter resident memory, not download size. Overhead includes engine workspace,
-              temporary buffers and fragmentation. Reserve is additional headroom.
-            </p>
-          </fieldset>
-          <fieldset disabled={busy || wizardBusy}>
-            <legend>KV cache assumptions</legend>
-            <label>
-              KV calculation
-              <select
-                aria-label="KV calculation"
-                value={mode}
-                onChange={(e) => setMode(e.target.value)}
-              >
-                <option value="attention">Conventional attention geometry</option>
-                <option value="manual">Manual bytes per token</option>
-              </select>
-            </label>
-            <div className="form-grid" key={mode}>
-              {mode === "attention" ? (
-                <>
-                  {field("Attention layers", "layers", 1, 1024)}
-                  {field("KV heads", "kv_heads", 1, 1024)}
-                  {field("Head dimension", "head_dimension", 1, 4096)}
-                  <label>
-                    Bytes per KV element
-                    <select
-                      name="kv_element_bytes"
-                      aria-label="Bytes per KV element"
-                      required
-                      defaultValue=""
-                    >
-                      <option value="" disabled>
-                        Choose KV precision
-                      </option>
-                      <option value="1">1 byte</option>
-                      <option value="2">2 bytes</option>
-                      <option value="4">4 bytes</option>
-                    </select>
-                  </label>
-                </>
-              ) : (
-                field("KV bytes per token", "kv_bytes_per_token", 1, 67108864)
-              )}
-            </div>
-            <p>
-              Conventional KV = 2 × layers × KV heads × head dimension × bytes per element. Use
-              measured manual bytes/token for MLA, hybrid, SSM or other nonstandard caches. Weight
-              quantization does not determine KV precision.
-            </p>
-          </fieldset>
-          <button className="primary" type="submit" disabled={busy || wizardBusy}>
-            {busy ? "Calculating…" : "Calculate placement plan"}
-          </button>
-        </form>
-      )}
+          </form>
+        )}
+      </div>
       {report && (
         <>
           <PlacementResult report={report} />
-          <DeploymentWizard
-            owner={owner}
-            draft={report.draft}
-            candidates={report.candidates}
-            inventoryAvailable={report.inventory_available}
-            inventoryTruncated={report.inventory_truncated}
-            workloadStatus={report.workload_status}
-            onBusyChange={setWizardBusy}
-          />
+          <div className="settings-body fill">
+            <DeploymentWizard
+              owner={owner}
+              draft={report.draft}
+              candidates={report.candidates}
+              inventoryAvailable={report.inventory_available}
+              inventoryTruncated={report.inventory_truncated}
+              workloadStatus={report.workload_status}
+              onBusyChange={setWizardBusy}
+            />
+          </div>
         </>
       )}
     </>
   );
 }
+
+const fitTone: Record<string, string> = {
+  fit: "online",
+  insufficient: "offline",
+  unknown: "pending",
+};
 
 function PlacementResult({ report }: { report: Report }) {
   const e = report.estimate;
@@ -348,46 +365,70 @@ function PlacementResult({ report }: { report: Report }) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  const estimate: [string, ReactNode][] = [
+    ["Required memory per additional replica", memory(e.required_mib)],
+    [
+      "Weights / runtime / KV cache",
+      `${memory(e.weights_mib)} / ${memory(e.runtime_mib)} / ${memory(e.kv_mib)}`,
+    ],
+    [
+      "Context per sequence / KV bytes per token",
+      `${number(e.context_tokens)} tokens / ${number(e.kv_bytes_per_token)} bytes`,
+    ],
+    ["Declared workload limits", report.workload_status.replaceAll("_", " ")],
+  ];
   return (
     <section aria-label="Placement report">
-      <h3>Placement estimate · {report.model.alias || report.model.model}</h3>
-      <p>
-        Calculated {new Date(report.evaluated_at).toLocaleString()} · Snapshot only; recalculate
-        before making decisions.
-      </p>
-      <dl>
-        <dt>Required memory per additional replica</dt>
-        <dd>{memory(e.required_mib)}</dd>
-        <dt>Weights / runtime / KV cache</dt>
-        <dd>
-          {memory(e.weights_mib)} / {memory(e.runtime_mib)} / {memory(e.kv_mib)}
-        </dd>
-        <dt>Context per sequence / KV bytes per token</dt>
-        <dd>
-          {number(e.context_tokens)} tokens / {number(e.kv_bytes_per_token)} bytes
-        </dd>
-        <dt>Declared workload limits</dt>
-        <dd>{report.workload_status.replaceAll("_", " ")}</dd>
-      </dl>
-      {!report.inventory_available && (
-        <p role="status">Controller inventory unavailable — memory calculation only.</p>
-      )}
-      {report.inventory_truncated && <p role="status">Inventory incomplete.</p>}
-      {report.inventory_available && (
-        <p>Inventory snapshot: {new Date(report.inventory_observed_at).toLocaleString()}</p>
-      )}
-      <p>
-        {report.top ? (
-          <>
-            Top memory-fit estimate:{" "}
-            <strong>
-              {report.top.node} · {report.top.device}
-            </strong>
-          </>
-        ) : (
-          "No top memory-fit candidate; review assumptions and node evidence."
+      <div className="settings-body fill">
+        <h3>Placement estimate · {report.model.alias || report.model.model}</h3>
+        <p className="hint">
+          Calculated {new Date(report.evaluated_at).toLocaleString()} · Snapshot only; recalculate
+          before making decisions.
+        </p>
+      </div>
+      <div className="table-scroll">
+        <table aria-label="Placement estimate">
+          <tbody>
+            {estimate.map(([label, value]) => (
+              <tr key={label}>
+                <td>{label}</td>
+                <td>
+                  <strong>{value}</strong>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="settings-body fill">
+        {!report.inventory_available && (
+          <p role="status" className="notice">
+            Controller inventory unavailable — memory calculation only.
+          </p>
         )}
-      </p>
+        {report.inventory_truncated && (
+          <p role="status" className="notice">
+            Inventory incomplete.
+          </p>
+        )}
+        {report.inventory_available && (
+          <p className="hint">
+            Inventory snapshot: {new Date(report.inventory_observed_at).toLocaleString()}
+          </p>
+        )}
+        <p>
+          {report.top ? (
+            <>
+              Top memory-fit estimate:{" "}
+              <strong>
+                {report.top.node} · {report.top.device}
+              </strong>
+            </>
+          ) : (
+            "No top memory-fit candidate; review assumptions and node evidence."
+          )}
+        </p>
+      </div>
       <div className="table-scroll">
         <table aria-label="Placement candidates">
           <thead>
@@ -404,55 +445,62 @@ function PlacementResult({ report }: { report: Report }) {
             {report.candidates.map((c) => (
               <tr key={c.node + "/" + c.device}>
                 <td>
-                  {c.node}
-                  <br />
-                  {c.device}
-                  <br />
-                  {c.memory_kind === "unified_host"
-                    ? "Host unified memory proxy"
-                    : c.memory_kind === "discrete_gpu"
-                      ? "Individual GPU VRAM"
-                      : "Unknown hardware"}
+                  <strong>{c.node}</strong>
+                  <small>{c.device}</small>
+                  <small>
+                    {c.memory_kind === "unified_host"
+                      ? "Host unified memory proxy"
+                      : c.memory_kind === "discrete_gpu"
+                        ? "Individual GPU VRAM"
+                        : "Unknown hardware"}
+                  </small>
                 </td>
                 <td>{memory(c.budget_mib)}</td>
                 <td>{memory(c.remaining_mib)}</td>
                 <td>
                   {number(c.max_concurrency)} sequences at draft context
-                  <br />
-                  {number(c.max_context_tokens)} tokens at draft concurrency
+                  <small>{number(c.max_context_tokens)} tokens at draft concurrency</small>
                 </td>
                 <td>
                   Engine: {c.engine_evidence}
-                  <br />
-                  Node: {c.node_state.replaceAll("_", " ")} · {c.telemetry_status}
-                  <br />
-                  Observed:{" "}
-                  {c.observed_at.startsWith("0001")
-                    ? "—"
-                    : new Date(c.observed_at).toLocaleString()}
+                  <small>
+                    Node: {c.node_state.replaceAll("_", " ")} · {c.telemetry_status}
+                  </small>
+                  <small>
+                    Observed:{" "}
+                    {c.observed_at.startsWith("0001")
+                      ? "—"
+                      : new Date(c.observed_at).toLocaleString()}
+                  </small>
                 </td>
                 <td>
-                  {fitLabels[c.memory_status] || c.memory_status}
-                  <br />
-                  {placementLabels[c.placement_status] || c.placement_status}
+                  <StatusPill
+                    state={fitTone[c.memory_status] ?? "pending"}
+                    label={fitLabels[c.memory_status] || c.memory_status}
+                  />
+                  <small>{placementLabels[c.placement_status] || c.placement_status}</small>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p>
-        Limits are theoretical memory bounds, not throughput, scheduler settings, or
-        engine-supported limits. GPU observation numbers are not CUDA device IDs.
-      </p>
-      <ul>
-        {report.warnings.map((warning) => (
-          <li key={warning}>{warning}</li>
-        ))}
-      </ul>
-      <button type="button" onClick={download}>
-        Export plan JSON
-      </button>
+      <div className="settings-body fill">
+        <p className="hint">
+          Limits are theoretical memory bounds, not throughput, scheduler settings, or
+          engine-supported limits. GPU observation numbers are not CUDA device IDs.
+        </p>
+        <ul>
+          {report.warnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+        <div className="actions">
+          <button type="button" onClick={download}>
+            Export plan JSON
+          </button>
+        </div>
+      </div>
     </section>
   );
 }

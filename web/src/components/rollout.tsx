@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ErrorNote, PanelHeading } from "./ui";
 import {
   LifecycleQualificationStatus,
   type LifecycleQualification,
@@ -92,17 +93,14 @@ export function RolloutPanel({ owner, generation }: { owner: boolean; generation
   const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Model canary rollout">
-      <div className="side-head">
-        <h2>Model canary rollout</h2>
+      <PanelHeading
+        title="Model canary rollout"
+        description="Test a verified, drained replica at 5%, 10%, 25% and 50% of matching requests. Preserve the baseline; promote to normal routing or safely drain the candidate. Strict qualification pools check the drained replica before starting 5% traffic."
+      >
         <button type="button" onClick={() => setOpen((v) => !v)}>
           {open ? "Close canary rollout" : "Open canary rollout"}
         </button>
-      </div>
-      <p>
-        Test a verified, drained replica at 5%, 10%, 25% and 50% of matching requests. Preserve the
-        baseline; promote to normal routing or safely drain the candidate. Strict qualification
-        pools check the drained replica before starting 5% traffic.
-      </p>
+      </PanelHeading>
       {open && <Rollout key={generation} owner={owner} />}
     </section>
   );
@@ -199,126 +197,134 @@ function Rollout({ owner }: { owner: boolean }) {
   }
   return (
     <>
-      {!owner && <p>Admin observation only. An Owner must authorize rollout actions.</p>}
-      <p>
-        First verify the dedicated replica in the activation wizard, without enabling normal
-        routing. Requires an active matching baseline on another node. Measurements are HTTP
-        response-header outcomes, not complete inference, TTFT or tokens/sec.
-      </p>
-      {pollError && (
-        <p role="alert" className="error">
-          {pollError}
+      <ErrorNote error={pollError} />
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        {!owner && (
+          <p className="hint">Admin observation only. An Owner must authorize rollout actions.</p>
+        )}
+        <p className="hint">
+          First verify the dedicated replica in the activation wizard, without enabling normal
+          routing. Requires an active matching baseline on another node. Measurements are HTTP
+          response-header outcomes, not complete inference, TTFT or tokens/sec.
         </p>
-      )}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {notice && <p role="status">{notice}</p>}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => {
-          setAck(false);
-          setReload((v) => v + 1);
-        }}
-      >
-        Refresh rollout status
-      </button>
-      {view && view.targets.length === 0 && <p>No registered dedicated profiles.</p>}
-      {view && view.targets.length > 0 && (
-        <label>
-          Canary profile
-          <select
-            aria-label="Canary profile"
-            value={selected}
+        {notice && (
+          <p role="status" className="notice">
+            {notice}
+          </p>
+        )}
+        <div className="actions">
+          <button
+            type="button"
             disabled={busy}
-            onChange={(e) => {
-              setSelected(e.target.value);
-              setNotice("");
-              setError("");
+            onClick={() => {
               setAck(false);
+              setReload((v) => v + 1);
             }}
           >
-            <option value="">Select a verified profile</option>
-            {view.targets.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.id} · {t.node} · {t.engine}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+            Refresh rollout status
+          </button>
+        </div>
+        {view && view.targets.length === 0 && (
+          <p className="hint">No registered dedicated profiles.</p>
+        )}
+        {view && view.targets.length > 0 && (
+          <label className="field">
+            Canary profile
+            <select
+              aria-label="Canary profile"
+              value={selected}
+              disabled={busy}
+              onChange={(e) => {
+                setSelected(e.target.value);
+                setNotice("");
+                setError("");
+                setAck(false);
+              }}
+            >
+              <option value="">Select a verified profile</option>
+              {view.targets.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.id} · {t.node} · {t.engine}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
       {target && (
         <section aria-label="Canary review">
-          <h3>
-            {target.id} · {target.pool}
-          </h3>
-          <p>
-            Model: {target.model || "Not configured"} · Replica: {target.replica_state} · In-flight:{" "}
-            {target.in_flight}
-          </p>
-          {!running && target.reason && <p>{target.reason}</p>}
-          {owner && !running && (
-            <fieldset disabled={busy || !target.can_start}>
-              <legend>Rollout thresholds</legend>
-              {fields.map(({ key, label, min, max, step }) => (
-                <label key={key}>
-                  {label}
-                  <input
-                    aria-label={label}
-                    type="number"
-                    min={min}
-                    max={max}
-                    step={step}
-                    value={Number.isNaN(plan[key]) ? "" : plan[key]}
-                    onChange={(e) => setPlan((p) => ({ ...p, [key]: e.target.valueAsNumber }))}
-                  />
-                </label>
-              ))}
-              {!valid && (
-                <p>
-                  Use the allowed ranges and allow a full observation window for all four stages.
-                </p>
-              )}
-            </fieldset>
-          )}
-          {run && (
-            <>
-              <h3>
-                {run.state} ·{" "}
-                {run.stage.percent === 0
-                  ? "Pre-traffic qualification"
-                  : `Stage ${run.stage_index + 1}/4 · ${run.stage.percent}% cap`}
-              </h3>
-              <p>{run.message}</p>
-              {run.qualification && <LifecycleQualificationStatus value={run.qualification} />}
-              <p>
-                Expires: {new Date(run.expires_at).toLocaleString()} · Observation:{" "}
-                {Math.floor(run.stage.elapsed_seconds)} seconds
-              </p>
-              <p>
-                Minimum {run.plan.min_samples} successful samples/cohort,{" "}
-                {run.plan.min_stage_seconds}s/stage; maximum {run.plan.max_error_percent}% errors
-                and {run.plan.max_latency_ratio}× mean header latency.
-              </p>
-              {running && (
-                <p>{run.gate_reason || "Stage passed; Owner may authorize the next action."}</p>
-              )}
-              {run.stage.percent > 0 && <StageMetrics stage={run.stage} />}
-              {run.history.length > 0 && (
-                <details>
-                  <summary>Completed stages ({run.history.length})</summary>
-                  {run.history.map((stage) => (
-                    <StageMetrics key={stage.percent} stage={stage} />
+          <div className="settings-body fill">
+            <h3>
+              {target.id} · {target.pool}
+            </h3>
+            <p>
+              Model: {target.model || "Not configured"} · Replica: {target.replica_state} ·
+              In-flight: {target.in_flight}
+            </p>
+            {!running && target.reason && <p className="hint">{target.reason}</p>}
+            {owner && !running && (
+              <fieldset className="stack" disabled={busy || !target.can_start}>
+                <legend>Rollout thresholds</legend>
+                <div className="form-pair">
+                  {fields.map(({ key, label, min, max, step }) => (
+                    <label className="field" key={key}>
+                      {label}
+                      <input
+                        aria-label={label}
+                        type="number"
+                        min={min}
+                        max={max}
+                        step={step}
+                        value={Number.isNaN(plan[key]) ? "" : plan[key]}
+                        onChange={(e) => setPlan((p) => ({ ...p, [key]: e.target.valueAsNumber }))}
+                      />
+                    </label>
                   ))}
-                </details>
-              )}
-            </>
+                </div>
+                {!valid && (
+                  <p className="hint">
+                    Use the allowed ranges and allow a full observation window for all four stages.
+                  </p>
+                )}
+              </fieldset>
+            )}
+            {run && (
+              <>
+                <h3>
+                  {run.state} ·{" "}
+                  {run.stage.percent === 0
+                    ? "Pre-traffic qualification"
+                    : `Stage ${run.stage_index + 1}/4 · ${run.stage.percent}% cap`}
+                </h3>
+                <p>{run.message}</p>
+                {run.qualification && <LifecycleQualificationStatus value={run.qualification} />}
+                <p className="hint">
+                  Expires: {new Date(run.expires_at).toLocaleString()} · Observation:{" "}
+                  {Math.floor(run.stage.elapsed_seconds)} seconds
+                </p>
+                <p className="hint">
+                  Minimum {run.plan.min_samples} successful samples/cohort,{" "}
+                  {run.plan.min_stage_seconds}s/stage; maximum {run.plan.max_error_percent}% errors
+                  and {run.plan.max_latency_ratio}× mean header latency.
+                </p>
+                {running && (
+                  <p>{run.gate_reason || "Stage passed; Owner may authorize the next action."}</p>
+                )}
+              </>
+            )}
+          </div>
+          {run && run.stage.percent > 0 && <StageMetrics stage={run.stage} />}
+          {run && run.history.length > 0 && (
+            <details>
+              <summary>Completed stages ({run.history.length})</summary>
+              {run.history.map((stage) => (
+                <StageMetrics key={stage.percent} stage={stage} />
+              ))}
+            </details>
           )}
           {owner && (
-            <>
+            <div className="settings-body fill">
               <label>
                 <input
                   type="checkbox"
@@ -332,6 +338,7 @@ function Rollout({ owner }: { owner: boolean }) {
                 {!running && (
                   <button
                     type="button"
+                    className="primary"
                     disabled={!target.can_start || !valid || !ack || busy}
                     onClick={() => void execute("start")}
                   >
@@ -349,6 +356,7 @@ function Rollout({ owner }: { owner: boolean }) {
                     </button>
                     <button
                       type="button"
+                      className="primary"
                       disabled={!run?.can_promote || !ack || busy}
                       onClick={() => void execute("promote")}
                     >
@@ -356,6 +364,7 @@ function Rollout({ owner }: { owner: boolean }) {
                     </button>
                     <button
                       type="button"
+                      className="danger"
                       disabled={!ack || busy}
                       onClick={() => void execute("rollback")}
                     >
@@ -364,7 +373,7 @@ function Rollout({ owner }: { owner: boolean }) {
                   </>
                 )}
               </div>
-            </>
+            </div>
           )}
         </section>
       )}
@@ -375,43 +384,50 @@ function StageMetrics({ stage }: { stage: Stage }) {
   const total = stage.canary.admitted + stage.baseline.admitted;
   return (
     <section aria-label={stage.percent + "% stage metrics"}>
-      <p>
-        Actual canary admissions:{" "}
-        {total ? ((stage.canary.admitted / total) * 100).toFixed(1) : "0.0"}% / {stage.percent}% cap
-      </p>
-      <table>
-        <thead>
-          <tr>
-            <th>Cohort</th>
-            <th>Admitted</th>
-            <th>Success</th>
-            <th>Errors</th>
-            <th>Caller cancelled</th>
-            <th>Error %</th>
-            <th>Mean header ms</th>
-            <th>Header outcomes/s</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(
-            [
-              ["Baseline", stage.baseline],
-              ["Canary", stage.canary],
-            ] as const
-          ).map(([label, c]) => (
-            <tr key={label}>
-              <th>{label}</th>
-              <td>{c.admitted}</td>
-              <td>{c.success}</td>
-              <td>{c.errors}</td>
-              <td>{c.caller_cancelled}</td>
-              <td>{metric(c.error_percent)}</td>
-              <td>{metric(c.mean_header_ms)}</td>
-              <td>{metric(c.outcomes_per_second)}</td>
+      <div className="settings-body fill">
+        <p>
+          Actual canary admissions:{" "}
+          {total ? ((stage.canary.admitted / total) * 100).toFixed(1) : "0.0"}% / {stage.percent}%
+          cap
+        </p>
+      </div>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Cohort</th>
+              <th>Admitted</th>
+              <th>Success</th>
+              <th>Errors</th>
+              <th>Caller cancelled</th>
+              <th>Error %</th>
+              <th>Mean header ms</th>
+              <th>Header outcomes/s</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {(
+              [
+                ["Baseline", stage.baseline],
+                ["Canary", stage.canary],
+              ] as const
+            ).map(([label, c]) => (
+              <tr key={label}>
+                <td>
+                  <strong>{label}</strong>
+                </td>
+                <td>{c.admitted}</td>
+                <td>{c.success}</td>
+                <td>{c.errors}</td>
+                <td>{c.caller_cancelled}</td>
+                <td>{metric(c.error_percent)}</td>
+                <td>{metric(c.mean_header_ms)}</td>
+                <td>{metric(c.outcomes_per_second)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

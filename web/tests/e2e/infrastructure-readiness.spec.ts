@@ -66,6 +66,7 @@ test("readiness evidence filters, exports, and manual checks never override bloc
   const reads = await mockReadiness(page);
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Production readiness", exact: true }).click();
   const panel = page.getByRole("region", { name: "Production readiness", exact: true });
   await panel.getByRole("button", { name: "Open readiness center" }).click();
   expect(reads()).toBe(0);
@@ -93,6 +94,7 @@ test("readiness remains accessible with a disabled collector and shows unknown",
   await mockReadiness(page, false);
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Production readiness", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Infrastructure collector is not configured" }),
   ).toBeVisible();

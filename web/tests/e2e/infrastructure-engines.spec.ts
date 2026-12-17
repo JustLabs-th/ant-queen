@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/admin/api/me", (route) =>
+    route.fulfill({ json: { id: "fixture-owner", role: "owner", auth_mode: "disabled" } }),
+  );
+});
+
 for (const wizard of [false, true]) {
   test(
     wizard
@@ -17,7 +23,10 @@ for (const wizard of [false, true]) {
       let engines: Record<string, unknown>[] = [];
       let models: Record<string, unknown> = {};
       let providers: Record<string, unknown> = {};
+      const engineKey = wizard ? "fixture-key" : "none";
+      let malformedProbe = !wizard;
       let verified = false;
+      let discoveryCalls = 0;
       let nodeSaved = !wizard;
       const fingerprint = "SHA256:fixture-wizard";
       await page.route("**/admin/api/infrastructure/**", async (route) => {
@@ -54,14 +63,15 @@ for (const wizard of [false, true]) {
             inventory_available: true,
           };
         else if (path === "engine-providers/test") {
-          expect(req.postDataJSON().api_key).toBe("fixture-key");
-          verified = true;
-          result = obs;
+          expect(req.postDataJSON().api_key).toBe(engineKey);
+          verified = !malformedProbe;
+          result = malformedProbe ? null : obs;
+          malformedProbe = false;
         } else if (path === "engine-providers/local-coding") {
           expect(verified).toBe(true);
           const d = req.postDataJSON();
           expect(d.node).toBe("gpu");
-          expect(d.api_key).toBe("fixture-key");
+          expect(d.api_key).toBe(engineKey);
           engines = [
             {
               name: d.name,
@@ -83,6 +93,10 @@ for (const wizard of [false, true]) {
             },
           };
           result = obs;
+        } else if (path === "engine-providers/local-coding/discover") {
+          expect(req.method()).toBe("POST");
+          discoveryCalls++;
+          result = obs;
         } else if (path === "engine-providers/local-coding/aliases") {
           const d = req.postDataJSON();
           expect(d.model.model).toBe("qwen/coder");
@@ -95,8 +109,7 @@ for (const wizard of [false, true]) {
       await page.route("**/admin/api/models", async (route) =>
         route.fulfill({ json: { models, providers } }),
       );
-      await page.goto("/admin");
-      await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+      await page.goto("/admin?view=infrastructure");
       if (wizard) {
         await page.getByRole("button", { name: "Open setup wizard" }).click();
         const setup = page.getByRole("region", { name: "Infrastructure setup wizard" });
@@ -113,6 +126,8 @@ for (const wizard of [false, true]) {
         await setup.getByRole("button", { name: "Test connection" }).click();
         await setup.getByRole("button", { name: "Save node" }).click();
         await expect(setup.getByText("Selected node:", { exact: false })).toBeVisible();
+      } else {
+        await page.getByRole("link", { name: "Engines & models", exact: true }).click();
       }
       const panel = page.getByRole("region", { name: "Engine and model management" });
       await panel.getByRole("button", { name: "Add engine", exact: true }).click();
@@ -121,11 +136,20 @@ for (const wizard of [false, true]) {
         await expect(panel.getByLabel("Compute node")).toHaveValue("gpu");
         await expect(panel.getByLabel("Compute node")).toBeDisabled();
       } else await panel.getByLabel("Compute node").selectOption("gpu");
-      await panel.getByLabel("Engine API key").fill("fixture-key");
+      await panel.getByLabel("Engine API key").fill(engineKey);
       await expect(
         panel.getByRole("button", { name: "Register engine", exact: true }),
       ).toBeDisabled();
       await panel.getByRole("button", { name: "Test engine connection" }).click();
+      if (!wizard) {
+        await expect(
+          panel.getByRole("alert").filter({ hasText: "Invalid engine observation response" }),
+        ).toBeVisible();
+        await expect(
+          panel.getByRole("button", { name: "Register engine", exact: true }),
+        ).toBeDisabled();
+        await panel.getByRole("button", { name: "Test engine connection" }).click();
+      }
       await expect(panel.getByText("Connection ready", { exact: true })).toBeVisible();
       if (wizard) {
         await panel.getByLabel("Engine port").fill("8001");
@@ -138,6 +162,15 @@ for (const wizard of [false, true]) {
       }
       await panel.getByRole("button", { name: "Register engine", exact: true }).click();
       await expect(panel.getByRole("heading", { name: "local-coding · vllm" })).toBeVisible();
+      if (!wizard) {
+        await panel.getByRole("button", { name: "Remove engine", exact: true }).click();
+        await page
+          .getByRole("dialog", { name: "Remove provider local-coding?" })
+          .getByRole("button", { name: "Cancel" })
+          .click();
+        await panel.getByRole("button", { name: "Discover models" }).click();
+        await expect.poll(() => discoveryCalls).toBe(1);
+      }
       await panel.getByRole("button", { name: "Create alias for qwen/coder" }).click();
       await panel.getByLabel("Alias", { exact: true }).fill("coding-local");
       await panel.getByLabel("Max input tokens").fill("4096");
@@ -152,6 +185,7 @@ for (const wizard of [false, true]) {
         ).toBeVisible();
         await expect(setup.getByText(/Queen alias: coding-local/)).toBeVisible();
         await setup.getByRole("button", { name: "Close wizard" }).click();
+        await page.getByRole("link", { name: "Engines & models", exact: true }).click();
       }
       await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();
       await expect(panel.getByRole("button", { name: "Remove engine" })).toBeDisabled();
@@ -194,8 +228,8 @@ test("registered engines remain visible while collector is unavailable", async (
       },
     }),
   );
-  await page.goto("/admin");
-  await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.goto("/admin?view=infrastructure");
+  await page.getByRole("link", { name: "Engines & models", exact: true }).click();
   const panel = page.getByRole("region", { name: "Engine and model management" });
   await expect(panel.getByRole("heading", { name: "local-coding · vllm" })).toBeVisible();
   await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();

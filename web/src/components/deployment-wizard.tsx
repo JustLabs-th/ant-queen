@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ErrorNote } from "./ui";
 
 export type PlacementDraft = {
   alias: string;
@@ -92,21 +93,23 @@ export function DeploymentWizard(props: Props) {
   return (
     <section aria-label="Model deployment wizard">
       <h3>Model deployment wizard</h3>
-      <p>
+      <p className="hint">
         Prepare an existing operator-owned profile from this placement estimate. Registration
         creates drained membership only; deployment and routing activation remain separate
         operations.
       </p>
       {candidates.length === 0 ? (
-        <p>
+        <p className="hint">
           No reviewable memory-fit placement. Calculate a plan with fresh, complete inventory and
           known model limits.
         </p>
       ) : (
         <>
-          <button type="button" disabled={busy || finished} onClick={() => setOpen((v) => !v)}>
-            {open ? "Close deployment wizard" : "Open deployment wizard"}
-          </button>
+          <div className="actions">
+            <button type="button" disabled={busy || finished} onClick={() => setOpen((v) => !v)}>
+              {open ? "Close deployment wizard" : "Open deployment wizard"}
+            </button>
+          </div>
           {open && (
             <Wizard
               {...props}
@@ -236,124 +239,145 @@ function Wizard({
   }
   if (registered)
     return (
-      <p role="status">
+      <p role="status" className="notice">
         Profile {registered} registered as drained. No model started and no traffic enabled. Use the
         existing replica controls for separate lifecycle operations after verification.
       </p>
     );
+  const rows: [string, string][] = review
+    ? [
+        ["Profile / pool", review.profile.id + " / " + review.profile.pool],
+        [
+          "Node / device / engine",
+          review.profile.node +
+            " / " +
+            (review.candidate?.device ?? "Unknown") +
+            " / " +
+            review.profile.engine,
+        ],
+        [
+          "Model / estimated required memory",
+          (review.model.alias || review.model.model) + " / " + mib(review.estimate.required_mib),
+        ],
+        [
+          "Fresh memory budget / remaining",
+          mib(review.candidate?.budget_mib) + " / " + mib(review.candidate?.remaining_mib),
+        ],
+        [
+          "Engine evidence / existing request cap",
+          (review.candidate?.engine_evidence ?? "Unknown") +
+            " / " +
+            (review.profile.max_in_flight || "Not set"),
+        ],
+        [
+          "Lifecycle permissions",
+          "Start: " +
+            (review.profile.can_start ? "available" : "external operator") +
+            " · Stop: " +
+            (review.profile.can_stop ? "available" : "external operator"),
+        ],
+      ]
+    : [];
   return (
-    <div>
-      {!owner && <p>Admin preview only. An Owner must confirm registration.</p>}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
+    <div className="stack">
+      {!owner && <p className="hint">Admin preview only. An Owner must confirm registration.</p>}
+      <ErrorNote error={error} />
       {registrationUncertain && (
-        <p role="status">
+        <p role="status" className="notice">
           Registration was not confirmed. Refresh profiles before attempting another review; a
           request may have been accepted.
         </p>
       )}
-      <button type="button" disabled={busy} onClick={() => setReload((v) => v + 1)}>
-        Refresh deployment profiles
-      </button>
+      <div className="actions">
+        <button type="button" disabled={busy} onClick={() => setReload((v) => v + 1)}>
+          Refresh deployment profiles
+        </button>
+      </div>
       {profiles && !enabled && (
-        <p>
+        <p className="hint">
           Deployment registry is disabled. Configure operator-owned profiles on the controller
           first.
         </p>
       )}
       {profiles && enabled && (
-        <div className="form-grid">
-          <label>
-            Placement candidate
-            <select
-              aria-label="Placement candidate"
-              disabled={busy}
-              value={candidateIndex}
-              onChange={(e) => {
-                setCandidateIndex(e.target.value);
-                setProfileID("");
-                reset();
-              }}
-            >
-              <option value="">Choose node and memory device</option>
-              {candidates.map((c, i) => (
-                <option value={String(i)} key={c.node + "/" + c.device}>
-                  {c.node} · {c.device} · {mib(c.remaining_mib)} remaining
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Deployment profile
-            <select
-              aria-label="Deployment profile"
-              disabled={busy || !candidate}
-              value={profileID}
-              onChange={(e) => {
-                setProfileID(e.target.value);
-                reset();
-              }}
-            >
-              <option value="">Choose an unregistered profile</option>
-              {matching.map((p) => (
-                <option value={p.id} key={p.id}>
-                  {p.id} · pool {p.pool} · {p.engine}
-                </option>
-              ))}
-            </select>
-          </label>
+        <>
+          <div className="form-pair">
+            <label className="field">
+              Placement candidate
+              <select
+                aria-label="Placement candidate"
+                disabled={busy}
+                value={candidateIndex}
+                onChange={(e) => {
+                  setCandidateIndex(e.target.value);
+                  setProfileID("");
+                  reset();
+                }}
+              >
+                <option value="">Choose node and memory device</option>
+                {candidates.map((c, i) => (
+                  <option value={String(i)} key={c.node + "/" + c.device}>
+                    {c.node} · {c.device} · {mib(c.remaining_mib)} remaining
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Deployment profile
+              <select
+                aria-label="Deployment profile"
+                disabled={busy || !candidate}
+                value={profileID}
+                onChange={(e) => {
+                  setProfileID(e.target.value);
+                  reset();
+                }}
+              >
+                <option value="">Choose an unregistered profile</option>
+                {matching.map((p) => (
+                  <option value={p.id} key={p.id}>
+                    {p.id} · pool {p.pool} · {p.engine}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           {candidate && matching.length === 0 && (
-            <p>
+            <p className="hint">
               No unregistered operator profile matches this node and engine. Configure one on the
               controller; the wizard cannot create scripts or engine endpoints.
             </p>
           )}
-          <button
-            type="button"
-            disabled={!selected || busy || registrationUncertain}
-            onClick={() => void execute(false)}
-          >
-            {busy ? "Checking…" : "Preview deployment registration"}
-          </button>
-        </div>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={!selected || busy || registrationUncertain}
+              onClick={() => void execute(false)}
+            >
+              {busy ? "Checking…" : "Preview deployment registration"}
+            </button>
+          </div>
+        </>
       )}
       {review && (
-        <section aria-label="Deployment review">
+        <section aria-label="Deployment review" className="stack">
           <h4>
             {review.eligible ? "Review eligible for drained registration" : "Registration blocked"}
           </h4>
-          <dl>
-            <dt>Profile / pool</dt>
-            <dd>
-              {review.profile.id} / {review.profile.pool}
-            </dd>
-            <dt>Node / device / engine</dt>
-            <dd>
-              {review.profile.node} / {review.candidate?.device ?? "Unknown"} /{" "}
-              {review.profile.engine}
-            </dd>
-            <dt>Model / estimated required memory</dt>
-            <dd>
-              {review.model.alias || review.model.model} / {mib(review.estimate.required_mib)}
-            </dd>
-            <dt>Fresh memory budget / remaining</dt>
-            <dd>
-              {mib(review.candidate?.budget_mib)} / {mib(review.candidate?.remaining_mib)}
-            </dd>
-            <dt>Engine evidence / existing request cap</dt>
-            <dd>
-              {review.candidate?.engine_evidence ?? "Unknown"} /{" "}
-              {review.profile.max_in_flight || "Not set"}
-            </dd>
-            <dt>Lifecycle permissions</dt>
-            <dd>
-              Start: {review.profile.can_start ? "available" : "external operator"} · Stop:{" "}
-              {review.profile.can_stop ? "available" : "external operator"}
-            </dd>
-          </dl>
+          <div className="table-scroll">
+            <table aria-label="Deployment review details">
+              <tbody>
+                {rows.map(([label, value]) => (
+                  <tr key={label}>
+                    <td>{label}</td>
+                    <td>
+                      <strong>{value}</strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {review.reasons.length > 0 && (
             <ul>
               {review.reasons.map((reason) => (
@@ -367,7 +391,7 @@ function Wizard({
             ))}
           </ul>
           {review.eligible && (
-            <p>
+            <p className="hint">
               Review expires at {new Date(review.expires_at * 1000).toLocaleTimeString()}.
               Confirmation checks fresh telemetry again; this is not a capacity reservation.
             </p>
@@ -380,18 +404,20 @@ function Wizard({
                   checked={ack}
                   disabled={busy}
                   onChange={(e) => setAck(e.target.checked)}
-                />
+                />{" "}
                 I verified the operator-owned profile configuration, engine and intended
                 model/device. Register drained only; do not start or enable traffic.
               </label>
-              <button
-                className="primary"
-                type="button"
-                disabled={!ack || busy}
-                onClick={() => void execute(true)}
-              >
-                Register as drained
-              </button>
+              <div className="actions">
+                <button
+                  className="primary"
+                  type="button"
+                  disabled={!ack || busy}
+                  onClick={() => void execute(true)}
+                >
+                  Register as drained
+                </button>
+              </div>
             </>
           )}
         </section>

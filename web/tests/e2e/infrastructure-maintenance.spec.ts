@@ -97,6 +97,7 @@ test("owner supervises drain then restart and waits for next replica confirmatio
   });
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Maintenance", exact: true }).click();
   const panel = page.getByRole("region", { name: "Maintenance and recovery" });
   await panel.getByLabel("Select r0").check();
   await panel.getByLabel("Select r1").check();
@@ -104,17 +105,17 @@ test("owner supervises drain then restart and waits for next replica confirmatio
   await expect(panel.getByRole("button", { name: "Confirm drain r0" })).toBeVisible();
   expect(drains).toBe(0);
   expect(restarts).toBe(0);
-  page.once("dialog", (d) => d.accept());
   await panel.getByRole("button", { name: "Confirm drain r0" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Drain replica" }).click();
   await expect(panel.getByRole("button", { name: "Confirm restart r0" })).toBeVisible();
   expect(drains).toBe(1);
   expect(restarts).toBe(0);
-  page.once("dialog", (d) => d.accept());
   await panel.getByRole("button", { name: "Confirm restart r0" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Restart replica" }).click();
   await expect(panel.getByRole("button", { name: "Confirm drain r1" })).toBeVisible();
   expect(restarts).toBe(1);
-  page.once("dialog", (d) => d.accept());
   await panel.getByRole("button", { name: "Cancel window" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel maintenance" }).click();
   await expect(panel.getByText("Cancellation accepted.", { exact: false })).toBeVisible();
   await expect(panel.getByText("cancelled · r0, r1", { exact: false })).toBeVisible();
 });

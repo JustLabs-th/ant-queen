@@ -119,6 +119,7 @@ for (const owner of [true, false]) {
       const actions = await mockActivation(page, owner);
       await page.goto("/admin");
       await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+      await page.getByRole("link", { name: "Model activation", exact: true }).click();
       const panel = page.getByRole("region", { name: "Model activation wizard" });
       await panel.getByRole("button", { name: "Open activation wizard" }).click();
       await panel

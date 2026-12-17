@@ -681,6 +681,24 @@ legend {
 .nav-group a[aria-current="page"] svg {
   color: var(--resin);
 }
+.nav-branch > a,
+.nav-group .nav-children a[aria-current="page"] {
+  color: var(--ink);
+  background: var(--soft);
+}
+.nav-branch > a svg {
+  color: var(--resin);
+}
+.nav-group .nav-children {
+  margin: 4px 0 4px 15px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line-strong);
+}
+.nav-group .nav-children a {
+  height: auto;
+  min-height: 28px;
+  padding: 3px 8px;
+}
 .nav-text {
   opacity: 0;
   transition: opacity 0.12s;
@@ -688,6 +706,18 @@ legend {
 .rail nav:not([data-rest]):hover .nav-text,
 .rail nav:has(:focus-visible) .nav-text {
   opacity: 1;
+}
+@media (min-width: 901px) {
+  .shell-infrastructure {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .shell-infrastructure .rail nav {
+    width: 220px;
+    box-shadow: none;
+  }
+  .shell-infrastructure .rail .nav-text {
+    opacity: 1;
+  }
 }
 #main {
   grid-area: main;
@@ -796,6 +826,10 @@ td small {
   margin-top: 2px;
 }
 td strong {
+  font-weight: 500;
+}
+td h3 {
+  font-size: 13px;
   font-weight: 500;
 }
 .num {
@@ -1031,6 +1065,14 @@ table.roomy td .chips {
   flex-direction: column;
   gap: 16px;
   padding: 16px 18px 20px;
+  max-width: 720px;
+}
+.settings-body.fill {
+  max-width: none;
+}
+/* Text and tables use the full panel; forms and single fields keep a readable width. */
+.settings-body.fill .stack,
+.settings-body.fill > .field {
   max-width: 720px;
 }
 .settings-body p,
@@ -1935,6 +1977,18 @@ dialog.confirm h2 {
   .nav-group a {
     gap: 6px;
     padding: 0 8px;
+  }
+  .nav-branch {
+    display: flex;
+    align-items: center;
+  }
+  .rail nav .nav-children {
+    display: flex;
+    flex-direction: row;
+    max-width: 55vw;
+    overflow-x: auto;
+    margin: 0 0 0 4px;
+    padding: 3px 4px;
   }
   .nav-text {
     opacity: 1;

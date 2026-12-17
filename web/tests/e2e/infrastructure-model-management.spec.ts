@@ -131,6 +131,7 @@ test("model center imports exact pool and direct models with explicit metadata",
   const calls = await mockModels(page);
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Model management", exact: true }).click();
   const panel = page.getByRole("region", { name: "Model management center" });
   await panel.getByRole("button", { name: "Open model center" }).click();
   await expect(panel.getByRole("table", { name: "Discovered pool models" })).toBeVisible();
@@ -196,6 +197,7 @@ test("model center stays read-only for admin and marks offline evidence unknown"
   );
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Model management", exact: true }).click();
   const panel = page.getByRole("region", { name: "Model management center" });
   await panel.getByRole("button", { name: "Open model center" }).click();
   await expect(panel.getByText(/Controller model inventory unavailable/)).toBeVisible();

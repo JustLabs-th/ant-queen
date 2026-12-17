@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ErrorNote, PanelHeading, StatusPill, sentence } from "./ui";
 
 type Latest = {
   status: string;
@@ -136,120 +137,148 @@ export function OperationsPanel({ generation, owner }: { generation: number; own
 
   return (
     <section className="panel" aria-label="Infrastructure operations">
-      <h2>Infrastructure operations</h2>
-      <p>
-        Incident triage and passive routing telemetry. No automatic restart, drain, or policy
-        change.
-      </p>
-      {notice && <p role="status">{notice}</p>}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {!view ? (
-        <p>
-          {loaded
-            ? "Operations snapshot unavailable or controller version does not support it."
-            : "Loading operations…"}
-        </p>
-      ) : !view.enabled ? (
-        <p>Operations disabled. Enable controller analytics to use incident management.</p>
-      ) : (
-        <>
-          <p>
-            <strong>{view.active} active incidents</strong> · {view.critical} critical ·{" "}
-            {view.unacknowledged} unacknowledged
+      <PanelHeading
+        title="Infrastructure operations"
+        description="Incident triage and passive routing telemetry. No automatic restart, drain, or policy change."
+      />
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        {notice && (
+          <p role="status" className="notice">
+            {notice}
           </p>
-          <p>
-            Last analytics sample: {date(view.last_sample_at)} · Snapshot: {date(view.observed_at)}
+        )}
+        {!view ? (
+          <p className="hint">
+            {loaded
+              ? "Operations snapshot unavailable or controller version does not support it."
+              : "Loading operations…"}
           </p>
-          {view.sampling_stale && (
-            <p role="alert" className="error">
-              Analytics observations are stale or not yet sampled. An empty incident list does not
-              confirm health.
+        ) : !view.enabled ? (
+          <p className="hint">
+            Operations disabled. Enable controller analytics to use incident management.
+          </p>
+        ) : (
+          <>
+            <p>
+              <strong>{view.active} active incidents</strong> · {view.critical} critical ·{" "}
+              {view.unacknowledged} unacknowledged
             </p>
-          )}
-          {view.history_storage_error && (
-            <p role="alert" className="error">
-              {view.history_storage_error}
+            <p className="hint">
+              Last analytics sample: {date(view.last_sample_at)} · Snapshot:{" "}
+              {date(view.observed_at)}
             </p>
-          )}
-          <h3>Incident center</h3>
-          <label>
-            Incident status{" "}
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="active">Active</option>
-              <option value="unacknowledged">Unacknowledged</option>
-              <option value="resolved">Resolved</option>
-              <option value="all">All</option>
-            </select>
-          </label>{" "}
-          <label>
-            Severity{" "}
-            <select value={severity} onChange={(e) => setSeverity(e.target.value)}>
-              <option value="all">All severities</option>
-              <option value="critical">Critical</option>
-              <option value="warning">Warning</option>
-            </select>
-          </label>{" "}
-          <label>
-            Find incident{" "}
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Resource or symptom"
+            <ErrorNote
+              error={
+                view.sampling_stale
+                  ? "Analytics observations are stale or not yet sampled. An empty incident list does not confirm health."
+                  : ""
+              }
             />
-          </label>
-          {filtered.length === 0 ? (
-            <p>No matching incidents.</p>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Resource</th>
-                  <th>Symptom</th>
-                  <th>Severity</th>
-                  <th>State</th>
-                  <th>Since</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((i) => (
-                  <tr key={i.incident_id}>
-                    <td>
-                      {i.series.kind}: {i.series.id}
-                    </td>
-                    <td>{i.message}</td>
-                    <td>{i.severity}</td>
-                    <td>
-                      {i.state === "resolved"
-                        ? "Resolved"
-                        : i.acknowledged_at
-                          ? "Acknowledged (active)"
-                          : "Unacknowledged (active)"}
-                      {i.state === "firing" &&
-                        i.observation === "unknown" &&
-                        " · observation unknown"}
-                    </td>
-                    <td>{date(i.since)}</td>
-                    <td>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedID(i.incident_id)}
-                        aria-label={"Inspect " + i.series.id + ": " + i.message}
-                      >
-                        Inspect
-                      </button>
-                    </td>
+            <ErrorNote error={view.history_storage_error ?? ""} />
+            <h3>Incident center</h3>
+            <div className="toolbar">
+              <label className="field">
+                Incident status
+                <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                  <option value="active">Active</option>
+                  <option value="unacknowledged">Unacknowledged</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="all">All</option>
+                </select>
+              </label>
+              <label className="field">
+                Severity
+                <select value={severity} onChange={(e) => setSeverity(e.target.value)}>
+                  <option value="all">All severities</option>
+                  <option value="critical">Critical</option>
+                  <option value="warning">Warning</option>
+                </select>
+              </label>
+              <label className="field">
+                Find incident
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Resource or symptom"
+                />
+              </label>
+            </div>
+            {filtered.length === 0 && <p className="hint">No matching incidents.</p>}
+          </>
+        )}
+      </div>
+      {view?.enabled && (
+        <>
+          {filtered.length > 0 && (
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Resource</th>
+                    <th>Symptom</th>
+                    <th>Severity</th>
+                    <th>State</th>
+                    <th>Since</th>
+                    <th>
+                      <span className="visually-hidden">Details</span>
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {filtered.map((i) => (
+                    <tr key={i.incident_id}>
+                      <td>
+                        {i.series.kind}: {i.series.id}
+                      </td>
+                      <td>{i.message}</td>
+                      <td>
+                        <StatusPill
+                          state={i.severity === "critical" ? "offline" : "degraded"}
+                          label={sentence(i.severity)}
+                        />
+                      </td>
+                      <td>
+                        <StatusPill
+                          state={
+                            i.state === "resolved"
+                              ? "online"
+                              : i.acknowledged_at
+                                ? "degraded"
+                                : "offline"
+                          }
+                          label={
+                            i.state === "resolved"
+                              ? "Resolved"
+                              : i.acknowledged_at
+                                ? "Acknowledged (active)"
+                                : "Unacknowledged (active)"
+                          }
+                        />
+                        {i.state === "firing" && i.observation === "unknown" && (
+                          <small>Observation unknown</small>
+                        )}
+                      </td>
+                      <td>{date(i.since)}</td>
+                      <td>
+                        <div className="actions end">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedID(i.incident_id)}
+                            aria-label={"Inspect " + i.series.id + ": " + i.message}
+                          >
+                            Inspect
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
           {selected && (
-            <div aria-label="Incident details" role="region">
+            <section className="settings-body fill" aria-label="Incident details">
               <h3>
                 {selected.series.id}: {selected.message}
               </h3>
@@ -271,7 +300,7 @@ export function OperationsPanel({ generation, owner }: { generation: number; own
                 </p>
               )}
               {selected.latest && selected.observation !== "unknown" && (
-                <p>
+                <p className="hint">
                   Last sample: {date(selected.latest.at)} · {selected.latest.status}
                   {" · "}GPU temp: {fmt(selected.latest.temperature_c)} °C
                   {" · "}Memory pressure: {ratio(selected.latest.memory_pressure_ratio)}{" "}
@@ -287,27 +316,35 @@ export function OperationsPanel({ generation, owner }: { generation: number; own
                   <li key={step}>{step}</li>
                 ))}
               </ol>
-              {owner && selected.state === "firing" && !selected.acknowledged_at && (
-                <button type="button" disabled={busy} onClick={() => void acknowledge(selected)}>
-                  Acknowledge incident
+              <div className="actions">
+                {owner && selected.state === "firing" && !selected.acknowledged_at && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void acknowledge(selected)}
+                  >
+                    Acknowledge incident
+                  </button>
+                )}
+                <button type="button" onClick={() => setSelectedID("")}>
+                  Close details
                 </button>
-              )}{" "}
-              <button type="button" onClick={() => setSelectedID("")}>
-                Close details
-              </button>
-            </div>
+              </div>
+            </section>
           )}
-          <h3>Inference pool outcomes</h3>
-          <p>
-            Counters since controller start. HTTP 2xx counts headers, not completed generation
-            streams. Header latency uses at most {view.header_sample_limit} successful samples in
-            the last {view.header_window_seconds / 60} minutes; p95 requires at least 20 samples.
-            Synthetic benchmarks do not contribute.
-          </p>
-          {view.pools.length === 0 ? (
-            <p>No configured inference pools.</p>
-          ) : (
-            <div style={{ overflowX: "auto" }}>
+          <div className="settings-body fill">
+            <h3>Inference pool outcomes</h3>
+            <p className="hint">
+              Counters since controller start. HTTP 2xx counts headers, not completed generation
+              streams. Header latency uses at most {view.header_sample_limit} successful samples in
+              the last {view.header_window_seconds / 60} minutes; p95 requires at least 20 samples.
+              Synthetic benchmarks do not contribute.
+            </p>
+            {view.pools.length === 0 && <p className="hint">No configured inference pools.</p>}
+          </div>
+          {view.pools.length > 0 && (
+            <div className="table-scroll">
               <table>
                 <thead>
                   <tr>

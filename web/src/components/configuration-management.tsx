@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
 
 type PoolPolicy = {
   strategy: "weighted_least_inflight" | "adaptive" | "cache_aware";
@@ -66,16 +67,14 @@ export function ConfigurationManagementPanel({
   const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Infrastructure configuration">
-      <div className="side-head">
-        <h2>Infrastructure configuration</h2>
+      <PanelHeading
+        title="Infrastructure configuration"
+        description="Review and version safe live admission settings. Operator-managed origins, credentials, deployment membership and executable definitions remain read-only."
+      >
         <button type="button" onClick={() => setOpen((v) => !v)}>
           {open ? "Close configuration manager" : "Open configuration manager"}
         </button>
-      </div>
-      <p>
-        Review and version safe live admission settings. Operator-managed origins, credentials,
-        deployment membership and executable definitions remain read-only.
-      </p>
+      </PanelHeading>
       {open && <ConfigurationEditor generation={generation} owner={owner} onChange={onChange} />}
     </section>
   );
@@ -102,6 +101,11 @@ function ConfigurationEditor({
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [confirmation, setConfirmation] = useState<{
+    title: string;
+    label: string;
+    description: string;
+  } | null>(null);
   useEffect(() => {
     const c = new AbortController();
     async function load() {
@@ -202,26 +206,35 @@ function ConfigurationEditor({
     }
   }
 
+  const canApply =
+    !!owner &&
+    !!mode &&
+    !!review &&
+    !stale &&
+    !busy &&
+    !view?.blocked &&
+    !!review.preview.changes.length;
+  function requestApply() {
+    if (!canApply) return;
+    setConfirmation(
+      mode === "rollback"
+        ? {
+            title: "Restore this revision?",
+            label: "Restore revision",
+            description:
+              "Restore the reviewed admission settings as a new revision? Existing requests will continue; only future routing is affected.",
+          }
+        : {
+            title: "Apply reviewed configuration?",
+            label: "Apply configuration",
+            description:
+              "Apply the reviewed admission settings now? Existing requests will continue; only future routing is affected.",
+          },
+    );
+  }
   async function apply() {
-    if (
-      !owner ||
-      !mode ||
-      !review ||
-      stale ||
-      busy ||
-      view?.blocked ||
-      !review.preview.changes.length
-    )
-      return;
+    if (!canApply || !review) return;
     const rollback = mode === "rollback";
-    if (
-      !window.confirm(
-        rollback
-          ? "Restore the reviewed admission settings as a new revision? Existing requests will continue; only future routing is affected."
-          : "Apply the reviewed admission settings now? Existing requests will continue; only future routing is affected.",
-      )
-    )
-      return;
     setBusy(true);
     setError("");
     try {
@@ -251,102 +264,121 @@ function ConfigurationEditor({
   const displayNumber = (n: number) => (Number.isFinite(n) ? n : "");
   const readNumber = (value: string) => (value.trim() === "" ? NaN : Number(value));
   return (
-    <div className="stack">
-      {loadError && (
-        <p role="alert" className="error">
-          Configuration unavailable: {loadError}
-        </p>
+    <>
+      <ErrorNote error={loadError ? `Configuration unavailable: ${loadError}` : ""} />
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        {notice && (
+          <p role="status" className="notice">
+            {notice}
+          </p>
+        )}
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={() => setRefresh((n) => n + 1)}>
+            Refresh configuration
+          </button>
+        </div>
+        {!view && !loadError && (
+          <p role="status" className="hint">
+            Loading configuration…
+          </p>
+        )}
+        {view && (
+          <>
+            <p>
+              {view.editable ? (
+                <>
+                  Versioned configuration · revision{" "}
+                  <code className="mono">{view.revision.slice(0, 12)}</code>
+                </>
+              ) : (
+                "Versioned configuration is disabled. Set operator-owned configuration_management_path to enable."
+              )}
+            </p>
+            {view.blocked && (
+              <p role="status" className="notice">
+                Configuration changes blocked: {view.blocked}
+              </p>
+            )}
+            <p className="hint">
+              {Object.keys(view.configuration.pools).length} pools · {view.replicas.length} replica
+              definitions
+            </p>
+            <div className="actions">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => downloadSnapshot(view.configuration)}
+              >
+                Export current JSON
+              </button>
+              {owner && view.editable && !mode && (
+                <>
+                  <button type="button" disabled={busy} onClick={() => begin("edit")}>
+                    Edit admission settings
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => begin("import")}>
+                    Import settings JSON
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+      {view && !mode && (
+        <div className="table-scroll">
+          <table>
+            <caption>Effective replica settings</caption>
+            <thead>
+              <tr>
+                <th>Replica</th>
+                <th>Node / pool / engine</th>
+                <th>Weight</th>
+                <th>Max in-flight</th>
+              </tr>
+            </thead>
+            <tbody>
+              {view.replicas.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.id}</td>
+                  <td>
+                    {r.node} / {r.pool} / {r.engine}
+                  </td>
+                  <td>{view.configuration.replicas[r.id]?.weight ?? "—"}</td>
+                  <td>{view.configuration.replicas[r.id]?.max_in_flight || "Unlimited"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {notice && <p role="status">{notice}</p>}
-      <button type="button" disabled={busy} onClick={() => setRefresh((n) => n + 1)}>
-        Refresh configuration
-      </button>
-      {!view && !loadError && <p role="status">Loading configuration…</p>}
       {view && (
         <>
-          <p>
-            {view.editable ? (
-              <>
-                Versioned configuration · revision <code>{view.revision.slice(0, 12)}</code>
-              </>
-            ) : (
-              "Versioned configuration is disabled. Set operator-owned configuration_management_path to enable."
-            )}
-          </p>
-          {view.blocked && <p role="status">Configuration changes blocked: {view.blocked}</p>}
-          <p>
-            {Object.keys(view.configuration.pools).length} pools · {view.replicas.length} replica
-            definitions
-          </p>
-          <div className="actions">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => downloadSnapshot(view.configuration)}
-            >
-              Export current JSON
-            </button>
-            {owner && view.editable && !mode && (
-              <>
-                <button type="button" disabled={busy} onClick={() => begin("edit")}>
-                  Edit admission settings
-                </button>
-                <button type="button" disabled={busy} onClick={() => begin("import")}>
-                  Import settings JSON
-                </button>
-              </>
-            )}
+          <div className="settings-body fill">
+            <h3>Version history</h3>
+            {!view.history.length && <p className="hint">No version journal enabled.</p>}
           </div>
-          {!mode && (
-            <div className="table-wrap">
-              <table>
-                <caption>Effective replica settings</caption>
-                <thead>
-                  <tr>
-                    <th>Replica</th>
-                    <th>Node / pool / engine</th>
-                    <th>Weight</th>
-                    <th>Max in-flight</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {view.replicas.map((r) => (
-                    <tr key={r.id}>
-                      <td>{r.id}</td>
-                      <td>
-                        {r.node} / {r.pool} / {r.engine}
-                      </td>
-                      <td>{view.configuration.replicas[r.id]?.weight ?? "—"}</td>
-                      <td>{view.configuration.replicas[r.id]?.max_in_flight || "Unlimited"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <h3>Version history</h3>
-          {!view.history.length && <p>No version journal enabled.</p>}
           {view.history.length > 0 && (
-            <div className="table-wrap">
+            <div className="table-scroll">
               <table>
                 <thead>
                   <tr>
                     <th>Revision</th>
                     <th>Saved</th>
                     <th>Change</th>
-                    {owner && <th>Action</th>}
+                    {owner && (
+                      <th>
+                        <span className="visually-hidden">Action</span>
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
                   {view.history.map((v) => (
                     <tr key={v.revision}>
                       <td>
-                        <code>{v.revision.slice(0, 12)}</code>
+                        <code className="mono">{v.revision.slice(0, 12)}</code>
                         {v.revision === view.revision && " (current)"}
                       </td>
                       <td>{new Date(v.created_at).toLocaleString()}</td>
@@ -357,13 +389,15 @@ function ConfigurationEditor({
                       {owner && (
                         <td>
                           {view.editable && v.revision !== view.revision && (
-                            <button
-                              type="button"
-                              disabled={busy || !!mode}
-                              onClick={() => void selectVersion(v.revision)}
-                            >
-                              Review rollback to {v.revision.slice(0, 8)}
-                            </button>
+                            <div className="actions end">
+                              <button
+                                type="button"
+                                disabled={busy || !!mode}
+                                onClick={() => void selectVersion(v.revision)}
+                              >
+                                Review rollback to {v.revision.slice(0, 8)}
+                              </button>
+                            </div>
                           )}
                         </td>
                       )}
@@ -376,7 +410,7 @@ function ConfigurationEditor({
         </>
       )}
       {owner && mode && (
-        <section className="panel stack" aria-label="Configuration draft">
+        <section className="settings-body fill" aria-label="Configuration draft">
           <h3>
             {mode === "rollback"
               ? "Review historical revision " + target.slice(0, 12)
@@ -384,80 +418,84 @@ function ConfigurationEditor({
                 ? "Import configuration draft"
                 : "Edit live admission settings"}
           </h3>
-          <p>
-            Base revision: <code>{base.slice(0, 12)}</code>. No changes saved until explicit
-            confirmation.
+          <p className="hint">
+            Base revision: <code className="mono">{base.slice(0, 12)}</code>. No changes saved until
+            explicit confirmation.
           </p>
-          {stale && (
-            <p role="alert" className="error">
-              Configuration changed or unavailable. Cancel and reopen the draft before applying.
-            </p>
-          )}
+          <ErrorNote
+            error={
+              stale
+                ? "Configuration changed or unavailable. Cancel and reopen the draft before applying."
+                : ""
+            }
+          />
           {mode === "edit" && draft && (
-            <fieldset disabled={busy || stale}>
+            <fieldset className="stack" disabled={busy || stale}>
               <legend>Pool routing policies</legend>
               {Object.entries(draft.pools)
                 .sort(([a], [b]) => a.localeCompare(b))
                 .map(([id, p]) => (
                   <div key={id} className="stack">
                     <h4>{id}</h4>
-                    <label className="field">
-                      {id} strategy
-                      <select
-                        value={p.strategy}
-                        onChange={(e) =>
-                          updatePool(id, { strategy: e.target.value as PoolPolicy["strategy"] })
-                        }
-                      >
-                        <option value="weighted_least_inflight">Weighted least in-flight</option>
-                        <option value="adaptive">Adaptive</option>
-                        <option value="cache_aware">Cache-aware adaptive</option>
-                      </select>
-                    </label>
-                    <label className="field">
-                      {id} max pool in-flight
-                      <input
-                        type="number"
-                        min={0}
-                        max={640000}
-                        value={displayNumber(p.max_in_flight)}
-                        onChange={(e) =>
-                          updatePool(id, { max_in_flight: readNumber(e.target.value) })
-                        }
-                      />
-                    </label>
-                    <label className="field">
-                      {id} max waiting requests
-                      <input
-                        type="number"
-                        min={0}
-                        max={10000}
-                        value={displayNumber(p.max_waiting_requests)}
-                        onChange={(e) =>
-                          updatePool(id, { max_waiting_requests: readNumber(e.target.value) })
-                        }
-                      />
-                    </label>
-                    <label className="field">
-                      {id} max KV cache ratio (0–1)
-                      <input
-                        type="number"
-                        min={0}
-                        max={1}
-                        step="any"
-                        value={displayNumber(p.max_kv_cache_ratio)}
-                        onChange={(e) =>
-                          updatePool(id, { max_kv_cache_ratio: readNumber(e.target.value) })
-                        }
-                      />
-                    </label>
+                    <div className="form-pair">
+                      <label className="field">
+                        {id} strategy
+                        <select
+                          value={p.strategy}
+                          onChange={(e) =>
+                            updatePool(id, { strategy: e.target.value as PoolPolicy["strategy"] })
+                          }
+                        >
+                          <option value="weighted_least_inflight">Weighted least in-flight</option>
+                          <option value="adaptive">Adaptive</option>
+                          <option value="cache_aware">Cache-aware adaptive</option>
+                        </select>
+                      </label>
+                      <label className="field">
+                        {id} max pool in-flight
+                        <input
+                          type="number"
+                          min={0}
+                          max={640000}
+                          value={displayNumber(p.max_in_flight)}
+                          onChange={(e) =>
+                            updatePool(id, { max_in_flight: readNumber(e.target.value) })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        {id} max waiting requests
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          value={displayNumber(p.max_waiting_requests)}
+                          onChange={(e) =>
+                            updatePool(id, { max_waiting_requests: readNumber(e.target.value) })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        {id} max KV cache ratio (0–1)
+                        <input
+                          type="number"
+                          min={0}
+                          max={1}
+                          step="any"
+                          value={displayNumber(p.max_kv_cache_ratio)}
+                          onChange={(e) =>
+                            updatePool(id, { max_kv_cache_ratio: readNumber(e.target.value) })
+                          }
+                        />
+                      </label>
+                    </div>
                   </div>
                 ))}
               <h4>Replica tuning</h4>
               {Object.entries(draft.replicas)
                 .sort(([a], [b]) => a.localeCompare(b))
                 .map(([id, r]) => (
-                  <div key={id} className="stack">
+                  <div key={id} className="form-pair">
                     <label className="field">
                       {id} weight
                       <input
@@ -482,7 +520,9 @@ function ConfigurationEditor({
                     </label>
                   </div>
                 ))}
-              <p>Zero disables a limit. A queue or KV gate requires fresh observed gauges.</p>
+              <p className="hint">
+                Zero disables a limit. A queue or KV gate requires fresh observed gauges.
+              </p>
             </fieldset>
           )}
           {mode === "import" && (
@@ -528,13 +568,15 @@ function ConfigurationEditor({
                   placeholder="Paste a complete exported version 1 snapshot"
                 />
               </div>
-              <p>
+              <p className="hint">
                 Import replaces only admission settings, and must include every existing pool and
                 replica. No node, credential or executable fields are accepted.
               </p>
             </>
           )}
-          {mode === "rollback" && draft && <pre>{JSON.stringify(draft, null, 2)}</pre>}
+          {mode === "rollback" && draft && (
+            <pre className="mono">{JSON.stringify(draft, null, 2)}</pre>
+          )}
           <div className="actions">
             <button type="button" disabled={busy || stale} onClick={() => void validate()}>
               Validate and preview diff
@@ -544,10 +586,10 @@ function ConfigurationEditor({
             </button>
           </div>
           {review && (
-            <div role="status">
+            <div role="status" className="stack">
               <h4>Validated configuration diff</h4>
-              {review.preview.changes.length === 0 && <p>No changes to apply.</p>}
-              <div className="table-wrap">
+              {review.preview.changes.length === 0 && <p className="hint">No changes to apply.</p>}
+              <div className="table-scroll">
                 <table>
                   <thead>
                     <tr>
@@ -572,20 +614,38 @@ function ConfigurationEditor({
                 </table>
               </div>
               {review.preview.warnings.map((warning) => (
-                <p key={warning}>{warning}</p>
+                <p key={warning} className="hint">
+                  {warning}
+                </p>
               ))}
-              <button
-                type="button"
-                className="primary"
-                disabled={busy || stale || !!view?.blocked || !review.preview.changes.length}
-                onClick={() => void apply()}
-              >
-                {mode === "rollback" ? "Confirm rollback" : "Apply reviewed configuration"}
-              </button>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || stale || !!view?.blocked || !review.preview.changes.length}
+                  onClick={requestApply}
+                >
+                  {mode === "rollback" ? "Confirm rollback" : "Apply reviewed configuration"}
+                </button>
+              </div>
             </div>
           )}
         </section>
       )}
-    </div>
+      {confirmation && (
+        <ConfirmDialog
+          title={confirmation.title}
+          confirmLabel={confirmation.label}
+          busy={busy}
+          onCancel={() => setConfirmation(null)}
+          onConfirm={() => {
+            setConfirmation(null);
+            void apply();
+          }}
+        >
+          <p>{confirmation.description}</p>
+        </ConfirmDialog>
+      )}
+    </>
   );
 }

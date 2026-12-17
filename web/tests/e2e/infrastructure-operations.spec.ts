@@ -73,6 +73,7 @@ test("owner triages and acknowledges an incident without resolving it", async ({
   });
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Operations", exact: true }).click();
   const ops = page.getByRole("region", { name: "Infrastructure operations" });
   await expect(ops.getByText("1 active incidents", { exact: true })).toBeVisible();
   await ops.getByLabel("Severity").selectOption("warning");

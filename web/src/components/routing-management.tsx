@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ErrorNote, PanelHeading, StatusPill } from "./ui";
 
 type Policy = {
   strategy: "weighted_least_inflight" | "adaptive" | "cache_aware";
@@ -199,297 +200,319 @@ export function RoutingManagementPanel({
   }
   return (
     <section className="panel" aria-label="Routing and capacity">
-      <h2>Routing &amp; capacity</h2>
-      <p>
-        Weighted least in-flight is the default. Adaptive routing uses fresh comparable observations
-        without sending extra generation requests. A preview is a snapshot, not a reservation.
-      </p>
-      {setupPool && view && !selected && (
-        <p>Selected pool is no longer available. Return to the replica step.</p>
-      )}
-      {!view && (
-        <p>Routing controller unavailable or older version. Existing routing is unchanged.</p>
-      )}
-      {view?.pools.length === 0 && <p>No configured replica pools.</p>}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && <p role="status">{notice}</p>}
-      {selected && (
-        <>
-          <label className="field">
-            Routing pool
-            <select
-              value={selected.pool}
-              disabled={busy || !!draft || !!setupPool}
-              onChange={(e) => {
-                setPool(e.target.value);
-                setModel(null);
-                setPreview(null);
-                setError("");
-                setNotice("");
-              }}
-            >
-              {view?.pools
-                .filter((p) => !setupPool || p.pool === setupPool)
-                .map((p) => (
-                  <option key={p.pool}>{p.pool}</option>
-                ))}
-            </select>
-          </label>
-          <p>
-            <strong>{strategies[selected.policy.strategy]}</strong> · {selected.available} available
-            / {selected.registered} registered · {selected.in_flight} in-flight /{" "}
-            {selected.policy.max_in_flight || "unlimited"} pool capacity
+      <PanelHeading
+        title="Routing & capacity"
+        description="Weighted least in-flight is the default. Adaptive routing uses fresh comparable observations without sending extra generation requests. A preview is a snapshot, not a reservation."
+      />
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        {setupPool && view && !selected && (
+          <p className="hint">Selected pool is no longer available. Return to the replica step.</p>
+        )}
+        {!view && (
+          <p className="hint">
+            Routing controller unavailable or older version. Existing routing is unchanged.
           </p>
-          <p>
-            Admitted: {selected.admitted} · Rejected: {selected.rejected} · Pool capacity rejects:{" "}
-            {selected.capacity_rejected} · Last selected: {selected.last_replica || "None"}
+        )}
+        {view?.pools.length === 0 && <p className="hint">No configured replica pools.</p>}
+        {notice && (
+          <p role="status" className="notice">
+            {notice}
           </p>
-          <p>
-            Queue limit: {selected.policy.max_waiting_requests || "Off"} · KV limit:{" "}
-            {selected.policy.max_kv_cache_ratio ? pct(selected.policy.max_kv_cache_ratio) : "Off"}
-          </p>
-          {owner && view?.editable && !draft && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setDraft({
-                  pool: selected.pool,
-                  revision: selected.revision,
-                  strategy: selected.policy.strategy,
-                  capacity: String(selected.policy.max_in_flight),
-                  queue: String(selected.policy.max_waiting_requests),
-                  kv: String(selected.policy.max_kv_cache_ratio * 100),
-                });
-                setError("");
-                setNotice("");
-              }}
-            >
-              Edit routing policy
-            </button>
-          )}
-          {!view?.editable && (
+        )}
+        {selected && (
+          <>
+            <label className="field">
+              Routing pool
+              <select
+                value={selected.pool}
+                disabled={busy || !!draft || !!setupPool}
+                onChange={(e) => {
+                  setPool(e.target.value);
+                  setModel(null);
+                  setPreview(null);
+                  setError("");
+                  setNotice("");
+                }}
+              >
+                {view?.pools
+                  .filter((p) => !setupPool || p.pool === setupPool)
+                  .map((p) => (
+                    <option key={p.pool}>{p.pool}</option>
+                  ))}
+              </select>
+            </label>
             <p>
-              Policy is operator-configured and read-only. Enable routing_policy_path for persisted
-              edits.
+              <strong>{strategies[selected.policy.strategy]}</strong> · {selected.available}{" "}
+              available / {selected.registered} registered · {selected.in_flight} in-flight /{" "}
+              {selected.policy.max_in_flight || "unlimited"} pool capacity
             </p>
-          )}
-          {draft && owner && (
-            <form
-              className="stack"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void save();
-              }}
-            >
-              <h3>Edit {draft.pool} routing policy</h3>
-              <fieldset disabled={busy}>
-                <label className="field">
-                  Strategy
-                  <select
-                    value={draft.strategy}
-                    onChange={(e) =>
-                      setDraft({ ...draft, strategy: e.target.value as Policy["strategy"] })
-                    }
-                  >
-                    <option value="weighted_least_inflight">Weighted least in-flight</option>
-                    <option value="adaptive">Adaptive (observed pressure)</option>
-                    <option value="cache_aware">Cache-aware adaptive</option>
-                  </select>
-                </label>
-                <label className="field">
-                  Max pool in-flight
-                  <input
-                    type="number"
-                    min={0}
-                    max={640000}
-                    step={1}
-                    required
-                    value={draft.capacity}
-                    onChange={(e) => setDraft({ ...draft, capacity: e.target.value })}
-                  />
-                </label>
-                <label className="field">
-                  Max engine waiting requests
-                  <input
-                    type="number"
-                    min={0}
-                    max={10000}
-                    step={1}
-                    required
-                    value={draft.queue}
-                    onChange={(e) => setDraft({ ...draft, queue: e.target.value })}
-                  />
-                </label>
-                <label className="field">
-                  Max KV cache percent
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    step="any"
-                    required
-                    value={draft.kv}
-                    onChange={(e) => setDraft({ ...draft, kv: e.target.value })}
-                  />
-                </label>
-              </fieldset>
-              <p>
-                Zero disables a limit. Enabled queue or KV gates reject replicas without a fresh
-                gauge; all candidates may temporarily become unavailable. Lowering capacity does not
-                cancel requests.
-              </p>
-              {draft.revision !== selected.revision && (
-                <p className="error">
-                  Policy changed since editing began. Cancel and reopen before saving.
-                </p>
-              )}
+            <p className="hint">
+              Admitted: {selected.admitted} · Rejected: {selected.rejected} · Pool capacity rejects:{" "}
+              {selected.capacity_rejected} · Last selected: {selected.last_replica || "None"}
+            </p>
+            <p className="hint">
+              Queue limit: {selected.policy.max_waiting_requests || "Off"} · KV limit:{" "}
+              {selected.policy.max_kv_cache_ratio ? pct(selected.policy.max_kv_cache_ratio) : "Off"}
+            </p>
+            {owner && view?.editable && !draft && (
               <div className="actions">
-                <button
-                  type="submit"
-                  className="primary"
-                  disabled={busy || !validDraft || draft.revision !== selected.revision}
-                >
-                  Save routing policy
-                </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    setDraft(null);
+                    setDraft({
+                      pool: selected.pool,
+                      revision: selected.revision,
+                      strategy: selected.policy.strategy,
+                      capacity: String(selected.policy.max_in_flight),
+                      queue: String(selected.policy.max_waiting_requests),
+                      kv: String(selected.policy.max_kv_cache_ratio * 100),
+                    });
                     setError("");
+                    setNotice("");
                   }}
                 >
-                  Cancel
+                  Edit routing policy
                 </button>
               </div>
-            </form>
-          )}
-          <h3>Routing preview</h3>
-          <label className="field">
-            Exact model ID
-            <input
-              list="queen-routing-models"
-              maxLength={512}
-              disabled={busy}
-              value={queryModel}
-              onChange={(e) => {
-                setModel(e.target.value);
-                setPreview(null);
-              }}
-            />
-            <datalist id="queen-routing-models">
-              {selected.models.map((id) => (
-                <option key={id} value={id} />
-              ))}
-            </datalist>
-          </label>
-          {selected.models_truncated && (
-            <p>Model suggestions truncated; enter the complete advertised model ID manually.</p>
-          )}
-          <label>
-            <input
-              type="checkbox"
-              checked={stream}
-              disabled={busy}
-              onChange={(e) => {
-                setStream(e.target.checked);
-                setPreview(null);
-              }}
-            />{" "}
-            Streaming request
-          </label>
-          <div className="actions">
-            <button type="button" disabled={busy || !queryModel} onClick={() => void simulate()}>
-              Preview routing
-            </button>
-          </div>
-          {preview && (
-            <div>
-              <p role="status">
-                {preview.selected ? "Would select: " + preview.selected : "No eligible replica"} ·{" "}
-                {new Date(preview.observed_at).toLocaleString()}
+            )}
+            {!view?.editable && (
+              <p className="hint">
+                Policy is operator-configured and read-only. Enable routing_policy_path for
+                persisted edits.
               </p>
-              {onSetupPreview && preview.selected && !draft && preview.pool === selected.pool && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onSetupPreview(preview.model, preview.selected!)}
-                >
-                  Use this routing preview
-                </button>
-              )}
-              <p>Signals used: {preview.signals.map((s) => signalLabels[s] || s).join(" · ")}</p>
-              <p>
-                Latency is observed upstream response-header latency, not time to first token.
-                Unknown or stale measurements are not treated as zero.
+            )}
+            {draft && owner && (
+              <form
+                className="stack"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void save();
+                }}
+              >
+                <h3>Edit {draft.pool} routing policy</h3>
+                <fieldset className="stack" disabled={busy}>
+                  <label className="field">
+                    Strategy
+                    <select
+                      value={draft.strategy}
+                      onChange={(e) =>
+                        setDraft({ ...draft, strategy: e.target.value as Policy["strategy"] })
+                      }
+                    >
+                      <option value="weighted_least_inflight">Weighted least in-flight</option>
+                      <option value="adaptive">Adaptive (observed pressure)</option>
+                      <option value="cache_aware">Cache-aware adaptive</option>
+                    </select>
+                  </label>
+                  <div className="form-pair">
+                    <label className="field">
+                      Max pool in-flight
+                      <input
+                        type="number"
+                        min={0}
+                        max={640000}
+                        step={1}
+                        required
+                        value={draft.capacity}
+                        onChange={(e) => setDraft({ ...draft, capacity: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      Max engine waiting requests
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step={1}
+                        required
+                        value={draft.queue}
+                        onChange={(e) => setDraft({ ...draft, queue: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <label className="field">
+                    Max KV cache percent
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="any"
+                      required
+                      value={draft.kv}
+                      onChange={(e) => setDraft({ ...draft, kv: e.target.value })}
+                    />
+                  </label>
+                </fieldset>
+                <p className="hint">
+                  Zero disables a limit. Enabled queue or KV gates reject replicas without a fresh
+                  gauge; all candidates may temporarily become unavailable. Lowering capacity does
+                  not cancel requests.
+                </p>
+                <ErrorNote
+                  error={
+                    draft.revision !== selected.revision
+                      ? "Policy changed since editing began. Cancel and reopen before saving."
+                      : ""
+                  }
+                />
+                <div className="actions">
+                  <button
+                    type="submit"
+                    className="primary"
+                    disabled={busy || !validDraft || draft.revision !== selected.revision}
+                  >
+                    Save routing policy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setDraft(null);
+                      setError("");
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+            <h3>Routing preview</h3>
+            <label className="field">
+              Exact model ID
+              <input
+                list="queen-routing-models"
+                maxLength={512}
+                disabled={busy}
+                value={queryModel}
+                onChange={(e) => {
+                  setModel(e.target.value);
+                  setPreview(null);
+                }}
+              />
+              <datalist id="queen-routing-models">
+                {selected.models.map((id) => (
+                  <option key={id} value={id} />
+                ))}
+              </datalist>
+            </label>
+            {selected.models_truncated && (
+              <p className="hint">
+                Model suggestions truncated; enter the complete advertised model ID manually.
               </p>
-              <p>Prefix hit rate is observed, not a prediction for the next request.</p>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Replica</th>
-                      <th>Eligibility / score</th>
-                      <th>In-flight</th>
-                      <th>Running / queue</th>
-                      <th>KV cache</th>
-                      <th>Memory pressure</th>
-                      <th>Header latency</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.candidates.map((c) => (
-                      <tr key={c.id}>
-                        <td>
-                          {c.id}
-                          <small>{c.node}</small>
-                        </td>
-                        <td>
-                          {c.eligible ? value(c.score) : reasonLabels[c.reason || ""] || c.reason}
-                        </td>
-                        <td>
-                          {c.in_flight} / {c.max_in_flight || "∞"}
-                          <small>
-                            Weight {c.weight} · admitted {c.admissions}
-                          </small>
-                        </td>
-                        <td>
-                          {value(c.running_requests)} / {value(c.waiting_requests)}
-                        </td>
-                        <td>
-                          {pct(c.kv_cache_ratio)}
-                          <small>Prefix hit: {pct(c.prefix_cache_hit_ratio ?? null)}</small>
-                          <small>
-                            Queried tokens: {value(c.prefix_cache_queried_tokens ?? null)}
-                          </small>
-                        </td>
-                        <td>
-                          {pct(c.memory_pressure)}
-                          <small>
-                            {c.memory_kind === "unified_host"
-                              ? "Unified host"
-                              : c.memory_kind === "peak_gpu"
-                                ? "Peak GPU"
-                                : ""}
-                          </small>
-                        </td>
-                        <td>
-                          {value(c.header_latency_ms, " ms")}
-                          <small>{c.latency_samples} samples</small>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+            )}
+            <label>
+              <input
+                type="checkbox"
+                checked={stream}
+                disabled={busy}
+                onChange={(e) => {
+                  setStream(e.target.checked);
+                  setPreview(null);
+                }}
+              />{" "}
+              Streaming request
+            </label>
+            <div className="actions">
+              <button type="button" disabled={busy || !queryModel} onClick={() => void simulate()}>
+                Preview routing
+              </button>
             </div>
-          )}
-        </>
+            {preview && (
+              <>
+                <p role="status" className="notice">
+                  {preview.selected ? "Would select: " + preview.selected : "No eligible replica"} ·{" "}
+                  {new Date(preview.observed_at).toLocaleString()}
+                </p>
+                {onSetupPreview && preview.selected && !draft && preview.pool === selected.pool && (
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onSetupPreview(preview.model, preview.selected!)}
+                    >
+                      Use this routing preview
+                    </button>
+                  </div>
+                )}
+                <p>Signals used: {preview.signals.map((s) => signalLabels[s] || s).join(" · ")}</p>
+                <p className="hint">
+                  Latency is observed upstream response-header latency, not time to first token.
+                  Unknown or stale measurements are not treated as zero.
+                </p>
+                <p className="hint">
+                  Prefix hit rate is observed, not a prediction for the next request.
+                </p>
+              </>
+            )}
+          </>
+        )}
+      </div>
+      {selected && preview && (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Replica</th>
+                <th>Eligibility / score</th>
+                <th>In-flight</th>
+                <th>Running / queue</th>
+                <th>KV cache</th>
+                <th>Memory pressure</th>
+                <th>Header latency</th>
+              </tr>
+            </thead>
+            <tbody>
+              {preview.candidates.map((c) => (
+                <tr key={c.id}>
+                  <td>
+                    {c.id}
+                    <small>{c.node}</small>
+                  </td>
+                  <td>
+                    {c.eligible ? (
+                      value(c.score)
+                    ) : (
+                      <StatusPill
+                        state="offline"
+                        label={reasonLabels[c.reason || ""] || c.reason}
+                      />
+                    )}
+                  </td>
+                  <td>
+                    {c.in_flight} / {c.max_in_flight || "∞"}
+                    <small>
+                      Weight {c.weight} · admitted {c.admissions}
+                    </small>
+                  </td>
+                  <td>
+                    {value(c.running_requests)} / {value(c.waiting_requests)}
+                  </td>
+                  <td>
+                    {pct(c.kv_cache_ratio)}
+                    <small>Prefix hit: {pct(c.prefix_cache_hit_ratio ?? null)}</small>
+                    <small>Queried tokens: {value(c.prefix_cache_queried_tokens ?? null)}</small>
+                  </td>
+                  <td>
+                    {pct(c.memory_pressure)}
+                    <small>
+                      {c.memory_kind === "unified_host"
+                        ? "Unified host"
+                        : c.memory_kind === "peak_gpu"
+                          ? "Peak GPU"
+                          : ""}
+                    </small>
+                  </td>
+                  <td>
+                    {value(c.header_latency_ms, " ms")}
+                    <small>{c.latency_samples} samples</small>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

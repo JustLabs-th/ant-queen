@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
+import { ErrorNote, PanelHeading, StatusPill } from "./ui";
 
 type Run = {
   id: string;
@@ -49,16 +50,14 @@ export function ActivationWizardPanel({
   const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Model activation wizard">
-      <div className="side-head">
-        <h2>Model activation wizard</h2>
+      <PanelHeading
+        title="Model activation wizard"
+        description="Start or verify an operator-managed, drained replica; enable routing only after exact model discovery and an isolated synthetic inference pass."
+      >
         <button type="button" onClick={() => setOpen((v) => !v)}>
           {open ? "Close activation wizard" : "Open activation wizard"}
         </button>
-      </div>
-      <p>
-        Start or verify an operator-managed, drained replica; enable routing only after exact model
-        discovery and an isolated synthetic inference pass.
-      </p>
+      </PanelHeading>
       {open && <ActivationWizard key={generation} owner={owner} />}
     </section>
   );
@@ -163,134 +162,163 @@ function ActivationWizard({ owner }: { owner: boolean }) {
         { action: "cancel", label: "Cancel wizard (keep drained)", enabled: target.can_cancel },
       ]
     : [];
+  const sessionState = run?.state.replaceAll("_", " ") || "Not started";
+  const sessionTone = !run
+    ? "pending"
+    : ["verified", "activated"].includes(run.state)
+      ? "online"
+      : run.state.includes("failed")
+        ? "offline"
+        : "degraded";
+  const rows: [string, ReactNode][] = target
+    ? [
+        ["Engine / operator model", `${target.engine} / ${target.model || "Not configured"}`],
+        ["Replica lifecycle", `${target.replica_state} · ${target.in_flight} in flight`],
+        ["Current health", target.ready ? "Ready" : "Not ready or stale"],
+        [
+          "Exact single-model discovery",
+          target.exact_model_observed ? "Observed" : "Not confirmed",
+        ],
+        ["Engine idle", target.idle_observed ? "Observed idle" : "Busy or unknown"],
+        ["Activation session", <StatusPill key="s" state={sessionTone} label={sessionState} />],
+        [
+          "Smoke test",
+          (run?.smoke_passed ? "Passed" : "Not passed") +
+            (run?.smoke_latency_ms != null ? " · " + run.smoke_latency_ms.toFixed(0) + " ms" : ""),
+        ],
+      ]
+    : [];
   return (
     <>
-      {!owner && <p>Admin observation only. An Owner must authorize every activation action.</p>}
-      <p>
-        Requires an existing dedicated profile with analytics benchmark enabled, an exact operator
-        benchmark model, a single advertised model and fresh engine idle gauges. The smoke test uses
-        a fixed prompt, at most 16 generated tokens, and one isolated admission. No customer prompt
-        is used.
-      </p>
-      {pollError && (
-        <p role="alert" className="error">
-          {pollError}
+      <ErrorNote error={pollError} />
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        {!owner && (
+          <p className="hint">
+            Admin observation only. An Owner must authorize every activation action.
+          </p>
+        )}
+        <p className="hint">
+          Requires an existing dedicated profile with analytics benchmark enabled, an exact operator
+          benchmark model, a single advertised model and fresh engine idle gauges. The smoke test
+          uses a fixed prompt, at most 16 generated tokens, and one isolated admission. No customer
+          prompt is used.
         </p>
-      )}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {notice && <p role="status">{notice}</p>}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => {
-          setAck(false);
-          setReload((v) => v + 1);
-        }}
-      >
-        Refresh activation status
-      </button>
-      {view && view.targets.length === 0 && (
-        <p>
-          No registered deployment profiles. Use the Model deployment wizard to register a drained
-          profile first.
-        </p>
-      )}
-      {view && view.targets.length > 0 && (
-        <label>
-          Activation profile
-          <select
-            aria-label="Activation profile"
-            value={selected}
+        {notice && (
+          <p role="status" className="notice">
+            {notice}
+          </p>
+        )}
+        <div className="actions">
+          <button
+            type="button"
             disabled={busy}
-            onChange={(e) => {
-              setSelected(e.target.value);
+            onClick={() => {
               setAck(false);
-              setNotice("");
-              setError("");
+              setReload((v) => v + 1);
             }}
           >
-            <option value="">Select a registered profile</option>
-            {view.targets.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.id} · {t.node} · {t.engine}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+            Refresh activation status
+          </button>
+        </div>
+        {view && view.targets.length === 0 && (
+          <p className="hint">
+            No registered deployment profiles. Use the Model deployment wizard to register a drained
+            profile first.
+          </p>
+        )}
+        {view && view.targets.length > 0 && (
+          <label className="field">
+            Activation profile
+            <select
+              aria-label="Activation profile"
+              value={selected}
+              disabled={busy}
+              onChange={(e) => {
+                setSelected(e.target.value);
+                setAck(false);
+                setNotice("");
+                setError("");
+              }}
+            >
+              <option value="">Select a registered profile</option>
+              {view.targets.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.id} · {t.node} · {t.engine}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
       {target && (
         <section aria-label="Activation review">
-          <h3>
-            {target.id} · {target.pool}
-          </h3>
-          <dl>
-            <dt>Engine / operator model</dt>
-            <dd>
-              {target.engine} / {target.model || "Not configured"}
-            </dd>
-            <dt>Replica lifecycle</dt>
-            <dd>
-              {target.replica_state} · {target.in_flight} in flight
-            </dd>
-            <dt>Current health</dt>
-            <dd>{target.ready ? "Ready" : "Not ready or stale"}</dd>
-            <dt>Exact single-model discovery</dt>
-            <dd>{target.exact_model_observed ? "Observed" : "Not confirmed"}</dd>
-            <dt>Engine idle</dt>
-            <dd>{target.idle_observed ? "Observed idle" : "Busy or unknown"}</dd>
-            <dt>Activation session</dt>
-            <dd>{run?.state.replaceAll("_", " ") || "Not started"}</dd>
-            <dt>Smoke test</dt>
-            <dd>
-              {run?.smoke_passed ? "Passed" : "Not passed"}
-              {run?.smoke_latency_ms != null ? " · " + run.smoke_latency_ms.toFixed(0) + " ms" : ""}
-            </dd>
-          </dl>
-          {run && <p>{run.message}</p>}
-          {target.reason && <p>{target.reason}</p>}
-          {run?.verified_at && (
-            <p>
-              Verified at {new Date(run.verified_at).toLocaleTimeString()}. Verification expires
-              after 60 seconds; current health, exact model, idle, and routing limits are checked
-              again before activation.
+          <div className="settings-body fill">
+            <h3>
+              {target.id} · {target.pool}
+            </h3>
+          </div>
+          <div className="table-scroll">
+            <table aria-label="Activation status">
+              <tbody>
+                {rows.map(([label, value]) => (
+                  <tr key={label}>
+                    <td>{label}</td>
+                    <td>{typeof value === "string" ? <strong>{value}</strong> : value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="settings-body fill">
+            {run && <p>{run.message}</p>}
+            {target.reason && <p className="hint">{target.reason}</p>}
+            {run?.verified_at && (
+              <p className="hint">
+                Verified at {new Date(run.verified_at).toLocaleTimeString()}. Verification expires
+                after 60 seconds; current health, exact model, idle, and routing limits are checked
+                again before activation.
+              </p>
+            )}
+            <p className="hint">
+              Start executes only the operator-owned script. Failed verification keeps the replica
+              drained. Before routing, rollback requests the existing idle-guarded stop only for
+              engines started by this wizard. After routing, rollback drains admissions and lets
+              in-flight traffic finish; it never stops the process automatically.
             </p>
-          )}
-          <p>
-            Start executes only the operator-owned script. Failed verification keeps the replica
-            drained. Before routing, rollback requests the existing idle-guarded stop only for
-            engines started by this wizard. After routing, rollback drains admissions and lets
-            in-flight traffic finish; it never stops the process automatically.
-          </p>
-          {owner && actions.some((a) => a.enabled) && (
-            <label>
-              <input
-                type="checkbox"
-                checked={ack}
-                disabled={busy}
-                onChange={(e) => setAck(e.target.checked)}
-              />
-              I reviewed the current profile and intend to perform the selected action.
-            </label>
-          )}
-          {owner && (
-            <div className="actions">
-              {actions.map((a) => (
-                <button
-                  key={a.action}
-                  type="button"
-                  className={a.action === "activate" ? "primary" : undefined}
-                  disabled={busy || !ack || !a.enabled}
-                  onClick={() => void execute(a.action)}
-                >
-                  {a.label}
-                </button>
-              ))}
-            </div>
-          )}
+            {owner && actions.some((a) => a.enabled) && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={ack}
+                  disabled={busy}
+                  onChange={(e) => setAck(e.target.checked)}
+                />{" "}
+                I reviewed the current profile and intend to perform the selected action.
+              </label>
+            )}
+            {owner && (
+              <div className="actions">
+                {actions.map((a) => (
+                  <button
+                    key={a.action}
+                    type="button"
+                    className={
+                      a.action === "activate"
+                        ? "primary"
+                        : a.action === "rollback"
+                          ? "danger"
+                          : undefined
+                    }
+                    disabled={busy || !ack || !a.enabled}
+                    onClick={() => void execute(a.action)}
+                  >
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
       )}
     </>

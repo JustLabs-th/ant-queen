@@ -114,9 +114,9 @@ test("configuration editor validates exact changes, exports, imports and rolls b
   page,
 }) => {
   const fixture = await mockConfiguration(page);
-  page.on("dialog", (dialog) => dialog.accept());
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Configuration", exact: true }).click();
   const panel = page.getByRole("region", { name: "Infrastructure configuration", exact: true });
   await panel.getByRole("button", { name: "Open configuration manager" }).click();
   await expect(panel.getByText(/Versioned configuration/)).toBeVisible();
@@ -132,6 +132,7 @@ test("configuration editor validates exact changes, exports, imports and rolls b
   await expect(panel.getByRole("button", { name: "Apply reviewed configuration" })).toHaveCount(0);
   await panel.getByRole("button", { name: "Validate and preview diff" }).click();
   await panel.getByRole("button", { name: "Apply reviewed configuration" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Apply configuration" }).click();
   await expect(panel.getByText("Configuration applied and versioned.")).toBeVisible();
   await expect(panel.getByText("bbbbbbbbbbbb (current)")).toBeVisible();
   expect(fixture.writes()).toBe(1);
@@ -154,10 +155,12 @@ test("configuration editor validates exact changes, exports, imports and rolls b
   await importEditor.fill(JSON.stringify(imported));
   await panel.getByRole("button", { name: "Validate and preview diff" }).click();
   await panel.getByRole("button", { name: "Apply reviewed configuration" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Apply configuration" }).click();
   await expect(panel.getByText("cccccccccccc (current)")).toBeVisible();
   await panel.getByRole("button", { name: "Review rollback to aaaaaaaa" }).click();
   await panel.getByRole("button", { name: "Validate and preview diff" }).click();
   await panel.getByRole("button", { name: "Confirm rollback" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Restore revision" }).click();
   await expect(panel.getByText("Rollback saved as a new revision.")).toBeVisible();
   await expect(panel.getByText("dddddddddddd (current)")).toBeVisible();
   expect(fixture.writes()).toBe(3);
@@ -178,6 +181,7 @@ test("configuration manager keeps non-owner admins read-only", async ({ page }) 
   );
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Configuration", exact: true }).click();
   const panel = page.getByRole("region", { name: "Infrastructure configuration", exact: true });
   await panel.getByRole("button", { name: "Open configuration manager" }).click();
   await expect(panel.getByRole("table", { name: "Effective replica settings" })).toBeVisible();

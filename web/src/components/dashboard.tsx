@@ -7,7 +7,7 @@ import { ConnectorsPanel, KeysPanel, ModelsPanel, ProvidersPanel } from "./setti
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
 import { WorkersPanel } from "./workers";
-import { InfrastructurePanel } from "./infrastructure";
+import { InfrastructurePanel, infrastructureSections } from "./infrastructure";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
 import { PoliciesPanel } from "./policies";
@@ -58,7 +58,7 @@ const pages: Record<View, { name: string; description: string }> = {
   },
   infrastructure: {
     name: "Infrastructure",
-    description: "Read-only GPU nodes, memory and inference engine health.",
+    description: "Monitor GPU nodes and manage inference infrastructure.",
   },
   audit: {
     name: "Audit log",
@@ -124,20 +124,30 @@ export function Dashboard() {
   const allowed = groups.flatMap((g) => (g.admin && !admin ? [] : g.views));
   const view: View = allowed.includes(params.view as View) ? (params.view as View) : "overview";
 
+  const sections = infrastructureSections.filter((section) => !("ownerOnly" in section) || owner);
+  const infrastructureSection =
+    view === "infrastructure"
+      ? sections.find((section) => section.id === params.section)
+      : undefined;
+
   function go(patch: ParamPatch) {
     setParams(patch, "push");
   }
-  function navLink(v: View) {
-    const patch = { ...clearScoped, view: v === "overview" ? null : v };
+  function navLink(v: View, section?: (typeof infrastructureSections)[number]["id"]) {
+    const patch = { ...clearScoped, view: v === "overview" ? null : v, section };
+    const current = view === v;
+    const currentSection = v !== "infrastructure" || infrastructureSection?.id === section;
     return {
       href: hrefWith(patch, new URLSearchParams(params).toString()),
-      "aria-current": view === v ? ("page" as const) : undefined,
+      "aria-current": current && currentSection ? ("page" as const) : undefined,
       onClick: (e: MouseEvent<HTMLAnchorElement>) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         e.preventDefault();
         if (v === "playground") setDraft(null);
         // Fold the hover-expanded rail back so it doesn't cover the page just opened.
-        e.currentTarget.closest("nav")?.setAttribute("data-rest", "");
+        const nav = e.currentTarget.closest("nav");
+        if (v === "infrastructure" && !section) nav?.removeAttribute("data-rest");
+        else nav?.setAttribute("data-rest", "");
         go(patch);
       },
     };
@@ -185,7 +195,7 @@ export function Dashboard() {
     );
 
   return (
-    <div className="shell">
+    <div className={view === "infrastructure" ? "shell shell-infrastructure" : "shell"}>
       <a className="skip" href="#main">
         Skip to content
       </a>
@@ -199,7 +209,8 @@ export function Dashboard() {
             <strong translate="no">Ant Queen</strong>
             <span className="tag">LLM gateway</span>
           </li>
-          <li aria-current="page">{pages[view].name}</li>
+          <li aria-current={infrastructureSection ? undefined : "page"}>{pages[view].name}</li>
+          {infrastructureSection && <li aria-current="page">{infrastructureSection.label}</li>}
         </ol>
         <div className="topbar-actions">
           <span className="connection" role="status">
@@ -265,11 +276,23 @@ export function Dashboard() {
                 </span>
                 <ul aria-labelledby={`nav-${g.name}`}>
                   {g.views.map((v) => (
-                    <li key={v}>
+                    <li
+                      key={v}
+                      className={v === "infrastructure" && view === v ? "nav-branch" : undefined}
+                    >
                       <a {...navLink(v)}>
                         <Icon name={v} />
                         <span className="nav-text">{pages[v].name}</span>
                       </a>
+                      {v === "infrastructure" && view === v && (
+                        <ul className="nav-children" aria-label="Infrastructure sections">
+                          {sections.map(({ id, label }) => (
+                            <li key={id}>
+                              <a {...navLink(v, id)}>{label}</a>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -280,8 +303,8 @@ export function Dashboard() {
       <main id="main" tabIndex={-1}>
         <header className="page-header">
           <div>
-            <h1>{pages[view].name}</h1>
-            <p>{pages[view].description}</p>
+            <h1>{infrastructureSection?.label ?? pages[view].name}</h1>
+            {!infrastructureSection && <p>{pages[view].description}</p>}
           </div>
         </header>
         {error ? (
@@ -347,7 +370,13 @@ export function Dashboard() {
           ) : view === "workers" ? (
             <WorkersPanel canEdit={owner} canInstruct={admin} generation={generation} />
           ) : view === "infrastructure" ? (
-            <InfrastructurePanel generation={generation} owner={owner} onCatalogChange={refresh} />
+            <InfrastructurePanel
+              section={infrastructureSection?.id}
+              generation={generation}
+              owner={owner}
+              onCatalogChange={refresh}
+              onNavigate={(section) => go({ section })}
+            />
           ) : (
             <AuditPanel key={generation} />
           )}

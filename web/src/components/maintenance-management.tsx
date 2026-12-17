@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ConfirmDialog, ErrorNote, PanelHeading, StatusPill } from "./ui";
 
 type Plan = {
   replicas: string[];
@@ -64,6 +65,13 @@ export function MaintenancePanel({ generation, owner }: { generation: number; ow
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [confirmation, setConfirmation] = useState<{
+    title: string;
+    label: string;
+    cancelLabel?: string;
+    description: string;
+    run: () => void;
+  } | null>(null);
 
   useEffect(() => {
     const c = new AbortController();
@@ -150,75 +158,93 @@ export function MaintenancePanel({ generation, owner }: { generation: number; ow
       (action === "drain" ? active.state !== "awaiting_step" : active.state !== "awaiting_restart")
     )
       return;
-    const message =
-      action === "drain"
-        ? "Drain " + step.replica + "? Existing requests may finish; no restart is sent yet."
-        : "Restart " +
-          step.replica +
-          " using its operator-configured scripts, verify exact model readiness twice, and resume only if safe?";
-    if (!window.confirm(message)) return;
-    void perform(
+    const replica = step.replica;
+    const path =
       endpoint +
-        "/" +
-        encodeURIComponent(active.id) +
-        "/steps/" +
-        encodeURIComponent(step.replica) +
-        "/" +
-        action,
+      "/" +
+      encodeURIComponent(active.id) +
+      "/steps/" +
+      encodeURIComponent(replica) +
+      "/" +
+      action;
+    setConfirmation(
       action === "drain"
-        ? "Drain started. Wait for fresh engine idle."
-        : "Restart accepted. Verify readiness before automatic resume.",
+        ? {
+            title: "Drain " + replica + "?",
+            label: "Drain replica",
+            description: "Existing requests may finish; no restart is sent yet.",
+            run: () => void perform(path, "Drain started. Wait for fresh engine idle."),
+          }
+        : {
+            title: "Restart " + replica + "?",
+            label: "Restart replica",
+            description:
+              "Run its operator-configured stop and start scripts, verify exact model readiness twice, and resume only if safe.",
+            run: () =>
+              void perform(path, "Restart accepted. Verify readiness before automatic resume."),
+          },
     );
   }
   function cancel() {
     if (!active || busy || active.cancel_requested) return;
-    if (
-      !window.confirm(
-        "Cancel this window? Drained replicas stay drained. An already committed lifecycle is allowed to finish without automatic resume.",
-      )
-    )
-      return;
-    void perform(
-      endpoint + "/" + encodeURIComponent(active.id) + "/cancel",
-      "Cancellation accepted. Inspect the final replica state.",
-    );
+    setConfirmation({
+      title: "Cancel this maintenance window?",
+      label: "Cancel maintenance",
+      cancelLabel: "Keep window",
+      description:
+        "Drained replicas stay drained. An already committed lifecycle is allowed to finish without automatic resume.",
+      run: () =>
+        void perform(
+          endpoint + "/" + encodeURIComponent(active.id) + "/cancel",
+          "Cancellation accepted. Inspect the final replica state.",
+        ),
+    });
   }
 
   return (
     <section className="panel" aria-label="Maintenance and recovery">
-      <h2>Maintenance &amp; recovery</h2>
-      <p>
-        Supervised rolling restart, one replica at a time. Each drain and restart requires Owner
-        confirmation; no scheduled or automatic remediation.
-      </p>
-      {notice && <p role="status">{notice}</p>}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {!view ? (
-        <p>
-          {loaded
-            ? "Maintenance snapshot unavailable or controller version does not support it."
-            : "Loading maintenance…"}
-        </p>
-      ) : !view.enabled ? (
-        <p>Disabled. Enable rolling maintenance in cluster management configuration.</p>
-      ) : (
-        <>
-          <p>
-            Safety minimum: {view.min_ready_replicas} eligible matching replica(s) on other nodes.
-            Checks repeat at each step and just before stop; this is not an availability guarantee.
+      <PanelHeading
+        title="Maintenance & recovery"
+        description="Supervised rolling restart, one replica at a time. Each drain and restart requires Owner confirmation; no scheduled or automatic remediation."
+      />
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        {notice && (
+          <p role="status" className="notice">
+            {notice}
           </p>
-          {view.locked && (
-            <p role="status">
-              A maintenance step owns fleet lifecycle controls. Inference on other eligible replicas
-              continues; competing lifecycle, benchmark and routing-policy changes are blocked.
+        )}
+        {!view ? (
+          <p className="hint">
+            {loaded
+              ? "Maintenance snapshot unavailable or controller version does not support it."
+              : "Loading maintenance…"}
+          </p>
+        ) : !view.enabled ? (
+          <p className="hint">
+            Disabled. Enable rolling maintenance in cluster management configuration.
+          </p>
+        ) : (
+          <>
+            <p className="hint">
+              Safety minimum: {view.min_ready_replicas} eligible matching replica(s) on other nodes.
+              Checks repeat at each step and just before stop; this is not an availability
+              guarantee.
             </p>
-          )}
+            {view.locked && (
+              <p role="status" className="notice">
+                A maintenance step owns fleet lifecycle controls. Inference on other eligible
+                replicas continues; competing lifecycle, benchmark and routing-policy changes are
+                blocked.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+      {view?.enabled && (
+        <>
           {active ? (
-            <div aria-label="Active maintenance window" role="region">
+            <section className="settings-body fill" aria-label="Active maintenance window">
               <h3>Active maintenance window</h3>
               <p>
                 <strong>{label(active.state)}</strong> · Expires{" "}
@@ -234,25 +260,44 @@ export function MaintenancePanel({ generation, owner }: { generation: number; ow
                   </li>
                 ))}
               </ol>
-              {owner && step && active.state === "awaiting_step" && (
-                <button type="button" disabled={busy} onClick={() => stepAction("drain")}>
-                  Confirm drain {step.replica}
-                </button>
-              )}
-              {owner && step && active.state === "awaiting_restart" && (
-                <button type="button" disabled={busy} onClick={() => stepAction("restart")}>
-                  Confirm restart {step.replica}
-                </button>
-              )}{" "}
-              {owner && (
-                <button type="button" disabled={busy || active.cancel_requested} onClick={cancel}>
-                  Cancel window
-                </button>
-              )}
+              <div className="actions">
+                {owner && step && active.state === "awaiting_step" && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => stepAction("drain")}
+                  >
+                    Confirm drain {step.replica}
+                  </button>
+                )}
+                {owner && step && active.state === "awaiting_restart" && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => stepAction("restart")}
+                  >
+                    Confirm restart {step.replica}
+                  </button>
+                )}
+                {owner && (
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={busy || active.cancel_requested}
+                    onClick={cancel}
+                  >
+                    Cancel window
+                  </button>
+                )}
+              </div>
               {active.cancel_requested && (
-                <p>Cancellation requested. Waiting for committed lifecycle to finish.</p>
+                <p className="hint">
+                  Cancellation requested. Waiting for committed lifecycle to finish.
+                </p>
               )}
-            </div>
+            </section>
           ) : (
             owner && (
               <form
@@ -261,159 +306,195 @@ export function MaintenancePanel({ generation, owner }: { generation: number; ow
                   submit();
                 }}
               >
-                <h3>Create maintenance window</h3>
-                <p>
-                  Preflight snapshot: choose active replicas with matching capacity, fresh health,
-                  known engine request gauges and configured start/stop scripts.
-                </p>
-                {view.candidates.length === 0 ? (
-                  <p>No registered replicas.</p>
-                ) : (
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Select</th>
-                        <th>Replica</th>
-                        <th>Node / pool</th>
-                        <th>Engine</th>
-                        <th>Preflight</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {view.candidates.map((c) => (
-                        <tr key={c.replica}>
-                          <td>
-                            <input
-                              type="checkbox"
-                              aria-label={"Select " + c.replica}
-                              checked={plan.replicas.includes(c.replica)}
-                              disabled={
-                                busy ||
-                                (!c.eligible && !plan.replicas.includes(c.replica)) ||
-                                (!plan.replicas.includes(c.replica) && plan.replicas.length >= 16)
-                              }
-                              onChange={() => choose(c.replica)}
-                            />
-                          </td>
-                          <td>{c.replica}</td>
-                          <td>
-                            {c.node} / {c.pool}
-                          </td>
-                          <td>{c.engine}</td>
-                          <td>{c.eligible ? "Eligible" : (c.reason ?? "Unavailable")}</td>
+                <div className="settings-body fill">
+                  <h3>Create maintenance window</h3>
+                  <p className="hint">
+                    Preflight snapshot: choose active replicas with matching capacity, fresh health,
+                    known engine request gauges and configured start/stop scripts.
+                  </p>
+                  {view.candidates.length === 0 && <p className="hint">No registered replicas.</p>}
+                </div>
+                {view.candidates.length > 0 && (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Select</th>
+                          <th>Replica</th>
+                          <th>Node / pool</th>
+                          <th>Engine</th>
+                          <th>Preflight</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {view.candidates.map((c) => (
+                          <tr key={c.replica}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={"Select " + c.replica}
+                                checked={plan.replicas.includes(c.replica)}
+                                disabled={
+                                  busy ||
+                                  (!c.eligible && !plan.replicas.includes(c.replica)) ||
+                                  (!plan.replicas.includes(c.replica) && plan.replicas.length >= 16)
+                                }
+                                onChange={() => choose(c.replica)}
+                              />
+                            </td>
+                            <td>{c.replica}</td>
+                            <td>
+                              {c.node} / {c.pool}
+                            </td>
+                            <td>{c.engine}</td>
+                            <td>
+                              <StatusPill
+                                state={c.eligible ? "online" : "offline"}
+                                label={c.eligible ? "Eligible" : (c.reason ?? "Unavailable")}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
-                {plan.replicas.length > 0 && (
-                  <>
-                    <h4>Restart order</h4>
-                    <ol>
-                      {plan.replicas.map((id, i) => (
-                        <li key={id}>
-                          {id}{" "}
-                          <button
-                            type="button"
-                            aria-label={"Move " + id + " up"}
-                            disabled={i === 0 || busy}
-                            onClick={() => move(i, -1)}
-                          >
-                            Up
-                          </button>{" "}
-                          <button
-                            type="button"
-                            aria-label={"Move " + id + " down"}
-                            disabled={i === plan.replicas.length - 1 || busy}
-                            onClick={() => move(i, 1)}
-                          >
-                            Down
-                          </button>{" "}
-                          <button type="button" onClick={() => choose(id)}>
-                            Remove
-                          </button>
-                        </li>
+                <div className="settings-body fill">
+                  {plan.replicas.length > 0 && (
+                    <>
+                      <h4>Restart order</h4>
+                      <ol>
+                        {plan.replicas.map((id, i) => (
+                          <li key={id}>
+                            <span className="actions">
+                              {id}
+                              <button
+                                type="button"
+                                aria-label={"Move " + id + " up"}
+                                disabled={i === 0 || busy}
+                                onClick={() => move(i, -1)}
+                              >
+                                Up
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={"Move " + id + " down"}
+                                disabled={i === plan.replicas.length - 1 || busy}
+                                onClick={() => move(i, 1)}
+                              >
+                                Down
+                              </button>
+                              <button type="button" className="quiet" onClick={() => choose(id)}>
+                                Remove
+                              </button>
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    </>
+                  )}
+                  <div className="stack">
+                    <div className="form-pair">
+                      {(
+                        [
+                          { key: "window_minutes", name: "Window (minutes)", min: 5, max: 120 },
+                          {
+                            key: "drain_timeout_seconds",
+                            name: "Drain timeout (seconds)",
+                            min: 15,
+                            max: 900,
+                          },
+                          {
+                            key: "ready_timeout_seconds",
+                            name: "Readiness timeout (seconds)",
+                            min: 30,
+                            max: 900,
+                          },
+                        ] as const
+                      ).map((f) => (
+                        <label className="field" key={f.key}>
+                          {f.name}
+                          <input
+                            type="number"
+                            min={f.min}
+                            max={f.max}
+                            step={1}
+                            required
+                            value={Number.isFinite(plan[f.key]) ? plan[f.key] : ""}
+                            onChange={(e) =>
+                              setPlan((p) => ({
+                                ...p,
+                                [f.key]: e.target.value === "" ? NaN : Number(e.target.value),
+                              }))
+                            }
+                          />
+                        </label>
                       ))}
-                    </ol>
-                  </>
-                )}
-                {(
-                  [
-                    { key: "window_minutes", name: "Window (minutes)", min: 5, max: 120 },
-                    {
-                      key: "drain_timeout_seconds",
-                      name: "Drain timeout (seconds)",
-                      min: 15,
-                      max: 900,
-                    },
-                    {
-                      key: "ready_timeout_seconds",
-                      name: "Readiness timeout (seconds)",
-                      min: 30,
-                      max: 900,
-                    },
-                  ] as const
-                ).map((f) => (
-                  <label className="field" key={f.key}>
-                    {f.name}
-                    <input
-                      type="number"
-                      min={f.min}
-                      max={f.max}
-                      step={1}
-                      required
-                      value={Number.isFinite(plan[f.key]) ? plan[f.key] : ""}
-                      onChange={(e) =>
-                        setPlan((p) => ({
-                          ...p,
-                          [f.key]: e.target.value === "" ? NaN : Number(e.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-                ))}
-                <button type="submit" disabled={!valid || busy}>
-                  Create maintenance window
-                </button>
+                    </div>
+                    <div className="actions">
+                      <button type="submit" className="primary" disabled={!valid || busy}>
+                        Create maintenance window
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </form>
             )
           )}
-          <h3>Recent maintenance windows</h3>
-          {view.runs.filter((r) => terminal(r.state)).length === 0 ? (
-            <p>No finished maintenance windows.</p>
-          ) : (
-            view.runs
-              .filter((r) => terminal(r.state))
-              .map((r) => (
-                <details key={r.id}>
-                  <summary>
-                    {label(r.state)} · {r.plan.replicas.join(", ")} ·{" "}
-                    {new Date(r.created_at).toLocaleString()}
-                  </summary>
-                  <p>{r.message}</p>
-                  <ol>
-                    {r.steps.map((s) => (
-                      <li key={s.replica}>
-                        {s.replica} — {label(s.state)}
-                        {s.message ? " · " + s.message : ""}
-                      </li>
-                    ))}
-                  </ol>
-                  {r.state !== "completed" && (
-                    <p>
-                      Recovery: inspect the actual engine and replica state. Use existing lifecycle
-                      controls only after drain, idle and fresh discovery. Do not assume a failed
-                      script was rolled back.
-                    </p>
-                  )}
-                </details>
-              ))
-          )}
-          <p>
-            Window history is controller-memory only. Controller restart does not replay unfinished
-            commands; replicas start drained.
-          </p>
+          <div className="settings-body fill">
+            <h3>Recent maintenance windows</h3>
+            {view.runs.filter((r) => terminal(r.state)).length === 0 ? (
+              <p className="hint">No finished maintenance windows.</p>
+            ) : (
+              view.runs
+                .filter((r) => terminal(r.state))
+                .map((r) => (
+                  <details key={r.id}>
+                    <summary>
+                      {label(r.state)} · {r.plan.replicas.join(", ")} ·{" "}
+                      {new Date(r.created_at).toLocaleString()}
+                    </summary>
+                    <p>{r.message}</p>
+                    <ol>
+                      {r.steps.map((s) => (
+                        <li key={s.replica}>
+                          {s.replica} — {label(s.state)}
+                          {s.message ? " · " + s.message : ""}
+                        </li>
+                      ))}
+                    </ol>
+                    {r.state !== "completed" && (
+                      <p className="hint">
+                        Recovery: inspect the actual engine and replica state. Use existing
+                        lifecycle controls only after drain, idle and fresh discovery. Do not assume
+                        a failed script was rolled back.
+                      </p>
+                    )}
+                  </details>
+                ))
+            )}
+            <p className="hint">
+              Window history is controller-memory only. Controller restart does not replay
+              unfinished commands; replicas start drained.
+            </p>
+          </div>
         </>
+      )}
+      {confirmation && (
+        <ConfirmDialog
+          title={confirmation.title}
+          confirmLabel={confirmation.label}
+          cancelLabel={confirmation.cancelLabel}
+          busy={busy}
+          onCancel={() => setConfirmation(null)}
+          onConfirm={() => {
+            const run = confirmation.run;
+            setConfirmation(null);
+            run();
+          }}
+        >
+          <p>{confirmation.description}</p>
+        </ConfirmDialog>
       )}
     </section>
   );

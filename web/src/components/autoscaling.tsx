@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { ErrorNote, PanelHeading } from "./ui";
 import {
   LifecycleQualificationStatus,
   type LifecycleQualification,
@@ -51,15 +52,14 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
   const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Auto scaling and capacity">
-      <div className="side-head">
-        <h2>Auto scaling and capacity</h2>
+      <PanelHeading
+        title="Auto scaling and capacity"
+        description="Adjust routing membership of dedicated warm replicas. No engine start, stop, provisioning or routing-limit changes. Original active replicas are never automatically drained."
+      >
         <button type="button" onClick={() => setOpen((v) => !v)}>
           {open ? "Close autoscaling" : "Open autoscaling"}
         </button>
-      </div>
-      <p>Adjust routing membership of dedicated warm replicas.</p>
-      <p>No engine start, stop, provisioning or routing-limit changes.</p>
-      <p>Original active replicas are never automatically drained.</p>
+      </PanelHeading>
       {open && <AutoscalingControls generation={generation} owner={owner} />}
     </section>
   );
@@ -155,97 +155,105 @@ function AutoscalingControls({ generation, owner }: { generation: number; owner:
   }
   return (
     <>
-      {!pools && <p>Scaling controller unavailable or older version.</p>}
-      {pools?.length === 0 && <p>No configured replica pools.</p>}
-      {!!pools?.length && (
-        <label className="field">
-          Scaling pool
-          <select
-            aria-label="Scaling pool"
-            value={selected}
-            disabled={busy}
-            onChange={(e) => {
-              const p = pools.find((item) => item.pool === e.target.value);
-              setSelected(e.target.value);
-              setPlan({
-                ...defaults,
-                min_replicas: Math.max(1, p?.active ?? 1),
-                max_replicas: Math.min(p?.replicas ?? 2, (p?.active ?? 1) + 1),
-              });
-              setAck("");
-            }}
-          >
-            <option value="">Select pool</option>
-            {pools.map((p) => (
-              <option key={p.pool} value={p.pool}>
-                {p.pool} · {p.active}/{p.replicas} active
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {run && (
-        <>
-          <h3>Scaling window: {run.state}</h3>
-          <p>{run.message}</p>
-          {run.qualification && <LifecycleQualificationStatus value={run.qualification} />}
-          <p>
-            {run.active} active · {run.capacity} slots · {run.in_flight} in-flight
-          </p>
-          <p>
-            {run.waiting} waiting · {run.utilization_percent.toFixed(1)}% load
-          </p>
-          <p>Expires: {new Date(run.expires_at).toLocaleString()}</p>
-          <ul>
-            {run.events.map((event, index) => (
-              <li key={index}>
-                {new Date(event.at).toLocaleTimeString()} · {event.action} {event.replica}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {pool && !owner && <p>Admin observation only; Owner authorization required.</p>}
-      {pool && owner && (
-        <>
-          {!running &&
-            fields.map((f) => (
-              <label className="field" key={f.key}>
-                {f.label}
-                <input
-                  type="number"
-                  value={Number.isNaN(plan[f.key]) ? "" : plan[f.key]}
-                  disabled={busy}
-                  onChange={(e) => {
-                    setPlan((p) => ({ ...p, [f.key]: e.target.valueAsNumber }));
-                    setAck("");
-                  }}
-                />
-              </label>
-            ))}
-          <label>
-            <input
-              type="checkbox"
-              checked={acknowledged}
+      <ErrorNote error={error} />
+      <div className="settings-body fill">
+        {!pools && <p className="hint">Scaling controller unavailable or older version.</p>}
+        {pools?.length === 0 && <p className="hint">No configured replica pools.</p>}
+        {!!pools?.length && (
+          <label className="field">
+            Scaling pool
+            <select
+              aria-label="Scaling pool"
+              value={selected}
               disabled={busy}
-              onChange={(e) => setAck(e.target.checked ? confirmation : "")}
-            />
-            I authorize {running ? "stopping automation" : "bounded automatic routing changes"}.
+              onChange={(e) => {
+                const p = pools.find((item) => item.pool === e.target.value);
+                setSelected(e.target.value);
+                setPlan({
+                  ...defaults,
+                  min_replicas: Math.max(1, p?.active ?? 1),
+                  max_replicas: Math.min(p?.replicas ?? 2, (p?.active ?? 1) + 1),
+                });
+                setAck("");
+              }}
+            >
+              <option value="">Select pool</option>
+              {pools.map((p) => (
+                <option key={p.pool} value={p.pool}>
+                  {p.pool} · {p.active}/{p.replicas} active
+                </option>
+              ))}
+            </select>
           </label>
-          <button
-            type="button"
-            disabled={!acknowledged || busy || (!running && !valid)}
-            onClick={() => void act(running ? "stop" : "start")}
-          >
-            {running ? "Stop autoscaling" : "Enable autoscaling"}
-          </button>
-        </>
-      )}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+        )}
+        {run && (
+          <>
+            <h3>Scaling window: {run.state}</h3>
+            <p>{run.message}</p>
+            {run.qualification && <LifecycleQualificationStatus value={run.qualification} />}
+            <p>
+              {run.active} active · {run.capacity} slots · {run.in_flight} in-flight
+            </p>
+            <p>
+              {run.waiting} waiting · {run.utilization_percent.toFixed(1)}% load
+            </p>
+            <p className="hint">Expires: {new Date(run.expires_at).toLocaleString()}</p>
+            {run.events.length > 0 && (
+              <ul>
+                {run.events.map((event, index) => (
+                  <li key={index}>
+                    {new Date(event.at).toLocaleTimeString()} · {event.action} {event.replica}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        {pool && !owner && (
+          <p className="hint">Admin observation only; Owner authorization required.</p>
+        )}
+        {pool && owner && (
+          <>
+            {!running && (
+              <div className="form-pair">
+                {fields.map((f) => (
+                  <label className="field" key={f.key}>
+                    {f.label}
+                    <input
+                      type="number"
+                      value={Number.isNaN(plan[f.key]) ? "" : plan[f.key]}
+                      disabled={busy}
+                      onChange={(e) => {
+                        setPlan((p) => ({ ...p, [f.key]: e.target.valueAsNumber }));
+                        setAck("");
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+            <label>
+              <input
+                type="checkbox"
+                checked={acknowledged}
+                disabled={busy}
+                onChange={(e) => setAck(e.target.checked ? confirmation : "")}
+              />{" "}
+              I authorize {running ? "stopping automation" : "bounded automatic routing changes"}.
+            </label>
+            <div className="actions">
+              <button
+                type="button"
+                className={running ? "danger" : "primary"}
+                disabled={!acknowledged || busy || (!running && !valid)}
+                onClick={() => void act(running ? "stop" : "start")}
+              >
+                {running ? "Stop autoscaling" : "Enable autoscaling"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </>
   );
 }

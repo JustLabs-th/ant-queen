@@ -137,6 +137,13 @@ test("owner runs bounded capacity benchmark and sees advisory result", async ({ 
   });
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  const capacityMenu = page
+    .getByRole("list", { name: "Infrastructure sections" })
+    .getByRole("link", { name: "Capacity benchmarks", exact: true });
+  await capacityMenu.click();
+  await expect(capacityMenu).toHaveAttribute("aria-current", "page");
+  await expect(page).toHaveURL(/section=capacity/);
+  await expect(page.getByRole("region", { name: "Fleet summary" })).toHaveCount(0);
   const panel = page.getByRole("region", { name: "Capacity benchmark" });
   await panel.getByLabel("Benchmark replica").selectOption("gpu");
   await panel.getByLabel("Workload profile", { exact: true }).selectOption("generation");
@@ -144,8 +151,8 @@ test("owner runs bounded capacity benchmark and sees advisory result", async ({ 
   await expect(panel.getByRole("button", { name: "Start capacity benchmark" })).toBeDisabled();
   await panel.getByLabel("Workload profile", { exact: true }).selectOption("interactive");
   await panel.getByLabel("Maximum concurrency").fill("2");
-  page.once("dialog", (dialog) => dialog.accept());
   await panel.getByRole("button", { name: "Start capacity benchmark" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Start benchmark" }).click();
   await expect.poll(() => starts).toBe(1);
   await expect(panel.getByText("Capacity benchmark accepted.", { exact: false })).toBeVisible();
   await expect(panel.getByText("Passed", { exact: true })).toBeVisible();

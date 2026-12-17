@@ -8,7 +8,6 @@ test("managed setup explicitly registers, resumes, previews and creates only a p
   let active = false;
   let previewed = false;
   const writes: string[] = [];
-  page.on("dialog", (dialog) => dialog.accept());
   await page.route("**/admin/api/infrastructure/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -114,11 +113,13 @@ test("managed setup explicitly registers, resumes, previews and creates only a p
   await setup.getByRole("button", { name: "Start setup" }).click();
   await setup.getByLabel("Deployment profile").selectOption("spark");
   await setup.getByRole("button", { name: "Register drained replica" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Register replica" }).click();
   await expect(setup.getByRole("button", { name: "Resume ready replica" })).toBeDisabled();
   await expect(setup.getByRole("button", { name: "Continue to routing" })).toBeDisabled();
   ready = true;
   await expect(setup.getByText("Discovered model IDs: qwen/coder")).toBeVisible();
   await setup.getByRole("button", { name: "Resume ready replica" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Resume replica" }).click();
   await setup.getByRole("button", { name: "Continue to routing" }).click();
   await expect(setup.getByLabel("Routing pool")).toHaveValue("coding");
   await expect(setup.getByLabel("Routing pool")).toBeDisabled();
@@ -126,6 +127,7 @@ test("managed setup explicitly registers, resumes, previews and creates only a p
   await setup.getByRole("button", { name: "Use this routing preview" }).click();
   await setup.getByLabel("Pool provider name").fill("coding-pool");
   await setup.getByRole("button", { name: "Save pool provider" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create provider" }).click();
   await expect(setup.getByRole("heading", { name: "Managed pool provider created" })).toBeVisible();
   await expect(setup.getByText(/No alias was overwritten or automatically created/)).toBeVisible();
   expect(writes).toEqual([

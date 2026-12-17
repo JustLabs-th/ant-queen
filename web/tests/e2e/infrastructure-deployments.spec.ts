@@ -6,7 +6,6 @@ test("register a deployment profile, restart safely and create its pool provider
   let registered = false;
   let restarted = false;
   let poolCreated = false;
-  page.on("dialog", (dialog) => dialog.accept());
   await page.route("**/admin/api/infrastructure/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.split("/infrastructure/")[1];
@@ -77,10 +76,20 @@ test("register a deployment profile, restart safely and create its pool provider
   });
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
+  await page.getByRole("link", { name: "Model replicas", exact: true }).click();
   const panel = page.getByRole("region", { name: "Model replicas" });
   await panel.getByRole("button", { name: "Register replica", exact: true }).click();
+  const register = page.getByRole("dialog", { name: "Register coding-gpu?" });
+  await register.getByRole("button", { name: "Cancel" }).click();
+  expect(registered).toBe(false);
+  await panel.getByRole("button", { name: "Register replica", exact: true }).click();
+  await register.getByRole("button", { name: "Register", exact: true }).click();
   await expect(panel.getByRole("heading", { name: "coding-gpu · coding" })).toBeVisible();
   await panel.getByRole("button", { name: "Restart", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Restart coding-gpu?" })
+    .getByRole("button", { name: "Restart", exact: true })
+    .click();
   await expect.poll(() => restarted).toBe(true);
   await panel.getByRole("button", { name: "Create pool provider", exact: true }).click();
   await panel.getByLabel("Pool provider name").fill("coding-pool");
