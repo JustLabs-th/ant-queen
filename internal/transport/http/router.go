@@ -185,6 +185,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/infrastructure/activation", infrastructureActivation)
 			r.Get("/infrastructure/rollouts", infrastructureRollouts)
 			r.Get("/infrastructure/autoscaling", infrastructureScaling)
+			r.Get("/infrastructure/warm-standby", infrastructureWarmStandby)
  r.Get("/infrastructure/scheduling", infrastructureScheduling)
 			r.Get("/infrastructure/routing", infrastructureRouting)
 			r.Get("/infrastructure/readiness", a.infrastructureReadiness)

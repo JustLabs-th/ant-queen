@@ -178,6 +178,7 @@ type Fleet struct {
  qualificationRunning bool
  lastQualification time.Time
  lastQualificationPool string
+ demand demandHistory
 	probe    *http.Client
 	transport http.RoundTripper
 	ctx      context.Context
@@ -309,7 +310,7 @@ func (f *Fleet) Run(ctx context.Context) {
 		go func(){
 			defer wg.Done()
 			ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
-			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{});f.reconcileQualification()}}
+			for {select {case <-ctx.Done():return;case <-ticker.C:f.reconcileScaling(time.Time{});f.reconcileQualification();f.recordDemand(time.Now().UTC())}}
 		}()
 	}
 	for _, r := range f.replicas {

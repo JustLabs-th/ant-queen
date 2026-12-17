@@ -180,6 +180,7 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
   w.Header().Set("Content-Type","application/json");w.WriteHeader(status)
   _=json.NewEncoder(w).Encode(map[string]bool{"accepted":true})
  }))
+ mux.HandleFunc("GET /warm-standby",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request){writeJSON(w,f.WarmStandbyView())}))
  mux.HandleFunc("GET /autoscaling",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
 		writeJSON(w,f.ScalingView())
 	}))

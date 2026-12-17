@@ -1341,3 +1341,25 @@ The existing Admin rollout and scaling panels expose a read-only
 safe reason and timestamps). No additional permissions are granted.
 Workload scheduling shows rollout/scaling as the qualification report
 source. Management responses remain schema version 1 (additive fields).
+
+## V4.25 — Warm standby inventory and demand forecast (read-only)
+
+First slice of warm standby planning. It reports; it never acts.
+
+- `GET /infrastructure/warm-standby` (Admin UI: Autoscaling section) lists, per pool, the
+  active replica count, each drained replica and whether it could take traffic now, and a
+  demand forecast. A standby is ready when it passes the routing gates as if it were active
+  (not cordoned, fresh readiness, within queue and KV limits) and is idle; otherwise the
+  reason is shown (`not_idle`, `unready_or_stale`, `cordoned`, ...).
+- Pools that require qualification (`qualification_routing.require_passed`) are marked: a
+  ready standby still needs compatibility qualification before it receives traffic.
+- The forecast fits a straight line to pool utilization (load over admitted capacity)
+  sampled every 20 seconds, kept in memory for 15 minutes. It needs at least 6 samples
+  spanning 3 minutes, otherwise it reports `insufficient`. It projects 5 minutes ahead, is
+  clamped to 0–200%, and calls the trend `rising` or `falling` at 1 point per minute.
+  Samples are skipped when any active replica has stale or unknown metrics, so unknown
+  load is never recorded as zero.
+- Nothing is resumed, drained or probed from this view, and no routing or scaling
+  decision reads the forecast. Pre-qualifying standbys and scale-up that rechecks
+  evidence before resume are later slices.
+- The history lives in the controller's memory: a restart starts the forecast over.
