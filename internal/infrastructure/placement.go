@@ -94,7 +94,7 @@ func placementInventoryLocked(snapshot Snapshot,f *Fleet,now time.Time) Placemen
 			n.GPUs=append(n.GPUs,PlacementGPU{Name:name,Total:placementGauge(g.MemoryTotal),Used:placementGauge(g.MemoryUsed)})
 			devices++
 		}
-		if s.Engine!=nil && freshAt(s.ObservedAt,now,45*time.Second) && s.Status=="online" && s.Engine.Status=="ready" && s.Engine.Capabilities.Discovery {
+		if s.Engine!=nil && freshAt(s.ObservedAt,now,sampleStaleAfter) && s.Status=="online" && s.Engine.Status=="ready" && s.Engine.Capabilities.Discovery {
 			n.ObservedEngines=placementEngine(n.ObservedEngines,s.Engine.Type)
 		}
 		if f!=nil {
@@ -267,7 +267,7 @@ func PlanPlacement(d PlacementDraft,model PlacementModel,inventory PlacementInve
 		c:=PlacementCandidate{Node:n.ID,Device:device,MemoryKind:kind,NodeState:n.State,TelemetryStatus:n.Status,ObservedAt:n.ObservedAt,
 			EngineEvidence:"unverified",MemoryStatus:"unknown",PlacementStatus:"review"}
 		if containsEngine(n.ObservedEngines,d.Engine) {c.EngineEvidence="observed"} else if containsEngine(n.ConfiguredEngines,d.Engine) {c.EngineEvidence="configured"}
-		if n.Status=="online" && freshAt(n.ObservedAt,now,45*time.Second) {
+		if n.Status=="online" && freshAt(n.ObservedAt,now,sampleStaleAfter) {
 			if budget,ok:=placementBudget(total,used,d.ReservePercent);ok {
 				remaining:=budget-e.RequiredMiB
 				freeKV:=max(int64(0),budget-d.WeightsMiB-d.RuntimeMiB)*mib

@@ -196,3 +196,13 @@ func TestRegistryAnalyticsLineage(t *testing.T) {
 	a.record(now.Add(2*time.Second),r.Samples(),nil)
 	if _,ok:=a.History("node",d.ID);ok {t.Fatal("removed series retained")}
 }
+
+// Healthy nodes must keep fresh samples even when every other node times out.
+func TestRegistryPollRoundFitsInsideStaleWindow(t *testing.T) {
+	const largestRegistry = 64
+	rounds := (largestRegistry + registryProbeConcurrency - 1) / registryProbeConcurrency
+	worstRound := time.Duration(rounds)*registryProbeTimeout + registryPollInterval
+	if worstRound >= sampleStaleAfter {
+		t.Fatalf("worst polling round %s must stay under the %s stale threshold", worstRound, sampleStaleAfter)
+	}
+}

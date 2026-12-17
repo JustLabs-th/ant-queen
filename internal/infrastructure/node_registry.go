@@ -23,6 +23,14 @@ import (
 	"time"
 )
 
+// The registry has a dedicated pool of probe slots. At the 64-node limit,
+// four batches of probes can run within the sample freshness window.
+const (
+	registryProbeTimeout     = 8 * time.Second
+	registryPollInterval     = 5 * time.Second
+	registryProbeConcurrency = 16
+)
+
 // NodeDraft contains only monitoring configuration. Credentials, executable paths,
 // and engine destinations are operator-owned, never accepted from the browser.
 type NodeDraft struct {
@@ -191,7 +199,7 @@ func scanHostKey(ctx context.Context,d NodeDraft) (string,error) {
 
 func (r *NodeRegistry) probeNode(ctx context.Context,n storedNode) (Sample,error) {
 	d:=n.NodeDraft
-	ctx,cancel:=context.WithTimeout(ctx,8*time.Second); defer cancel()
+	ctx,cancel:=context.WithTimeout(ctx,registryProbeTimeout); defer cancel()
 	// Use a per-connection pin, not TOFU or mutation of shared known_hosts.
 	f,err:=os.CreateTemp("",".queen-known-host-*")
 	if err!=nil { return Sample{},errors.New("cannot prepare SSH host pin") }
@@ -392,7 +400,7 @@ func (r *NodeRegistry) Run(ctx context.Context,limit chan struct{}) {
 					r.mu.Lock()
 					if r.nodes[n.spec.ID]==n && pctx.Err()==nil {n.sample=s}
 					r.mu.Unlock()
-					select {case <-pctx.Done():return;case <-time.After(5*time.Second):}
+					select {case <-pctx.Done():return;case <-time.After(registryPollInterval):}
 				}
 			}(n,pctx)
 		}

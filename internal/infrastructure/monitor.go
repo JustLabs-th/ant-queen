@@ -52,6 +52,9 @@ type Config struct {
 	NodeRegistryCIDRs []string `json:"node_registry_cidrs,omitempty"`
 }
 
+// A node whose last sample is older than this is reported as stale.
+const sampleStaleAfter = 45 * time.Second
+
 var nodeID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 var sshHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.:-]{0,252}$`)
 var sshUser = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
@@ -283,7 +286,7 @@ func (c *Collector) Snapshot() Snapshot {
 	samples := append([]Sample{}, c.samples...)
 	samples = append(samples, c.Registry.Samples()...)
 	for i := range samples {
-		if !samples[i].ObservedAt.IsZero() && time.Since(samples[i].ObservedAt) > 45*time.Second {
+		if !samples[i].ObservedAt.IsZero() && time.Since(samples[i].ObservedAt) > sampleStaleAfter {
 			samples[i].Status = "stale"
 		}
 	}
@@ -323,7 +326,9 @@ func (c *Collector) collect(ctx context.Context, n Node) Sample {
 func (c *Collector) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 8)
-	if c.Registry.enabled() { wg.Add(1); go func(){ defer wg.Done(); c.Registry.Run(ctx,limit) }() }
+	// Registry nodes poll with their own slots so many unreachable nodes cannot
+	// starve (or be starved by) the operator-configured ones.
+	if c.Registry.enabled() { wg.Add(1); go func(){ defer wg.Done(); c.Registry.Run(ctx,make(chan struct{},registryProbeConcurrency)) }() }
 	for i, n := range c.Config.Nodes {
 		wg.Add(1)
 		go func(i int, n Node) {

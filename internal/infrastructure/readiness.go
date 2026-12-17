@@ -83,7 +83,7 @@ func (a *Analytics) ProductionReadiness(c *Collector,f *Fleet) ReadinessEnvelope
 	if len(nodes)==0 {out.Add("health","Node telemetry","unknown","No configured or registered node observations.")}
 	for _,n:=range nodes {
 		switch {
-		case !freshAt(n.ObservedAt,now,45*time.Second):out.Add("health",n.ID,"unknown","Node telemetry is missing or stale (45 seconds).")
+		case !freshAt(n.ObservedAt,now,sampleStaleAfter):out.Add("health",n.ID,"unknown","Node telemetry is missing or stale (45 seconds).")
 		case n.Status=="online":out.Add("health",n.ID,"pass","Current CPU, memory and GPU telemetry is online; hardware stress is not tested.")
 		case n.Status=="offline":out.Add("health",n.ID,"blocker","Node reported offline.")
 		default:out.Add("health",n.ID,"warning","Node telemetry is incomplete or degraded.")
