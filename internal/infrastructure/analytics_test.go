@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -42,6 +43,29 @@ func TestAnalyticsHistoryAlertsAndPersistence(t *testing.T) {
 	if _,ok:=b.History("node","unknown");ok { t.Fatal("unknown series accepted") }
 }
 
+func TestHistoryRejectsNullFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	cfg := Config{Analytics: &AnalyticsConfig{HistoryPath: path}}
+	for _, tc := range []struct {
+		name      string
+		json      string
+		wantError  bool
+	}{
+		{name: "null", json: "null", wantError: true},
+		{name: "empty object", json: "{}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.json), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := NewAnalytics(cfg)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("NewAnalytics returned %v, want error=%v", err, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestHistoryBounded(t *testing.T) {
 	a,err:=NewAnalytics(Config{Nodes:[]Node{{ID:"gpu"}},Analytics:&AnalyticsConfig{}})
 	if err!=nil { t.Fatal(err) }
@@ -57,6 +81,8 @@ func TestBenchmarkBoundedAndAuthorized(t *testing.T) {
 		calls.Add(1)
 		var body struct { Model string `json:"model"`; MaxTokens int `json:"max_tokens"`; Stream bool `json:"stream"` }
 		if json.NewDecoder(r.Body).Decode(&body)!=nil || body.Model!="qwen" || body.MaxTokens!=benchmarkTokens || !body.Stream { t.Error("invalid benchmark workload") }
+		// Wait beyond coarse clock resolution so the fixture has a measurable rate.
+		time.Sleep(25 * time.Millisecond)
 		w.Header().Set("Content-Type","text/event-stream")
 		fmt.Fprint(w,"data: {\"choices\":[{\"delta\":{\"content\":\"fruit\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n")
 	},func()string{return "vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n"})

@@ -32,12 +32,6 @@ func weight(r ReplicaConfig) int {
 	return r.Weight
 }
 
-func lessLoaded(a, b *replica) bool {
-	// Compare normalized inflight load, without rounding away fractional load.
-	x, y := float64(a.view.InFlight)/float64(weight(a.spec)), float64(b.view.InFlight)/float64(weight(b.spec))
-	return x < y || (x == y && a.last < b.last)
-}
-
 // Caller holds f.mu; an admission cap includes streaming requests and benchmarks.
 func (f *Fleet) available(r *replica, now time.Time) bool {
 	return f.replicaRoutingReason(r,now)==""
@@ -84,7 +78,7 @@ func (f *Fleet) Topology() ClusterView {
 			if !pools[r.view.Pool] { pools[r.view.Pool] = true; v.Pools = append(v.Pools, r.view.Pool) }
 			v.InFlight += r.view.InFlight
 			if ready(r.view, now) { v.Ready++ }
-			if f.available(r, now) { v.Available++ }
+			if f.available(r, now) && !f.poolAtCapacity(r.view.Pool) { v.Available++ }
 			if r.view.State != "stopped" && (r.view.State != "drained" || !ready(r.view, now) || !r.view.Metrics.Idle()) { idle = false }
 			if r.view.InFlight != 0 { idle = false }
 		}
@@ -133,14 +127,22 @@ func (f *Fleet) NodeAction(id, action string) (int, error) {
 		if v.Node != id || !r.visible() { continue }
 		if changingLifecycle(v.State) { return 409, errors.New("node has a lifecycle operation in progress") }
 		if v.State != "active" { continue }
+		// Token admission uses a fixed reference before choosing an inference replica.
+		if scheduler := f.scheduler[v.Pool]; scheduler != nil &&
+			scheduler.policy.TokenAdmission != nil &&
+			scheduler.policy.TokenAdmission.ReferenceReplica == v.ID {
+			return 409, errors.New("node hosts an active token-admission reference")
+		}
+		if f.poolAtCapacity(v.Pool) {
+			return 409, errors.New("pool admission capacity reached")
+		}
 		// Discovery failure is not permission to remove an unknown model.
 		if !ready(v, now) || len(v.Models) == 0 { return 409, errors.New("active replica model discovery is unavailable or stale") }
 		for _, model := range v.Models {
 			count := 0
 			for _, other := range f.replicas {
-				if other.view.Node == id || other.view.Pool != v.Pool || !f.available(other, now) { continue }
-				for _, m := range other.view.Models {
-					if m == model { count++; break }
+				if other.view.Node != id && other.view.Pool == v.Pool && f.cordonAlternate(other, model, now) {
+					count++
 				}
 			}
 			if count < f.minimumReady() { return 409, errors.New("insufficient available matching replicas on other nodes") }
@@ -156,6 +158,24 @@ func (f *Fleet) NodeAction(id, action string) (int, error) {
 		}
 	}
 	return 200, nil
+}
+
+// Called with f.mu held. Coverage requires a regular inference replica, so
+// canaries and replicas excluded by the pool's scheduling policy do not count.
+func (f *Fleet) cordonAlternate(r *replica, model string, now time.Time) bool {
+	if !f.available(r, now) || !exactModel(r.view.Models, model) || f.rolloutOwned(r) {
+		return false
+	}
+	scheduler := f.scheduler[r.view.Pool]
+	if scheduler == nil {
+		return true
+	}
+	capability, ok := scheduler.policy.Replicas[r.view.ID]
+	if !ok || capability.Model != model || f.schedulerPressureReason(r, scheduler, now) != "" {
+		return false
+	}
+	return !scheduler.requireQualification() ||
+		f.qualificationEvidenceReasonLocked(r.view.Pool, scheduler, r.view.ID, now) == ""
 }
 
 // Discard a scrape that may predate the final request; a new poll must observe idle.

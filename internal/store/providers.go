@@ -38,7 +38,9 @@ func (s *Store) UIProviders(ctx context.Context) ([]UIProvider, error) {
 // UIProvider returns a UI-managed provider with its decrypted API key; ok is false when none exists.
 func (s *Store) UIProvider(ctx context.Context, name string) (p config.Provider, ok bool, err error) {
 	var sealed []byte
-	e := s.DB.QueryRow(ctx, `SELECT type,base_url,api_key_sealed FROM providers WHERE name=$1`, name).Scan(&p.Type, &p.BaseURL, &sealed)
+	var engineKind string
+	e := s.DB.QueryRow(ctx, `SELECT type,base_url,api_key_sealed,engine_kind FROM providers WHERE name=$1`, name).
+		Scan(&p.Type, &p.BaseURL, &sealed, &engineKind)
 	if e == pgx.ErrNoRows {
 		return p, false, nil
 	}
@@ -51,11 +53,14 @@ func (s *Store) UIProvider(ctx context.Context, name string) (p config.Provider,
 			return p, false, e
 		}
 		p.APIKey = string(b)
+		p.Unauthenticated = engineKind != "" && p.APIKey == config.UnauthenticatedEngineKey
 	}
 	return p, true, nil
 }
 
-// PutUIProvider creates or updates a provider. A nil apiKey keeps the stored key.
+// PutUIProvider creates or updates a provider. A nil apiKey keeps the stored key
+// only while type and base URL are unchanged: a stored key never follows a
+// provider to a different origin, so the caller must supply a new one.
 func (s *Store) PutUIProvider(ctx context.Context, name, typ, baseURL string, apiKey *string) error {
 	var sealed []byte
 	if apiKey != nil && *apiKey != "" {
@@ -67,7 +72,8 @@ func (s *Store) PutUIProvider(ctx context.Context, name, typ, baseURL string, ap
 	}
 	tag, e := s.DB.Exec(ctx, `INSERT INTO providers(name,type,base_url,api_key_sealed) VALUES($1,$2,$3,$4)
 ON CONFLICT(name) DO UPDATE SET type=EXCLUDED.type,base_url=EXCLUDED.base_url,
- api_key_sealed=COALESCE(EXCLUDED.api_key_sealed,providers.api_key_sealed),updated_at=now()
+ api_key_sealed=CASE WHEN providers.type=EXCLUDED.type AND providers.base_url=EXCLUDED.base_url
+  THEN COALESCE(EXCLUDED.api_key_sealed,providers.api_key_sealed) ELSE EXCLUDED.api_key_sealed END,updated_at=now()
  WHERE providers.engine_kind='' OR (providers.type=EXCLUDED.type AND providers.base_url=EXCLUDED.base_url)`, name, typ, baseURL, sealed)
 	if e==nil && tag.RowsAffected()==0 {return ErrInUse}
 	return e

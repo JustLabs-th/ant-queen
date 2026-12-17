@@ -78,7 +78,7 @@ func engineInventory(ctx context.Context) ([]infrastructure.NodeRecord,error) {
 	if resp.StatusCode!=200 {return nil,errors.New("infrastructure inventory unavailable")}
 	b,err:=io.ReadAll(io.LimitReader(resp.Body,1<<20+1))
 	var view infrastructure.NodeRegistryView
-	if err!=nil || len(b)>1<<20 || json.Unmarshal(b,&view)!=nil || len(view.Nodes)>64 {
+	if err!=nil || len(b)>1<<20 || json.Unmarshal(b,&view)!=nil || view.Nodes==nil || len(view.Nodes)>64 {
 		return nil,errors.New("invalid infrastructure inventory")
 	}
 	return view.Nodes,nil
@@ -121,20 +121,35 @@ func currentEngine(p store.EngineProvider,nodes []infrastructure.NodeRecord) (*u
 
 // Same engine-specific contracts as Fleet polling, with bounded read-only
 // requests. Probe the exact Authorization header the gateway will use.
-func observeEngine(ctx context.Context,kind string,u *url.URL,key string,client *http.Client) engineObservation {
-	v:=engineObservation{Engine:kind,Models:[]string{},ObservedAt:time.Now().UTC()}
-	ctx,cancel:=context.WithTimeout(ctx,12*time.Second);defer cancel()
-	a,err:=engines.New(kind,u,key,client)
-	if err!=nil {v.Error="unsupported engine";return v}
-	if a.Health(ctx)!=nil {v.Error="health probe failed; check server, port, TLS and credentials";return v}
-	v.Capabilities.Health=true
-	models,err:=a.Models(ctx)
-	if err!=nil {v.Error="model discovery failed; check API compatibility and credentials";return v}
-	v.Models=models
-	v.Capabilities.Discovery=true
-	v.Ready=true
-	if m,err:=a.Metrics(ctx);err==nil {v.Metrics=m;v.Capabilities.Observe(m)}
-	v.ObservedAt=time.Now().UTC()
+func observeEngine(ctx context.Context, kind string, u *url.URL, key string, client *http.Client) engineObservation {
+	v := engineObservation{Engine: engines.Name(kind), Models: []string{}, ObservedAt: time.Now().UTC()}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if key == config.UnauthenticatedEngineKey {
+		key = ""
+	}
+	adapter, err := engines.New(kind, u, key, client)
+	if err != nil {
+		v.Error = "unsupported engine"
+		return v
+	}
+	models, capabilities, err := engines.Discover(ctx, adapter)
+	v.Capabilities = capabilities
+	if err != nil {
+		if capabilities.Health {
+			v.Error = "model discovery failed; check API compatibility and credentials"
+		} else {
+			v.Error = "health probe failed; check server, port, TLS and credentials"
+		}
+		return v
+	}
+	v.Models = models
+	v.Ready = true
+	if metrics, err := adapter.Metrics(ctx); err == nil {
+		v.Metrics = metrics
+		v.Capabilities.Observe(metrics)
+	}
+	v.ObservedAt = time.Now().UTC()
 	return v
 }
 

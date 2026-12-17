@@ -120,6 +120,26 @@ func TestReplicaDiscoveryAndRouting(t *testing.T) {
 	}
 }
 
+func TestReplicaViewHidesUnusableObservations(t *testing.T) {
+	engine := testEngine(t, "qwen", func(http.ResponseWriter, *http.Request) {}, func() string {
+		return "vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n"
+	})
+	fleet := testFleet(t, engine.URL)
+	if view := fleet.Views()[0]; !view.Ready || !view.Capabilities.Idle || !view.Metrics.Idle() {
+		t.Fatalf("fresh observation missing: %+v", view)
+	}
+
+	now := time.Now()
+	for _, at := range []time.Time{{}, now.Add(-time.Minute), now.Add(time.Minute)} {
+		fleet.replicas[0].view.ObservedAt = at
+		view := fleet.Views()[0]
+		if view.Ready || view.Capabilities.Health || view.Capabilities.Metrics ||
+			view.Capabilities.Idle || view.Metrics.Running != nil || view.Metrics.Waiting != nil {
+			t.Errorf("invalid observation at %v was exposed: %+v", at, view)
+		}
+	}
+}
+
 func TestReplicaStreamDrain(t *testing.T) {
 	entered, finish := make(chan struct{}), make(chan struct{})
 	defer func() { select { case <-finish: default: close(finish) } }()
@@ -223,6 +243,43 @@ func TestReplicaLifecycleRequiresEngineIdle(t *testing.T) {
 	}
 }
 
+func TestReplicaCallerCancellationBeforeHeadersKeepsReadiness(t *testing.T) {
+	started := make(chan struct{})
+	engine := testEngine(t, "qwen", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
+		close(started)
+		<-r.Context().Done()
+	}, nil)
+	fleet := testFleet(t, engine.URL)
+	action(t, fleet, "r0", "resume", 200)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"model":"qwen"}`))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fleet.Route(httptest.NewRecorder(), req, "pool")
+	}()
+	select {
+	case <-started:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal("request did not reach the engine")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("route did not return after cancellation")
+	}
+	if got := fleet.Views()[0]; !got.Ready || got.InFlight != 0 {
+		t.Fatalf("caller cancellation changed replica availability: %+v", got)
+	}
+}
+
 func TestReplicaCredentialsAndValidation(t *testing.T) {
 	s := testEngine(t, "qwen", func(http.ResponseWriter, *http.Request) {}, nil)
 	f := testFleet(t, s.URL)
@@ -321,6 +378,9 @@ func TestMultiEngineFleet(t *testing.T) {
 		w:=httptest.NewRecorder()
 		f.Route(w,httptest.NewRequest("POST","/",strings.NewReader(`{"model":"qwen"}`)),"pool")
 		if w.Code!=200 || w.Body.String()!=kind { t.Fatalf("wrong route: %d %s",w.Code,w.Body.String()) }
+	}
+	if generic := f.Views()[4]; generic.CanStop || generic.CanRestart {
+		t.Fatalf("generic engine advertises unsupported managed stop or restart: %+v", generic)
 	}
 	// A generic engine with vLLM-shaped metrics still cannot authorize stop.
 	action(t,f,"r4","drain",200)

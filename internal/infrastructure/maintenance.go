@@ -124,7 +124,7 @@ func (f *Fleet) maintenanceAlternates(r *replica,models []string,now time.Time) 
 		count:=0
 		for _,other:=range f.replicas {
 			if other==r || other.view.Node==r.view.Node || other.view.Pool!=r.view.Pool ||
-				!f.available(other,now) || !exactModel(other.view.Models,model) {continue}
+				!f.cordonAlternate(other,model,now) {continue}
 			count++
 		}
 		if count<f.minimumReady() {return "insufficient available matching replicas on other nodes"}

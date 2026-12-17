@@ -427,7 +427,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		if p.Type == "anthropic" {
 			req.Header.Set("x-api-key", p.APIKey)
 			req.Header.Set("anthropic-version", "2023-06-01")
-		} else {
+		} else if !p.Unauthenticated {
 			req.Header.Set("Authorization", "Bearer "+p.APIKey)
 		}
 		resp, e = g.Client.Do(req)

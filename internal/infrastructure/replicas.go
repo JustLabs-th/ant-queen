@@ -228,10 +228,11 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		if err != nil { return nil, err }
 		// Fail closed after a restart. An operator must explicitly resume an
 		// existing engine or start a managed one before it accepts requests.
+		canStop := spec.Stop != "" && engines.HasMetricContract(adapter.Name())
 		f.replicas = append(f.replicas, &replica{
 			spec: spec, node: n, origin: u, key: key, adapter:adapter, profile:profile, definition:deploymentDefinition(c,n,spec),
 			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
-				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: spec.Stop != "", CanRestart: spec.Start != "" && spec.Stop != "", ManagedProfile:profile, Origin:u.String(), BenchmarkModel:benchmarkModel},
+				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: canStop, CanRestart: spec.Start != "" && canStop, ManagedProfile:profile, Origin:u.String(), BenchmarkModel:benchmarkModel},
 		})
 	}
 	if err := f.loadDeployments(); err != nil { return nil, err }
@@ -244,20 +245,21 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 const freshness = 20 * time.Second
 
 func ready(v ReplicaView, now time.Time) bool {
-	return v.Ready && !v.ObservedAt.IsZero() && now.Sub(v.ObservedAt) <= freshness
+	return v.Ready && freshAt(v.ObservedAt, now, freshness)
 }
 
 func (f *Fleet) Views() []ReplicaView {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := time.Now()
 	out := make([]ReplicaView, 0, len(f.replicas))
 	for _, r := range f.replicas {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
 		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r)
-		v.Ready = ready(v, time.Now())
-		if v.ObservedAt.IsZero() || time.Since(v.ObservedAt) > freshness {
+		v.Ready = ready(v, now)
+		if !freshAt(v.ObservedAt, now, freshness) {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
 		}
 		v.Models = append([]string{}, v.Models...)
@@ -274,17 +276,15 @@ func (f *Fleet) poll(ctx context.Context, r *replica) {
 		return
 	}
 	f.mu.Unlock()
-	models := []string{}
-	caps := engines.Capabilities{}
 	metrics := engines.Metrics{}
 	// A single bounded probe cycle, not three unbounded calls.
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	if r.adapter.Health(ctx) == nil {
-		caps.Health = true
-		if ids, err := r.adapter.Models(ctx); err == nil {
-			models, caps.Discovery = ids, true
-		}
+	models, caps, err := engines.Discover(ctx, r.adapter)
+	if err != nil {
+		models = []string{}
+	}
+	if caps.Health {
 		if m, err := r.adapter.Metrics(ctx); err == nil {
 			metrics = m
 			caps.Observe(m)
@@ -422,8 +422,12 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			recordOutcome(0,req.Context().Err()!=nil)
-			f.unhealthy(r)
+			callerEnded := req.Context().Err() != nil
+			recordOutcome(0, callerEnded)
+			// A caller that went away says nothing about the replica's health.
+			if !callerEnded {
+				f.unhealthy(r)
+			}
 			// A connection error may have executed inference. Queen does not retry
 			// HTTP 500; returning a retryable 502 here could duplicate generation.
 			http.Error(w, "replica transport failed", 500)

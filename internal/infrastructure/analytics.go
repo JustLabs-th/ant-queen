@@ -135,7 +135,9 @@ func (a *Analytics) load() error {
 	b,err:=io.ReadAll(io.LimitReader(f,historyFileLimit+1))
 	if err!=nil || len(b)>historyFileLimit { return errors.New("history read failed or exceeds limit") }
 	var disk map[string][]Point
-	if json.Unmarshal(b,&disk)!=nil { return errors.New("invalid history file") }
+	if json.Unmarshal(b, &disk) != nil || disk == nil {
+		return errors.New("invalid history file")
+	}
 	now:=time.Now().UTC()
 	for k,v:=range disk {
 		if _,ok:=a.series[k]; !ok { continue }

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"ant-queen/internal/config"
 	"ant-queen/internal/infrastructure"
 )
 
@@ -55,6 +56,54 @@ func TestEngineObservationExactReadOnlyContract(t *testing.T) {
 	u,_=infrastructure.Origin(redirect.URL)
 	v=observeEngine(context.Background(),"vllm",u,"fixture-key",infrastructure.Client(4e9))
 	if v.Ready || v.Capabilities.Health || !strings.Contains(v.Error,"health") {t.Fatal("redirect accepted")}
+}
+
+func TestUnauthenticatedEngineObservation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, "unexpected authorization header", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"local-model"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	origin, err := infrastructure.Origin(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view := observeEngine(context.Background(), "openai", origin, config.UnauthenticatedEngineKey, server.Client()); !view.Ready {
+		t.Fatalf("unauthenticated engine probe failed: %+v", view)
+	}
+}
+
+func TestEngineInventoryRequiresNodeList(t *testing.T) {
+	for _, tc := range []struct {
+		payload string
+		wantError bool
+	}{
+		{payload: "null", wantError: true},
+		{payload: `{"enabled":true,"nodes":null}`, wantError: true},
+		{payload: `{"enabled":true,"nodes":[]}`},
+	} {
+		t.Run(tc.payload, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.payload))
+			}))
+			defer server.Close()
+			t.Setenv("QUEEN_INFRASTRUCTURE_URL", server.URL)
+			t.Setenv("QUEEN_INFRASTRUCTURE_TOKEN", strings.Repeat("t", 32))
+			if _, err := engineInventory(context.Background()); (err != nil) != tc.wantError {
+				t.Fatalf("inventory returned %v, want error=%v", err, tc.wantError)
+			}
+		})
+	}
 }
 
 func TestDirectOnboardingRejectsFleetOrigins(t *testing.T) {

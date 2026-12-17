@@ -52,6 +52,19 @@ type Adapter interface {
 	Metrics(context.Context) (Metrics, error)
 }
 
+// Discover checks engine health before requesting its model catalog. Capabilities
+// record which steps succeeded, even when the engine cannot serve models yet.
+func Discover(ctx context.Context, adapter Adapter) ([]string, Capabilities, error) {
+	var capabilities Capabilities
+	if err := adapter.Health(ctx); err != nil {
+		return nil, capabilities, err
+	}
+	capabilities.Health = true
+	models, err := adapter.Models(ctx)
+	capabilities.Discovery = err == nil
+	return models, capabilities, err
+}
+
 type Descriptor struct {
 	Name string `json:"name"`
 	Protocol string `json:"protocol"`
@@ -82,10 +95,14 @@ func Valid(kind string) bool {
 	return ok
 }
 
+func HasMetricContract(kind string) bool {
+	return registry[Name(kind)].running != ""
+}
+
 func Registry() []Descriptor {
 	out := make([]Descriptor, 0, len(registry))
-	for kind, spec := range registry {
-		out = append(out, Descriptor{Name:kind, Protocol:"openai", MetricContract:spec.running != ""})
+	for kind := range registry {
+		out = append(out, Descriptor{Name:kind, Protocol:"openai", MetricContract:HasMetricContract(kind)})
 	}
 	sort.Slice(out, func(i,j int) bool { return out[i].Name < out[j].Name })
 	return out

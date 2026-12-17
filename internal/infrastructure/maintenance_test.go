@@ -192,3 +192,13 @@ func TestMaintenanceModelMismatchAndAuthorization(t *testing.T) {
 	waitMaintenance(t,f,"cancelled",false)
 	if f.Views()[0].State!="drained" {t.Fatal("cancelled verification resumed")}
 }
+
+// An alternate the scheduler would not use (unknown KV gauge under a KV limit) cannot justify draining the target.
+func TestMaintenanceAlternatesMustBeSchedulable(t *testing.T) {
+	f:=maintenanceFixture(t)
+	capability:=WorkloadCapability{Model:"model",MaxRequestBytes:512,MaxOutputTokens:64,ContextTokens:4096}
+	f.initScheduling(Config{SchedulingPolicies:map[string]SchedulingPolicy{"pool":{
+		Tuning:SchedulingTuning{QueueLimit:4,WaitMS:100,InteractiveBytes:512,InteractiveOutput:32},
+		Replicas:map[string]WorkloadCapability{"r0":capability,"r1":capability},MaxKVRatio:.9}}})
+	if _,status,err:=f.CreateMaintenance(maintenancePlan("r0"));status!=409 || err==nil {t.Fatalf("unschedulable alternate accepted: %d %v",status,err)}
+}

@@ -64,9 +64,29 @@ func TestRegistryAuthenticatedProbe(t *testing.T) {
 }
 
 func TestLlamaMultipleModelsRejected(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){ fmt.Fprint(w,`{"data":[{"id":"a"},{"id":"b"}]}`) }))
-	defer s.Close()
-	u,_:=url.Parse(s.URL)
-	a,_:=New("llama.cpp",u,"",s.Client())
-	if _,err:=a.Models(context.Background()); err==nil { t.Fatal("router mode not supported") }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"a"},{"id":"b"}]}`)
+		case "/metrics":
+			fmt.Fprint(w, "llamacpp:requests_processing 0\nllamacpp:requests_deferred 0\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	origin, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := New("llama.cpp", origin, "", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.Models(context.Background()); err == nil {
+		t.Fatal("router mode not supported")
+	}
+	if metrics, err := adapter.Metrics(context.Background()); err == nil || metrics.IdleKnown() {
+		t.Fatal("multiple-model engine must not report idle gauges")
+	}
 }

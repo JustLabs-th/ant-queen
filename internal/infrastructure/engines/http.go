@@ -55,6 +55,12 @@ func (a *httpAdapter) Models(ctx context.Context) ([]string, error) {
 
 func (a *httpAdapter) Metrics(ctx context.Context) (Metrics, error) {
 	if a.contract.running == "" { return Metrics{}, errors.New("no verified metric contract") }
+	// Lifecycle checks can call Metrics without a preceding discovery probe.
+	if a.contract.singleModel {
+		if _, err := a.Models(ctx); err != nil {
+			return Metrics{}, err
+		}
+	}
 	b, err := a.get(ctx, "/metrics", 2<<20)
 	if err != nil { return Metrics{}, err }
 	return Parse(a.kind, string(b))

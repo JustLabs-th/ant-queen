@@ -87,10 +87,15 @@ type Auth struct {
 	// is published only on loopback, never for a server others can reach.
 	InsecureAllowRemote bool `yaml:"insecure_allow_remote" json:"insecure_allow_remote"`
 }
+// UnauthenticatedEngineKey is the saved credential marker for registered engines without authentication.
+const UnauthenticatedEngineKey = "none"
+
 type Provider struct {
 	Type    string `yaml:"type" json:"type"`
 	BaseURL string `yaml:"base_url" json:"base_url"`
 	APIKey  string `yaml:"api_key" json:"api_key"`
+	// Set by the provider store for registered engines only.
+	Unauthenticated bool `yaml:"-" json:"-"`
 }
 type Model struct {
 	// Operator-declared deployment metadata, not model discovery or enforcement.
@@ -368,8 +373,10 @@ func ValidateModel(name string, m Model, providers map[string]Provider) error {
 	if m.Model == "" || m.MaxInputTokens < 1 || m.MaxOutputTokens < 1 || m.InputUSDPerMillion < 0 || m.OutputUSDPerMillion < 0 || math.IsNaN(m.InputUSDPerMillion) || math.IsNaN(m.OutputUSDPerMillion) || math.IsInf(m.InputUSDPerMillion, 0) || math.IsInf(m.OutputUSDPerMillion, 0) || m.MaxInputTokens > 10000000 || m.MaxOutputTokens > 1000000 || m.InputUSDPerMillion > 1000000 || m.OutputUSDPerMillion > 1000000 {
 		return fmt.Errorf("invalid model %s", name)
 	}
+	if m.ContextWindowTokens > 0 && m.MaxInputTokens+m.MaxOutputTokens > m.ContextWindowTokens {
+		return fmt.Errorf("max_input_tokens + max_output_tokens must not exceed context_window_tokens for %s", name)
+	}
 	if m.ContextWindowTokens < 0 || m.ContextWindowTokens > 11000000 ||
-		(m.ContextWindowTokens > 0 && m.MaxInputTokens + m.MaxOutputTokens > m.ContextWindowTokens) ||
 		len(m.Quantization) > 64 || strings.TrimSpace(m.Quantization) != m.Quantization ||
 		strings.IndexFunc(m.Quantization, func(r rune) bool {return !unicode.IsPrint(r)}) >= 0 {
 		return fmt.Errorf("invalid operator-declared model metadata for %s", name)

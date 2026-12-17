@@ -43,6 +43,42 @@ func TestEngineManagementStore(t *testing.T) {
 	if err:=s.DeleteUIProvider(ctx,p.Name);err!=nil {t.Fatal(err)}
 }
 
+func TestRegisteredUnauthenticatedEngineInference(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "" {
+			http.Error(w, "unexpected engine request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chat_local","choices":[{"message":{"role":"assistant","content":"local answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`))
+	}))
+	defer engine.Close()
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	s := f.rt.Store
+	engineProvider := store.EngineProvider{Name: "local-engine", Kind: "openai", Node: "gpu", BaseURL: engine.URL + "/v1"}
+	if err := s.CreateEngineProvider(ctx, engineProvider, config.UnauthenticatedEngineKey); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := s.EngineProviderCredential(ctx, engineProvider.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddDiscoveredModel(ctx, "local-model", config.Model{
+		Provider: engineProvider.Name, Model: "upstream-model", MaxInputTokens: 4096, MaxOutputTokens: 512,
+	}, saved); err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := s.CreateKey(ctx, store.Key{Name: "local-client", Models: []string{"local-model"}, RPM: 10, Concurrency: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ := f.call("POST", "/v1/chat/completions", key, chat("local-model", false), false)
+	if status != http.StatusOK || !strings.Contains(string(body), "local answer") {
+		t.Fatalf("inference returned %d: %s", status, body)
+	}
+}
+
 func TestEngineManagementWizardAPI(t *testing.T) {
 	// Serve only on a local non-loopback interface, satisfying production address
 	// validation without external network or inference.

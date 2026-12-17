@@ -80,6 +80,54 @@ func TestCordonModelCoverageAndAuthorization(t *testing.T) {
 	}
 }
 
+func TestCordonRespectsPoolAdmissionDependencies(t *testing.T) {
+	engine := func(http.ResponseWriter, *http.Request) {}
+	first := testEngine(t, "model", engine, nil)
+	second := testEngine(t, "model", engine, nil)
+	fleet := testFleet(t, first.URL, second.URL)
+	fleet.cluster = &ClusterConfig{}
+	fleet.policies["pool"] = RoutingPolicy{Strategy: WeightedRouting, MaxInFlight: 1}
+	action(t, fleet, "r0", "resume", 200)
+	action(t, fleet, "r1", "resume", 200)
+
+	admitted := fleet.admit("pool", "model")
+	if admitted == nil {
+		t.Fatal("expected an admission")
+	}
+	for _, node := range fleet.Topology().Nodes {
+		if node.Available != 0 {
+			t.Fatalf("saturated pool still advertised as accepting: %+v", node)
+		}
+	}
+	if status, err := fleet.NodeAction("r0", "cordon"); status != 409 || err == nil ||
+		!strings.Contains(err.Error(), "pool admission capacity") {
+		t.Fatalf("cordon with saturated pool returned %d, %v", status, err)
+	}
+	fleet.release(admitted)
+
+	fleet.scheduler["pool"] = &schedulingPool{
+		policy: SchedulingPolicy{TokenAdmission: &TokenAdmissionConfig{ReferenceReplica: "r0"}},
+	}
+	if status, err := fleet.NodeAction("r0", "cordon"); status != 409 || err == nil ||
+		!strings.Contains(err.Error(), "token-admission reference") {
+		t.Fatalf("cordon of token reference returned %d, %v", status, err)
+	}
+	if fleet.Views()[0].State != "active" {
+		t.Fatal("rejected cordon changed replica state")
+	}
+	fleet.scheduler["pool"] = &schedulingPool{
+		policy: SchedulingPolicy{Replicas: map[string]WorkloadCapability{"r0": {Model: "model"}}},
+	}
+	if status, err := fleet.NodeAction("r0", "cordon"); status != 409 || err == nil ||
+		!strings.Contains(err.Error(), "insufficient available matching replicas") {
+		t.Fatalf("cordon with alternate outside scheduling policy returned %d, %v", status, err)
+	}
+	delete(fleet.scheduler, "pool")
+	if status, err := fleet.NodeAction("r0", "cordon"); status != 200 || err != nil {
+		t.Fatalf("cordon with available alternate returned %d, %v", status, err)
+	}
+}
+
 func TestDiagnosticsParserAndCapacityConfig(t *testing.T) {
 	s:=ParseSample(Node{}, "DIAGNOSTICS\nkernel 6.17.0-nvidia\ndriver 580.0\nnet enp1s0 up 10000\nnet eth1 down -1\nnet invalid broken 12\nrdma mlx5_0\n",time.Now())
 	d:=s.Diagnostics
