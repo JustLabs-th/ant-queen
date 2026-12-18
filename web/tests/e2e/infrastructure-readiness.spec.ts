@@ -60,7 +60,7 @@ async function mockReadiness(page: Page, enabled = true) {
   return () => reads;
 }
 
-test("readiness evidence filters, exports, and manual checks never override blockers", async ({
+test("readiness reads on its own, filters by result, exports, and manual checks never override blockers", async ({
   page,
 }) => {
   const reads = await mockReadiness(page);
@@ -68,39 +68,34 @@ test("readiness evidence filters, exports, and manual checks never override bloc
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Production readiness", exact: true }).click();
   const panel = page.getByRole("region", { name: "Production readiness", exact: true });
-  await panel.getByRole("button", { name: "Open readiness center" }).click();
-  expect(reads()).toBe(0);
-  await panel.getByRole("button", { name: "Run readiness assessment" }).click();
   await expect(panel.getByRole("heading", { name: "Blocked", exact: true })).toBeVisible();
+  // It reads on its own (a development server runs the effect twice, a build once).
+  expect(reads()).toBeGreaterThan(0);
+  const first = reads();
   await expect(panel.getByText("No eligible exact-model replica", { exact: true })).toBeVisible();
-  await panel.getByLabel("Readiness check status", { exact: true }).selectOption("unknown");
+  await panel.getByRole("button", { name: /^Unknown/ }).click();
   await expect(panel.getByText("No eligible exact-model replica", { exact: true })).toHaveCount(0);
   const checkbox = panel.getByRole("checkbox").first();
   await checkbox.check();
-  await expect(panel.getByText("1 of 5 attested")).toBeVisible();
+  await expect(panel.getByText("1 of 5 done")).toBeVisible();
   await expect(panel.getByRole("heading", { name: "Blocked", exact: true })).toBeVisible();
   const downloading = page.waitForEvent("download");
-  await panel.getByRole("button", { name: "Export readiness report" }).click();
+  await page.getByRole("button", { name: "Export report" }).click();
   expect((await downloading).suggestedFilename()).toBe("queen-production-readiness.json");
-  await panel.getByRole("button", { name: "Refresh assessment" }).click();
-  await expect(panel.getByText("0 of 5 attested")).toBeVisible();
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect.poll(() => reads()).toBe(first + 1);
+  await expect(panel.getByText("0 of 5 done")).toBeVisible();
   await expect(checkbox).not.toBeChecked();
-  expect(reads()).toBe(2);
 });
 
-test("readiness remains accessible with a disabled collector and shows unknown", async ({
+test("readiness is available with a disabled collector and shows what is unknown", async ({
   page,
 }) => {
   await mockReadiness(page, false);
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Production readiness", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Infrastructure collector is not configured" }),
-  ).toBeVisible();
   const panel = page.getByRole("region", { name: "Production readiness", exact: true });
-  await panel.getByRole("button", { name: "Open readiness center" }).click();
-  await panel.getByRole("button", { name: "Run readiness assessment" }).click();
   await expect(panel.getByRole("heading", { name: "Needs review", exact: true })).toBeVisible();
   await expect(panel.getByText("No current model evidence.", { exact: true })).toBeVisible();
 });
