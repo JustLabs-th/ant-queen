@@ -15,6 +15,9 @@ const tone: Record<string, string> = {
 export function StatusPill({ state, label }: { state: string; label?: string }) {
   return <span className={`pill ${tone[state] ?? "mute"}`}>{label ?? sentence(state)}</span>;
 }
+/** A number with its unit, or a dash when the engine did not report it. */
+export const number = (value: number | null, unit = "") =>
+  value == null ? "—" : value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + unit;
 export const sentence = (s: string) => (s ? s[0].toUpperCase() + s.slice(1).replace(/_/g, " ") : s);
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
