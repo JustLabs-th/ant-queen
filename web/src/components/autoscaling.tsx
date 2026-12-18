@@ -52,8 +52,9 @@ export function AutoscalingPanel({ generation, owner }: { generation: number; ow
   return (
     <section className="panel" aria-label="Auto scaling and capacity">
       <PanelHeading
-        title="Auto scaling and capacity"
-        description="Adjust routing membership of dedicated warm replicas. No engine start, stop, provisioning or routing-limit changes. Original active replicas are never automatically drained."
+        title="Autoscaling"
+        description="Add or remove standby replicas from routing as load changes."
+        details="Adjust routing membership of dedicated warm replicas. No engine start, stop, provisioning or routing-limit changes. Original active replicas are never automatically drained."
       />
       <AutoscalingControls generation={generation} owner={owner} />
     </section>

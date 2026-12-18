@@ -73,8 +73,8 @@ export function ClusterPanel({ generation, owner }: { generation: number; owner:
   return (
     <section className="panel" aria-label="Cluster topology">
       <PanelHeading
-        title="Cluster topology and maintenance"
-        description="Check replica availability and drain nodes before maintenance."
+        title="Cluster"
+        description="Which machines serve which pools, and draining one before servicing it."
       />
       <ErrorNote error={error} />
       <ErrorNote error={actionError} />

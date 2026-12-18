@@ -67,8 +67,9 @@ export function ConfigurationManagementPanel({
   return (
     <section className="panel" aria-label="Infrastructure configuration">
       <PanelHeading
-        title="Infrastructure configuration"
-        description="Review and version safe live admission settings. Operator-managed origins, credentials, deployment membership and executable definitions remain read-only."
+        title="Configuration"
+        description="Version the live admission settings and roll back to an earlier version."
+        details="Review and version safe live admission settings. Operator-managed origins, credentials, deployment membership and executable definitions remain read-only."
       />
       <ConfigurationEditor generation={generation} owner={owner} onChange={onChange} />
     </section>

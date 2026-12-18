@@ -201,8 +201,9 @@ export function RoutingManagementPanel({
   return (
     <section className="panel" aria-label="Routing and capacity">
       <PanelHeading
-        title="Routing & capacity"
-        description="Weighted least in-flight is the default. Adaptive routing uses fresh comparable observations without sending extra generation requests. A preview is a snapshot, not a reservation."
+        title="Routing"
+        description="How requests are shared between the replicas of a pool, and a preview of where one would go."
+        details="Weighted least in-flight is the default. Adaptive routing uses fresh comparable observations without sending extra generation requests. A preview is a snapshot, not a reservation."
       />
       <ErrorNote error={error} />
       <div className="settings-body fill">

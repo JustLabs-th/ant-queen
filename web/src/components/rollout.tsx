@@ -93,8 +93,9 @@ export function RolloutPanel({ owner, generation }: { owner: boolean; generation
   return (
     <section className="panel" aria-label="Model canary rollout">
       <PanelHeading
-        title="Model canary rollout"
-        description="Test a verified, drained replica at 5%, 10%, 25% and 50% of matching requests. Preserve the baseline; promote to normal routing or safely drain the candidate. Strict qualification pools check the drained replica before starting 5% traffic."
+        title="Canary rollout"
+        description="Send 5%, 10%, 25% and then 50% of matching requests to a new replica before it takes over."
+        details="Test a verified, drained replica at 5%, 10%, 25% and 50% of matching requests. Preserve the baseline; promote to normal routing or safely drain the candidate. Strict qualification pools check the drained replica before starting 5% traffic."
       />
       <Rollout key={generation} owner={owner} />
     </section>

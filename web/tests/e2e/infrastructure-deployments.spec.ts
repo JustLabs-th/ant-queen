@@ -84,7 +84,7 @@ test("register a deployment profile, restart safely and create its pool provider
   expect(registered).toBe(false);
   await panel.getByRole("button", { name: "Register replica", exact: true }).click();
   await register.getByRole("button", { name: "Register", exact: true }).click();
-  await expect(panel.getByRole("heading", { name: "coding-gpu · coding" })).toBeVisible();
+  await expect(panel.getByRole("article", { name: "Replica coding-gpu" })).toBeVisible();
   await panel.getByRole("button", { name: "Restart", exact: true }).click();
   await page
     .getByRole("dialog", { name: "Restart coding-gpu?" })

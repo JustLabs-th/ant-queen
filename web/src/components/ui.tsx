@@ -41,11 +41,14 @@ export function ErrorNote({ error }: { error: string }) {
 export function PanelHeading({
   title,
   description,
+  details,
   children,
   level = 2,
 }: {
   title: string;
   description?: ReactNode;
+  /** What the section does and does not do, kept out of the way until asked for. */
+  details?: ReactNode;
   children?: ReactNode;
   level?: 2 | 3;
 }) {
@@ -55,6 +58,12 @@ export function PanelHeading({
       <div>
         <H>{title}</H>
         {description ? <p>{description}</p> : null}
+        {details ? (
+          <details className="fine-print">
+            <summary>What this does and does not do</summary>
+            <p>{details}</p>
+          </details>
+        ) : null}
       </div>
       {children ? <div className="actions">{children}</div> : null}
     </div>

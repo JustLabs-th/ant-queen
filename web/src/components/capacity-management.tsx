@@ -249,8 +249,9 @@ export function CapacityManagementPanel({
   return (
     <section className="panel" aria-label="Capacity benchmark">
       <PanelHeading
-        title="Capacity benchmark"
-        description="Measure bounded concurrent synthetic workloads on an opted-in idle replica. Results are advisory, not automatic routing changes. First streamed output is a TTFT proxy; prompt token counts come from engine usage."
+        title="Capacity tests"
+        description="Short synthetic tests that estimate how much load a replica can take."
+        details="Measure bounded concurrent synthetic workloads on an opted-in idle replica. Results are advisory, not automatic routing changes. First streamed output is a TTFT proxy; prompt token counts come from engine usage."
       />
       <ErrorNote error={error} />
       <div className="settings-body fill">

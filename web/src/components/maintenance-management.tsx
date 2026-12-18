@@ -204,8 +204,9 @@ export function MaintenancePanel({ generation, owner }: { generation: number; ow
   return (
     <section className="panel" aria-label="Maintenance and recovery">
       <PanelHeading
-        title="Maintenance & recovery"
-        description="Supervised rolling restart, one replica at a time. Each drain and restart requires Owner confirmation; no scheduled or automatic remediation."
+        title="Rolling restart"
+        description="Restart replicas one at a time. Each drain and restart needs an owner's confirmation."
+        details="Supervised rolling restart, one replica at a time. Each drain and restart requires Owner confirmation; no scheduled or automatic remediation."
       />
       <ErrorNote error={error} />
       <div className="settings-body fill">
@@ -363,11 +364,11 @@ export function MaintenancePanel({ generation, owner }: { generation: number; ow
                   {plan.replicas.length > 0 && (
                     <>
                       <h4>Restart order</h4>
-                      <ol>
+                      <ol className="order-list">
                         {plan.replicas.map((id, i) => (
                           <li key={id}>
+                            <span className="order-name">{id}</span>
                             <span className="actions">
-                              {id}
                               <button
                                 type="button"
                                 aria-label={"Move " + id + " up"}

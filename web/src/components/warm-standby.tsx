@@ -70,8 +70,9 @@ export function WarmStandbyPanel() {
   return (
     <section className="panel" aria-label="Warm standby inventory">
       <PanelHeading
-        title="Warm standby inventory"
-        description="Which drained replicas could take traffic now, and where each pool's load is heading. Read-only: nothing is resumed, drained or probed from here."
+        title="Warm standby"
+        description="Which standby replicas could take traffic now, and where each pool's load is heading."
+        details="Which drained replicas could take traffic now, and where each pool's load is heading. Read-only: nothing is resumed, drained or probed from here."
       />
       <ErrorNote error={error} />
       {pools && pools.length === 0 && <Empty title="No pools to report" />}

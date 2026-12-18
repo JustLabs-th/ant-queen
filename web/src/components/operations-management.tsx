@@ -138,8 +138,9 @@ export function OperationsPanel({ generation, owner }: { generation: number; own
   return (
     <section className="panel" aria-label="Infrastructure operations">
       <PanelHeading
-        title="Infrastructure operations"
-        description="Incident triage and passive routing telemetry. No automatic restart, drain, or policy change."
+        title="Operations"
+        description="Incidents and routing health."
+        details="Incident triage and passive routing telemetry. No automatic restart, drain, or policy change."
       />
       <ErrorNote error={error} />
       <div className="settings-body fill">

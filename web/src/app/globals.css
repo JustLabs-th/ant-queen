@@ -1337,6 +1337,107 @@ dialog.confirm h2 {
 .pools-page > .hint {
   margin: 0;
 }
+.fine-print {
+  margin-top: var(--space-2);
+}
+.fine-print summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.fine-print summary:hover {
+  color: var(--ink);
+}
+.fine-print p {
+  max-width: 72ch;
+  margin: var(--space-2) 0 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.pools-page .settings-body > h3:not(:first-child) {
+  margin-top: var(--space-2);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
+}
+.order-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 520px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: order;
+}
+.order-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  counter-increment: order;
+}
+.order-list li::before {
+  content: counter(order);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+.order-name {
+  flex: 1;
+  font-weight: 500;
+}
+.pools-page .settings-body h4 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.replica-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: var(--space-4);
+}
+/* Inside a managed-pool panel: blocks divided, one heading size, notices inset, no wrapped names */
+.pools-page .panel > .settings-body + .settings-body,
+.pools-page .panel > .settings-body + .table-scroll,
+.pools-page .panel > .table-scroll + .settings-body,
+.pools-page .panel > .table-scroll + .table-scroll,
+.pools-page .panel > .settings-body + .empty,
+.pools-page .panel > .notice + .settings-body {
+  border-top: 1px solid var(--line);
+}
+.pools-page .panel > .notice,
+.pools-page .panel > .error,
+.pools-page .panel > [role="alert"] {
+  margin: var(--space-4) var(--panel-inset) 0;
+}
+.pools-page .settings-body h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.pools-page .settings-body h3 + .hint,
+.pools-page .settings-body h3 + p {
+  margin-top: calc(var(--space-2) * -1);
+}
+.pools-page .settings-body p {
+  line-height: 1.5;
+}
+.pools-page .settings-body .hint {
+  max-width: 85ch;
+  font-size: 12.5px;
+}
+.pools-page td:first-child {
+  min-width: 140px;
+}
 .tabs {
   display: flex;
   flex-wrap: wrap;

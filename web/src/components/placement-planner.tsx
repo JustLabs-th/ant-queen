@@ -74,8 +74,9 @@ export function PlacementPlannerPanel({
   return (
     <section className="panel" aria-label="Model placement planner">
       <PanelHeading
-        title="Model placement planner"
-        description="Estimate memory and compare single-device placements without loading or deploying a model."
+        title="Plan placement"
+        description="Estimate the memory a model needs and compare the machines that could hold it. Nothing is loaded."
+        details="Estimate memory and compare single-device placements without loading or deploying a model."
       />
       <Planner key={generation} owner={owner} />
     </section>

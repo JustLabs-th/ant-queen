@@ -50,8 +50,9 @@ export function ActivationWizardPanel({
   return (
     <section className="panel" aria-label="Model activation wizard">
       <PanelHeading
-        title="Model activation wizard"
-        description="Start or verify an operator-managed, drained replica; enable routing only after exact model discovery and an isolated synthetic inference pass."
+        title="Activate a replica"
+        description="Bring a prepared replica into service after Queen has checked that it answers."
+        details="Start or verify an operator-managed, drained replica; enable routing only after exact model discovery and an isolated synthetic inference pass."
       />
       <ActivationWizard key={generation} owner={owner} />
     </section>

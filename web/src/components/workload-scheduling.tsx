@@ -122,8 +122,9 @@ export function WorkloadSchedulingPanel({
   return (
     <section className="panel" aria-label="Workload scheduling">
       <PanelHeading
-        title="Workload scheduling"
-        description="Route requests using operator-defined workload envelopes, live engine pressure and bounded priority queues."
+        title="Scheduling"
+        description="How requests are queued and prioritised when an engine is busy."
+        details="Route requests using operator-defined workload envelopes, live engine pressure and bounded priority queues."
       />
       <SchedulingControls key={generation} owner={owner} />
     </section>

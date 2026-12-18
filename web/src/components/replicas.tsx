@@ -1,7 +1,16 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { ConfirmDialog, Empty, ErrorNote, PanelHeading, StatusPill, number, sentence } from "./ui";
+import {
+  ConfirmDialog,
+  Empty,
+  ErrorNote,
+  Modal,
+  PanelHeading,
+  StatusPill,
+  number,
+  sentence,
+} from "./ui";
 import {
   EngineCapabilityStatus,
   engineCacheLabel,
@@ -234,12 +243,26 @@ export function ReplicaPanel({
     Array.from(
       new Set((replicas ?? []).filter((r) => r.pool === pool && r.ready).flatMap((r) => r.models)),
     );
+  const poolNameValid =
+    !!providerDraft &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(providerDraft.name) &&
+    pools.includes(providerDraft.pool);
   return (
     <section className="panel" aria-label="Model replicas">
       <PanelHeading
-        title="Model replicas"
-        description="Manage pool membership, readiness and engine lifecycle."
-      />
+        title="Replicas"
+        description="The running copies of a model in each pool, and the profiles that can add more."
+      >
+        {owner && pools.length > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setProviderDraft({ pool: pools[0], name: "" })}
+          >
+            Create pool provider
+          </button>
+        )}
+      </PanelHeading>
       <ErrorNote error={error} />
       <ErrorNote error={actionError} />
       {notice && (
@@ -247,21 +270,175 @@ export function ReplicaPanel({
           {notice}
         </p>
       )}
+
       <div className="settings-body fill">
-        <ErrorNote error={registryError} />
-        {registry.length > 0 && (
-          <p>
-            Engine adapters:{" "}
-            {registry
-              .map((e) => e.name + (e.metric_contract ? "" : " (health and discovery only)"))
-              .join(" · ")}
-          </p>
+        <h3>Replicas in pools</h3>
+        {!replicas && <p role="status">Loading model replicas…</p>}
+        {!error && replicas?.length === 0 && (
+          <Empty title="No replica pools configured">
+            Pools come from the infrastructure controller&apos;s configuration. A deployment profile
+            below adds a replica to one.
+          </Empty>
         )}
+        {replicas && replicas.length > 0 && (
+          <div className="replica-grid">
+            {replicas.map((r) => (
+              <article className="resource" key={r.id} aria-label={`Replica ${r.id}`}>
+                <header className="resource-head">
+                  <h3>{r.id}</h3>
+                  <span className="chip">{r.pool}</span>
+                  <StatusPill
+                    state={r.state === "active" ? (r.ready ? "online" : "degraded") : r.state}
+                    label={sentence(r.state)}
+                  />
+                </header>
+                <p className="hint">
+                  on {r.node} · {r.engine ?? "vllm"}
+                </p>
+                <dl className="facts compact">
+                  <div>
+                    <dt>Engine</dt>
+                    <dd>{r.ready ? "Ready" : "Not ready"}</dd>
+                  </div>
+                  <div>
+                    <dt>In flight</dt>
+                    <dd>{r.in_flight}</dd>
+                  </div>
+                  <div>
+                    <dt>Weight</dt>
+                    <dd>{r.weight ?? 1}</dd>
+                  </div>
+                  <div>
+                    <dt>Capacity</dt>
+                    <dd>{r.max_in_flight || "Unlimited"}</dd>
+                  </div>
+                </dl>
+                <p className="chips">
+                  {r.models.length ? (
+                    r.models.map((model) => (
+                      <span className="chip mono" key={model}>
+                        {model}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="hint">No model discovered yet</span>
+                  )}
+                  {r.benchmarking && <span className="chip">Benchmarking</span>}
+                  {r.activation_owned && <span className="chip">Activation wizard owns it</span>}
+                  {r.cordoned && <span className="chip">Machine cordoned</span>}
+                </p>
+                <EngineCapabilityStatus capabilities={r.capabilities} />
+                {r.metrics && (
+                  <p className="hint">
+                    Running {number(r.metrics.running_requests)} · waiting{" "}
+                    {number(r.metrics.waiting_requests)} · {engineCacheLabel(r.engine)}{" "}
+                    {number(
+                      r.metrics.kv_cache_ratio == null ? null : r.metrics.kv_cache_ratio * 100,
+                      "%",
+                    )}{" "}
+                    · generated tokens {number(r.metrics.generated_tokens_total)}
+                  </p>
+                )}
+                <ErrorNote error={r.error ?? ""} />
+                {owner && (
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={busy || r.activation_owned || r.state !== "active"}
+                      onClick={() => requestAction(r, "drain")}
+                    >
+                      Drain
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        busy ||
+                        r.activation_owned ||
+                        r.cordoned ||
+                        r.state !== "drained" ||
+                        (r.managed_profile && !r.ready)
+                      }
+                      onClick={() => requestAction(r, "resume")}
+                    >
+                      Resume
+                    </button>
+                    {r.benchmark_model && (
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          r.activation_owned ||
+                          r.state !== "active" ||
+                          !r.ready ||
+                          r.in_flight !== 0 ||
+                          r.capabilities?.idle_metrics !== true
+                        }
+                        onClick={() => requestAction(r, "benchmark")}
+                      >
+                        Benchmark ({r.benchmark_model})
+                      </button>
+                    )}
+                    {r.can_start && (
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          r.activation_owned ||
+                          r.cordoned ||
+                          !["drained", "stopped"].includes(r.state)
+                        }
+                        onClick={() => requestAction(r, "start")}
+                      >
+                        Start
+                      </button>
+                    )}
+                    {r.can_restart && (
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          r.activation_owned ||
+                          r.cordoned ||
+                          r.state !== "drained" ||
+                          r.in_flight !== 0 ||
+                          !r.capabilities?.idle_metrics
+                        }
+                        onClick={() => requestAction(r, "restart")}
+                      >
+                        Restart
+                      </button>
+                    )}
+                    {r.can_stop && (
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          r.activation_owned ||
+                          r.state !== "drained" ||
+                          r.in_flight !== 0 ||
+                          r.capabilities?.idle_metrics !== true
+                        }
+                        onClick={() => requestAction(r, "stop")}
+                      >
+                        Stop
+                      </button>
+                    )}
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="settings-body fill">
         <h3>Deployment profiles</h3>
         <p className="hint">
-          Profiles reserve dedicated Fleet endpoints and operator-configured launch scripts. No
-          arbitrary shell commands, package installs or container definitions can be submitted here.
+          Prepared launch settings for a machine. Registering one adds its replica to the pool as
+          drained; nothing starts by itself, and no shell command, package or container can be
+          submitted here.
         </p>
+        <ErrorNote error={registryError} />
         {deployments === undefined && (
           <p role="status" className="hint">
             Loading deployment profiles…
@@ -273,285 +450,124 @@ export function ReplicaPanel({
             work.
           </p>
         )}
-      </div>
-      {deployments?.profiles.length ? (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Profile</th>
-                <th>Endpoint</th>
-                <th>State</th>
+        {deployments?.profiles.length ? (
+          <div className="replica-grid">
+            {deployments.profiles.map((profile) => (
+              <article className="resource" key={profile.id} aria-label={`Profile ${profile.id}`}>
+                <header className="resource-head">
+                  <h3>{profile.id}</h3>
+                  <span className="chip">{profile.engine}</span>
+                  <StatusPill state={profile.state} label={sentence(profile.state)} />
+                </header>
+                <p className="mono alias-target">{profile.origin}</p>
+                <dl className="facts compact">
+                  <div>
+                    <dt>Machine</dt>
+                    <dd>{profile.node}</dd>
+                  </div>
+                  <div>
+                    <dt>Pool</dt>
+                    <dd>{profile.pool}</dd>
+                  </div>
+                  <div>
+                    <dt>Weight</dt>
+                    <dd>{profile.weight}</dd>
+                  </div>
+                  <div>
+                    <dt>Capacity</dt>
+                    <dd>{profile.max_in_flight || "Unlimited"}</dd>
+                  </div>
+                  <div>
+                    <dt>Start script</dt>
+                    <dd>{profile.can_start ? "Yes" : "No"}</dd>
+                  </div>
+                  <div>
+                    <dt>Managed stop</dt>
+                    <dd>{profile.can_stop ? "Configured" : "Unavailable"}</dd>
+                  </div>
+                </dl>
                 {owner && (
-                  <th>
-                    <span className="visually-hidden">Actions</span>
-                  </th>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {deployments.profiles.map((profile) => (
-                <tr key={profile.id}>
-                  <td>
-                    <strong>
-                      {profile.id} · {profile.engine}
-                    </strong>
-                    <small>
-                      {profile.node} · Pool {profile.pool}
-                    </small>
-                  </td>
-                  <td>
-                    <code className="mono">{profile.origin}</code>
-                    <small>
-                      Weight {profile.weight} · Capacity {profile.max_in_flight || "unlimited"} ·{" "}
-                      {profile.can_start ? "Start script" : "No start script"} ·{" "}
-                      {profile.can_stop ? "Managed stop configured" : "Managed stop unavailable"}
-                    </small>
-                  </td>
-                  <td>
-                    <StatusPill state={profile.state} label={sentence(profile.state)} />
-                  </td>
-                  {owner && (
-                    <td>
-                      <div className="actions end">
-                        <button
-                          type="button"
-                          disabled={busy || (profile.registered && !profile.can_remove)}
-                          onClick={() => requestDeployment(profile)}
-                        >
-                          {profile.registered ? "Unregister replica" : "Register replica"}
-                        </button>
-                      </div>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-      <div className="settings-body fill">
-        {owner && pools.length > 0 && (
-          <div>
-            <h3>Pool provider</h3>
-            <p className="hint">
-              Route through Fleet using a separate routing credential. Existing direct aliases are
-              never moved automatically.
-            </p>
-            {!providerDraft ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setProviderDraft({ pool: pools[0], name: "" })}
-              >
-                Create pool provider
-              </button>
-            ) : (
-              <form
-                className="stack"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void createPoolProvider();
-                }}
-              >
-                <fieldset className="form-pair" disabled={busy}>
-                  <label className="field">
-                    Pool
-                    <select
-                      value={providerDraft.pool}
-                      onChange={(e) => setProviderDraft({ ...providerDraft, pool: e.target.value })}
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={busy || (profile.registered && !profile.can_remove)}
+                      onClick={() => requestDeployment(profile)}
                     >
-                      {pools.map((pool) => (
-                        <option key={pool}>{pool}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    Pool provider name
-                    <input
-                      value={providerDraft.name}
-                      maxLength={64}
-                      onChange={(e) => setProviderDraft({ ...providerDraft, name: e.target.value })}
-                      required
-                    />
-                  </label>
-                </fieldset>
-                <p>
-                  Discovered model IDs: {modelIDs(providerDraft.pool).join(" · ") || "None yet"}
-                </p>
-                <div className="actions">
-                  <button
-                    type="submit"
-                    className="primary"
-                    disabled={
-                      busy ||
-                      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(providerDraft.name) ||
-                      !pools.includes(providerDraft.pool)
-                    }
-                  >
-                    Save pool provider
-                  </button>
-                  <button type="button" disabled={busy} onClick={() => setProviderDraft(null)}>
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-        {!replicas && <p role="status">Loading model replicas…</p>}
-        {!error && replicas?.length === 0 && <Empty title="No replica pools configured" />}
-      </div>
-      {replicas?.length ? (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Replica</th>
-                <th>State</th>
-                <th>Models and metrics</th>
-                {owner && (
-                  <th>
-                    <span className="visually-hidden">Actions</span>
-                  </th>
+                      {profile.registered ? "Unregister replica" : "Register replica"}
+                    </button>
+                  </div>
                 )}
-              </tr>
-            </thead>
-            <tbody>
-              {replicas.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    <h3>
-                      {r.id} · {r.pool}
-                    </h3>
-                    <small>
-                      {r.node} · {r.engine ?? "vllm"}
-                    </small>
-                    <small>
-                      Weight {r.weight ?? 1} · Capacity {r.max_in_flight || "unlimited"}
-                    </small>
-                  </td>
-                  <td>
-                    <StatusPill
-                      state={r.state === "active" ? (r.ready ? "online" : "degraded") : r.state}
-                      label={sentence(r.state)}
-                    />
-                    <small>
-                      {r.ready ? "Engine ready" : "Engine not ready"} · {r.in_flight} in flight
-                      {r.benchmarking && " · Benchmarking"}
-                      {r.activation_owned && " · Activation wizard owns lifecycle"}
-                      {r.cordoned && " · Node cordoned"}
-                    </small>
-                  </td>
-                  <td>
-                    <span>Models: {r.models.length ? r.models.join(", ") : "None discovered"}</span>
-                    <EngineCapabilityStatus capabilities={r.capabilities} />
-                    {r.metrics && (
-                      <small>
-                        Running: {number(r.metrics.running_requests)} · Waiting:{" "}
-                        {number(r.metrics.waiting_requests)} · {engineCacheLabel(r.engine)}:{" "}
-                        {number(
-                          r.metrics.kv_cache_ratio == null ? null : r.metrics.kv_cache_ratio * 100,
-                          "%",
-                        )}
-                        · Generated tokens: {number(r.metrics.generated_tokens_total)}
-                      </small>
-                    )}
-                    <ErrorNote error={r.error ?? ""} />
-                  </td>
-                  {owner && (
-                    <td>
-                      <div className="actions">
-                        <button
-                          type="button"
-                          disabled={busy || r.activation_owned || r.state !== "active"}
-                          onClick={() => requestAction(r, "drain")}
-                        >
-                          Drain
-                        </button>
-                        <button
-                          type="button"
-                          disabled={
-                            busy ||
-                            r.activation_owned ||
-                            r.cordoned ||
-                            r.state !== "drained" ||
-                            (r.managed_profile && !r.ready)
-                          }
-                          onClick={() => requestAction(r, "resume")}
-                        >
-                          Resume
-                        </button>
-                        {r.benchmark_model && (
-                          <button
-                            type="button"
-                            disabled={
-                              busy ||
-                              r.activation_owned ||
-                              r.state !== "active" ||
-                              !r.ready ||
-                              r.in_flight !== 0 ||
-                              r.capabilities?.idle_metrics !== true
-                            }
-                            onClick={() => requestAction(r, "benchmark")}
-                          >
-                            Benchmark ({r.benchmark_model})
-                          </button>
-                        )}
-                        {r.can_start && (
-                          <button
-                            type="button"
-                            disabled={
-                              busy ||
-                              r.activation_owned ||
-                              r.cordoned ||
-                              !["drained", "stopped"].includes(r.state)
-                            }
-                            onClick={() => requestAction(r, "start")}
-                          >
-                            Start
-                          </button>
-                        )}
-                        {r.can_restart && (
-                          <button
-                            type="button"
-                            disabled={
-                              busy ||
-                              r.activation_owned ||
-                              r.cordoned ||
-                              r.state !== "drained" ||
-                              r.in_flight !== 0 ||
-                              !r.capabilities?.idle_metrics
-                            }
-                            onClick={() => requestAction(r, "restart")}
-                          >
-                            Restart
-                          </button>
-                        )}
-                        {r.can_stop && (
-                          <button
-                            type="button"
-                            disabled={
-                              busy ||
-                              r.activation_owned ||
-                              r.state !== "drained" ||
-                              r.in_flight !== 0 ||
-                              r.capabilities?.idle_metrics !== true
-                            }
-                            onClick={() => requestAction(r, "stop")}
-                          >
-                            Stop
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
+              </article>
+            ))}
+          </div>
+        ) : null}
+        {registry.length > 0 && (
+          <p className="hint">
+            Engine adapters:{" "}
+            {registry
+              .map((e) => e.name + (e.metric_contract ? "" : " (health and discovery only)"))
+              .join(" · ")}
+          </p>
+        )}
+      </div>
+
+      {providerDraft && owner && (
+        <Modal
+          title="Create pool provider"
+          description="Route through Fleet using a separate routing credential. Existing direct aliases are never moved automatically."
+          busy={busy}
+          onClose={() => setProviderDraft(null)}
+          footer={
+            <>
+              <button type="button" disabled={busy} onClick={() => setProviderDraft(null)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="pool-provider-form"
+                className="primary"
+                disabled={busy || !poolNameValid}
+              >
+                Save pool provider
+              </button>
+            </>
+          }
+        >
+          <ErrorNote error={actionError} />
+          <form
+            id="pool-provider-form"
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createPoolProvider();
+            }}
+          >
+            <fieldset className="form-pair" disabled={busy}>
+              <label className="field">
+                Pool
+                <select
+                  value={providerDraft.pool}
+                  onChange={(e) => setProviderDraft({ ...providerDraft, pool: e.target.value })}
+                >
+                  {pools.map((pool) => (
+                    <option key={pool}>{pool}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Pool provider name
+                <input
+                  value={providerDraft.name}
+                  maxLength={64}
+                  onChange={(e) => setProviderDraft({ ...providerDraft, name: e.target.value })}
+                  required
+                />
+              </label>
+            </fieldset>
+            <p>Discovered model IDs: {modelIDs(providerDraft.pool).join(" · ") || "None yet"}</p>
+          </form>
+        </Modal>
+      )}
       {confirmation && (
         <ConfirmDialog
           title={confirmation.title}
