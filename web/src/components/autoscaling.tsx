@@ -49,18 +49,13 @@ const fields: { key: keyof Plan; label: string }[] = [
 ];
 
 export function AutoscalingPanel({ generation, owner }: { generation: number; owner: boolean }) {
-  const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Auto scaling and capacity">
       <PanelHeading
         title="Auto scaling and capacity"
         description="Adjust routing membership of dedicated warm replicas. No engine start, stop, provisioning or routing-limit changes. Original active replicas are never automatically drained."
-      >
-        <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close autoscaling" : "Open autoscaling"}
-        </button>
-      </PanelHeading>
-      {open && <AutoscalingControls generation={generation} owner={owner} />}
+      />
+      <AutoscalingControls generation={generation} owner={owner} />
     </section>
   );
 }

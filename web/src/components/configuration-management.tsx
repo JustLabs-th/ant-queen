@@ -64,18 +64,13 @@ export function ConfigurationManagementPanel({
   owner: boolean;
   onChange: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Infrastructure configuration">
       <PanelHeading
         title="Infrastructure configuration"
         description="Review and version safe live admission settings. Operator-managed origins, credentials, deployment membership and executable definitions remain read-only."
-      >
-        <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close configuration manager" : "Open configuration manager"}
-        </button>
-      </PanelHeading>
-      {open && <ConfigurationEditor generation={generation} owner={owner} onChange={onChange} />}
+      />
+      <ConfigurationEditor generation={generation} owner={owner} onChange={onChange} />
     </section>
   );
 }

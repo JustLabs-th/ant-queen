@@ -71,18 +71,13 @@ export function PlacementPlannerPanel({
   generation: number;
   owner: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Model placement planner">
       <PanelHeading
         title="Model placement planner"
         description="Estimate memory and compare single-device placements without loading or deploying a model."
-      >
-        <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close placement planner" : "Open placement planner"}
-        </button>
-      </PanelHeading>
-      {open && <Planner key={generation} owner={owner} />}
+      />
+      <Planner key={generation} owner={owner} />
     </section>
   );
 }

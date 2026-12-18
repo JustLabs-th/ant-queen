@@ -118,7 +118,6 @@ for (const available of [true, false]) {
       await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
       await page.getByRole("link", { name: "Deploy a model", exact: true }).click();
       const panel = page.getByRole("region", { name: "Model placement planner" });
-      await panel.getByRole("button", { name: "Open placement planner" }).click();
       await panel
         .getByRole("combobox", { name: "Catalog alias", exact: true })
         .selectOption("coder");
@@ -265,7 +264,6 @@ for (const owner of [true, false]) {
       await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
       await page.getByRole("link", { name: "Deploy a model", exact: true }).click();
       const panel = page.getByRole("region", { name: "Model placement planner" });
-      await panel.getByRole("button", { name: "Open placement planner" }).click();
       await panel
         .getByRole("combobox", { name: "Catalog alias", exact: true })
         .selectOption("coder");

@@ -47,18 +47,13 @@ export function ActivationWizardPanel({
   owner: boolean;
   generation: number;
 }) {
-  const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Model activation wizard">
       <PanelHeading
         title="Model activation wizard"
         description="Start or verify an operator-managed, drained replica; enable routing only after exact model discovery and an isolated synthetic inference pass."
-      >
-        <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close activation wizard" : "Open activation wizard"}
-        </button>
-      </PanelHeading>
-      {open && <ActivationWizard key={generation} owner={owner} />}
+      />
+      <ActivationWizard key={generation} owner={owner} />
     </section>
   );
 }

@@ -119,18 +119,13 @@ export function WorkloadSchedulingPanel({
   generation: number;
   owner: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Workload scheduling">
       <PanelHeading
         title="Workload scheduling"
         description="Route requests using operator-defined workload envelopes, live engine pressure and bounded priority queues."
-      >
-        <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close workload scheduling" : "Open workload scheduling"}
-        </button>
-      </PanelHeading>
-      {open && <SchedulingControls key={generation} owner={owner} />}
+      />
+      <SchedulingControls key={generation} owner={owner} />
     </section>
   );
 }

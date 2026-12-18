@@ -119,7 +119,6 @@ for (const owner of [true, false]) {
       await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
       await page.getByRole("link", { name: "Deploy a model", exact: true }).click();
       const panel = page.getByRole("region", { name: "Model canary rollout" });
-      await panel.getByRole("button", { name: "Open canary rollout" }).click();
       await panel.getByRole("combobox", { name: "Canary profile" }).selectOption("coding-gpu");
       const review = panel.getByRole("region", { name: "Canary review" });
       const start = review.getByRole("button", { name: "Start 5% canary" });

@@ -121,7 +121,6 @@ for (const owner of [true, false]) {
       await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
       await page.getByRole("link", { name: "Deploy a model", exact: true }).click();
       const panel = page.getByRole("region", { name: "Model activation wizard" });
-      await panel.getByRole("button", { name: "Open activation wizard" }).click();
       await panel
         .getByRole("combobox", { name: "Activation profile", exact: true })
         .selectOption("coding-gpu");

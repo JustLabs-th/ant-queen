@@ -90,18 +90,13 @@ const fields: { key: keyof Plan; label: string; min: number; max: number; step: 
 const metric = (v?: number) => (v === undefined ? "—" : v.toFixed(2));
 
 export function RolloutPanel({ owner, generation }: { owner: boolean; generation: number }) {
-  const [open, setOpen] = useState(false);
   return (
     <section className="panel" aria-label="Model canary rollout">
       <PanelHeading
         title="Model canary rollout"
         description="Test a verified, drained replica at 5%, 10%, 25% and 50% of matching requests. Preserve the baseline; promote to normal routing or safely drain the candidate. Strict qualification pools check the drained replica before starting 5% traffic."
-      >
-        <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close canary rollout" : "Open canary rollout"}
-        </button>
-      </PanelHeading>
-      {open && <Rollout key={generation} owner={owner} />}
+      />
+      <Rollout key={generation} owner={owner} />
     </section>
   );
 }
