@@ -6,54 +6,11 @@ import { EngineManagementPanel } from "./engine-management";
 import { HardwareArt } from "./hardware-art";
 import { NodeEditor, RemoveNodeDialog, kindLabel, type NodeRecord } from "./node-editor";
 import { NodeCard, detectedKind, hardwareName, quickReadings, type Machine } from "./node-card";
-import { useNodeRegistry } from "./node-registry";
+import { useMachines } from "./machines-data";
 import { PageActions } from "./page-actions";
-import { memory, useNodeTelemetry, type NodeSample } from "./node-telemetry";
+import { memory, type NodeSample } from "./node-telemetry";
 import { engineCacheLabel } from "./engine-capabilities";
 import { Empty, ErrorNote, PanelHeading, StatusPill, number } from "./ui";
-
-type EngineRef = { name: string; engine: string };
-
-/** Registered engines grouped by the machine they run on, for the engine chips on each card. */
-function useEnginesByNode(generation: number) {
-  const [byNode, setByNode] = useState<Record<string, EngineRef[]>>({});
-  useEffect(() => {
-    const c = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function refresh() {
-      try {
-        const view = await api<{ engines: (EngineRef & { node: string })[] }>(
-          "/infrastructure/engine-providers",
-          { signal: c.signal },
-        );
-        if (c.signal.aborted || !Array.isArray(view?.engines)) return;
-        const grouped: Record<string, EngineRef[]> = {};
-        for (const e of view.engines)
-          (grouped[e.node] ??= []).push({ name: e.name, engine: e.engine });
-        setByNode(grouped);
-      } catch {
-        // The engine panel on the machine's own page reports inventory errors; cards just show none.
-      }
-      if (!c.signal.aborted) timer = setTimeout(refresh, 10000);
-    }
-    void refresh();
-    return () => {
-      c.abort();
-      clearTimeout(timer);
-    };
-  }, [generation]);
-  return byNode;
-}
-
-const toMachine = (r: NodeRecord): Machine => ({
-  id: r.id,
-  kind: r.kind,
-  host: r.host,
-  port: r.port,
-  user: r.user,
-  cluster: r.cluster,
-  source: r.source,
-});
 
 /**
  * Machines & engines. The list shows one card per machine; a card opens that machine's own page,
@@ -72,26 +29,13 @@ export function MachinesPage({
   onOpenNode: (id?: string) => void;
   onCatalogChange: () => void;
 }) {
-  const { snapshot, error: telemetryError } = useNodeTelemetry(generation);
   const [revision, setRevision] = useState(0);
-  const { registry, error: registryError } = useNodeRegistry(generation, revision);
-  const engines = useEnginesByNode(generation);
+  const { machines, samples, records, registry, engines, telemetryError, registryError } =
+    useMachines(generation, revision);
   const [editing, setEditing] = useState<NodeRecord | "new" | null>(null);
   const [removing, setRemoving] = useState<NodeRecord | null>(null);
   const [notice, setNotice] = useState("");
 
-  const samples = snapshot?.nodes ?? [];
-  const records = registry?.nodes ?? [];
-  // Machines only the config knows about still show, from their readings, without an address.
-  const machines: Machine[] = [
-    ...records.map(toMachine),
-    ...samples
-      .filter((s) => !records.some((r) => r.id === s.id))
-      .map((s): Machine => ({ id: s.id, kind: s.kind, source: "config" })),
-  ];
-  // An engine registered on a machine Queen no longer monitors must stay reachable, so it gets a card too.
-  for (const id of Object.keys(engines))
-    if (!machines.some((x) => x.id === id)) machines.push({ id, kind: "auto", source: "config" });
   const canManage = owner && !!registry?.enabled;
   const machine = node ? machines.find((m) => m.id === node) : undefined;
   const record = records.find((r) => r.id === node);
