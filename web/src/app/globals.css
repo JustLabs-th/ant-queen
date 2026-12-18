@@ -1203,6 +1203,51 @@ dialog.confirm h2 {
   overflow-wrap: anywhere;
 }
 
+/* Managed pools: tabs for the parts of a page */
+.pools-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.pools-page > .hint {
+  margin: 0;
+}
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--line);
+}
+.tabs button {
+  min-height: 38px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+.tabs button:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.tabs button[aria-selected="true"] {
+  border-bottom-color: var(--resin);
+  background: transparent;
+  color: var(--ink);
+}
+.tabs button:focus-visible {
+  outline: 2px solid var(--resin);
+  outline-offset: -2px;
+}
+.tab-hint {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
 /* Model management */
 .alias-grid {
   display: grid;

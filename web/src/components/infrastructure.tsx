@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { MachinesPage } from "./machines";
+import { PoolsPage } from "./pools-page";
 import { useNodeTelemetry } from "./node-telemetry";
 import { CapacityManagementPanel } from "./capacity-management";
 import { MaintenancePanel } from "./maintenance-management";
@@ -53,36 +54,43 @@ export const infrastructureSections = [
 
 type InfrastructureSection = (typeof infrastructureSections)[number]["id"];
 
-/** Pages that now live inside another page, so older links and bookmarks still land on their content. */
-const mergedSections: Record<string, InfrastructureSection> = {
-  engines: "nodes",
-  routing: "replicas",
-  activation: "placement",
-  rollout: "placement",
-  scheduling: "autoscaling",
-  capacity: "autoscaling",
-  topology: "operations",
-  maintenance: "operations",
-  configuration: "operations",
+/** Pages that now live inside another page (and which tab of it), so older links still land on their content. */
+const mergedSections: Record<string, { section: InfrastructureSection; tab?: string }> = {
+  engines: { section: "nodes" },
+  routing: { section: "replicas", tab: "routing" },
+  activation: { section: "placement", tab: "activate" },
+  rollout: { section: "placement", tab: "rollout" },
+  scheduling: { section: "autoscaling", tab: "scheduling" },
+  capacity: { section: "autoscaling", tab: "capacity" },
+  topology: { section: "operations", tab: "cluster" },
+  maintenance: { section: "operations", tab: "maintenance" },
+  configuration: { section: "operations", tab: "configuration" },
 };
-export const resolveInfrastructureSection = (id?: string) => (id && mergedSections[id]) || id;
+export const resolveInfrastructureSection = (id?: string) =>
+  (id && mergedSections[id]?.section) || id;
+/** The tab an older link meant, when the link does not name one. */
+export const legacyInfrastructureTab = (id?: string) => (id ? mergedSections[id]?.tab : undefined);
 
 export function InfrastructurePanel({
   section,
   node,
+  tab,
   generation,
   owner,
   onCatalogChange,
   onNavigate,
   onOpenNode,
+  onTab,
 }: {
   section?: InfrastructureSection;
   node?: string;
+  tab?: string;
   generation: number;
   owner: boolean;
   onCatalogChange: () => void;
   onNavigate: (section?: InfrastructureSection) => void;
   onOpenNode: (id?: string) => void;
+  onTab: (id: string) => void;
 }) {
   const props = { generation, owner };
   switch (section) {
@@ -101,36 +109,117 @@ export function InfrastructurePanel({
       return <ModelManagementPanel {...props} onCatalogChange={onCatalogChange} />;
     case "replicas":
       return (
-        <div className="stack-panels">
-          <ReplicaPanel {...props} onCatalogChange={onCatalogChange} />
-          <RoutingManagementPanel {...props} />
-        </div>
+        <PoolsPage
+          tab={tab}
+          onTab={onTab}
+          tabs={[
+            {
+              id: "replicas",
+              label: "Replicas",
+              hint: "The copies of a model that Queen starts, drains and sends requests to.",
+              content: <ReplicaPanel {...props} onCatalogChange={onCatalogChange} />,
+            },
+            {
+              id: "routing",
+              label: "Routing",
+              hint: "How requests are shared between replicas, and a preview before you change it.",
+              content: <RoutingManagementPanel {...props} />,
+            },
+          ]}
+        />
       );
     case "placement":
       return (
-        <div className="stack-panels">
-          <PlacementPlannerPanel {...props} />
-          <ActivationWizardPanel {...props} />
-          <RolloutPanel {...props} />
-        </div>
+        <PoolsPage
+          tab={tab}
+          onTab={onTab}
+          tabs={[
+            {
+              id: "plan",
+              label: "1 Plan placement",
+              hint: "Estimate how much memory a model needs and which machine fits it. Nothing is loaded.",
+              content: <PlacementPlannerPanel {...props} />,
+            },
+            {
+              id: "activate",
+              label: "2 Activate",
+              hint: "Bring a prepared replica into service once Queen has checked that it answers.",
+              content: <ActivationWizardPanel {...props} />,
+            },
+            {
+              id: "rollout",
+              label: "3 Canary rollout",
+              hint: "Send a small share of requests to a new replica before it takes over.",
+              content: <RolloutPanel {...props} />,
+            },
+          ]}
+        />
       );
     case "autoscaling":
       return (
-        <div className="stack-panels">
-          <AutoscalingPanel {...props} />
-          <WarmStandbyPanel />
-          <WorkloadSchedulingPanel {...props} />
-          <CapacityManagementPanel {...props} />
-        </div>
+        <PoolsPage
+          tab={tab}
+          onTab={onTab}
+          tabs={[
+            {
+              id: "autoscaling",
+              label: "Autoscaling",
+              hint: "Add or remove standby replicas from routing as load changes.",
+              content: <AutoscalingPanel {...props} />,
+            },
+            {
+              id: "standby",
+              label: "Warm standby",
+              hint: "Which standby replicas are ready, and how much demand is expected next.",
+              content: <WarmStandbyPanel />,
+            },
+            {
+              id: "scheduling",
+              label: "Scheduling",
+              hint: "How requests are queued and prioritised when an engine is busy.",
+              content: <WorkloadSchedulingPanel {...props} />,
+            },
+            {
+              id: "capacity",
+              label: "Capacity tests",
+              hint: "Short synthetic tests that estimate how much load a replica can take.",
+              content: <CapacityManagementPanel {...props} />,
+            },
+          ]}
+        />
       );
     case "operations":
       return (
-        <div className="stack-panels">
-          <OperationsPanel {...props} />
-          <MaintenancePanel {...props} />
-          <ClusterPanel {...props} />
-          <ConfigurationManagementPanel {...props} onChange={onCatalogChange} />
-        </div>
+        <PoolsPage
+          tab={tab}
+          onTab={onTab}
+          tabs={[
+            {
+              id: "operations",
+              label: "Operations",
+              hint: "Incidents and routing health. Read-only: nothing restarts or drains by itself.",
+              content: <OperationsPanel {...props} />,
+            },
+            {
+              id: "maintenance",
+              label: "Maintenance",
+              hint: "Restart replicas one at a time, each step confirmed by an owner.",
+              content: <MaintenancePanel {...props} />,
+            },
+            {
+              id: "cluster",
+              label: "Cluster",
+              hint: "Which machines serve which pools, and draining one before servicing it.",
+              content: <ClusterPanel {...props} />,
+            },
+            {
+              id: "configuration",
+              label: "Configuration",
+              hint: "Version the live admission settings and roll back to an earlier version.",
+              content: <ConfigurationManagementPanel {...props} onChange={onCatalogChange} />,
+            },
+          ]}
+        />
       );
     case "analytics":
       return <AnalyticsPanel generation={generation} />;

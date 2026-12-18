@@ -144,6 +144,7 @@ test("owner runs bounded capacity benchmark and sees advisory result", async ({ 
   await expect(capacityMenu).toHaveAttribute("aria-current", "page");
   await expect(page).toHaveURL(/section=autoscaling/);
   await expect(page.getByRole("region", { name: "Fleet summary" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Capacity tests" }).click();
   const panel = page.getByRole("region", { name: "Capacity benchmark" });
   await panel.getByLabel("Benchmark replica").selectOption("gpu");
   await panel.getByLabel("Workload profile", { exact: true }).selectOption("generation");

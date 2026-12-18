@@ -98,6 +98,7 @@ test("owner supervises drain then restart and waits for next replica confirmatio
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Operations & maintenance", exact: true }).click();
+  await page.getByRole("tab", { name: "Maintenance" }).click();
   const panel = page.getByRole("region", { name: "Maintenance and recovery" });
   await panel.getByLabel("Select r0").check();
   await panel.getByLabel("Select r1").check();

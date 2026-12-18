@@ -117,6 +117,7 @@ test("configuration editor validates exact changes, exports, imports and rolls b
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Operations & maintenance", exact: true }).click();
+  await page.getByRole("tab", { name: "Configuration" }).click();
   const panel = page.getByRole("region", { name: "Infrastructure configuration", exact: true });
   await expect(panel.getByText(/Versioned configuration/)).toBeVisible();
   const downloading = page.waitForEvent("download");
@@ -181,6 +182,7 @@ test("configuration manager keeps non-owner admins read-only", async ({ page }) 
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Operations & maintenance", exact: true }).click();
+  await page.getByRole("tab", { name: "Configuration" }).click();
   const panel = page.getByRole("region", { name: "Infrastructure configuration", exact: true });
   await expect(panel.getByRole("table", { name: "Effective replica settings" })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Export current JSON" })).toBeVisible();

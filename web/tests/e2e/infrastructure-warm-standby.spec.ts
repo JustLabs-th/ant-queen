@@ -59,6 +59,7 @@ test("warm standby inventory is read-only and shows readiness and forecast", asy
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Scaling & capacity", exact: true }).click();
+  await page.getByRole("tab", { name: "Warm standby" }).click();
   const panel = page.getByRole("region", { name: "Warm standby inventory" });
   await expect(panel.getByText("1 active · 1 standby ready")).toBeVisible();
   await expect(panel.getByText(/standby still needs compatibility qualification/)).toBeVisible();

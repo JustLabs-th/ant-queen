@@ -12,6 +12,7 @@ import {
   InfrastructurePanel,
   infrastructureGroups,
   infrastructureSections,
+  legacyInfrastructureTab,
   resolveInfrastructureSection,
 } from "./infrastructure";
 import { OverviewPanel } from "./overview";
@@ -149,6 +150,7 @@ export function Dashboard() {
 
   // A machine's own page is the Machines page with a node chosen.
   const nodeId = infrastructureSection?.id === "nodes" ? params.node : undefined;
+  const tab = params.tab ?? legacyInfrastructureTab(params.section);
 
   function go(patch: ParamPatch) {
     setParams(patch, "push");
@@ -409,11 +411,13 @@ export function Dashboard() {
               <InfrastructurePanel
                 section={infrastructureSection?.id}
                 node={nodeId}
+                tab={tab}
                 generation={generation}
                 owner={owner}
                 onCatalogChange={refresh}
-                onNavigate={(section) => go({ section, node: null })}
+                onNavigate={(section) => go({ section, node: null, tab: null })}
                 onOpenNode={(id) => go({ node: id ?? null })}
+                onTab={(id) => go({ tab: id })}
               />
             ) : (
               <AuditPanel key={generation} />
