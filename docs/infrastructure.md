@@ -16,7 +16,7 @@ Admin → Infrastructure has nine pages in three groups. Pages that used to be s
 | Group | Page | Contains |
 |---|---|---|
 | Essentials | Guided setup | The setup wizard |
-| Essentials | Machines & engines | Compute nodes, live GPU readings, inference engines and model aliases |
+| Essentials | Machines & engines | One card per machine (picture, quick readings, engines). A card opens that machine's page with its live readings, Edit and Remove, and Add engine for model aliases (`?section=nodes&node=<id>`) |
 | Essentials | History & alerts | Hardware history, alerts, speed test |
 | Review and plan | Production readiness | Readiness checks |
 | Review and plan | Model management | Aliases, metadata and registered models |

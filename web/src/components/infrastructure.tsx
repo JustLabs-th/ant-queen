@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { NodeRegistryPanel } from "./node-registry";
-import { EngineManagementPanel } from "./engine-management";
+import { MachinesPage } from "./machines";
+import { useNodeTelemetry } from "./node-telemetry";
 import { CapacityManagementPanel } from "./capacity-management";
 import { MaintenancePanel } from "./maintenance-management";
 import { OperationsPanel } from "./operations-management";
@@ -27,51 +27,12 @@ import {
   type EngineDescriptor,
 } from "./engine-capabilities";
 
-type GPU = {
-  name: string;
-  utilization_pct: number | null;
-  temperature_c: number | null;
-  power_w: number | null;
-  memory_total_mib: number | null;
-  memory_used_mib: number | null;
-};
 type EngineMetrics = {
   running_requests: number | null;
   waiting_requests: number | null;
   kv_cache_ratio: number | null;
   generated_tokens_total: number | null;
 };
-type NodeSample = {
-  id: string;
-  kind: "gb10" | "nvidia";
-  status: string;
-  error?: string;
-  observed_at: string;
-  cpu_pct: number | null;
-  memory_total_mib: number | null;
-  memory_used_mib: number | null;
-  gpus: GPU[];
-  diagnostics?: {
-    kernel?: string;
-    driver?: string;
-    interfaces: { name: string; state: string; speed_mbps: number | null }[];
-    rdma: string[];
-  };
-  engine?: {
-    status: string;
-    type?: string;
-    capabilities?: EngineCapabilities;
-    running_requests: number | null;
-    waiting_requests: number | null;
-    kv_cache_ratio: number | null;
-    generated_tokens_total: number | null;
-  };
-};
-type Snapshot = { enabled: boolean; nodes: NodeSample[] };
-const memory = (used: number | null, total: number | null) =>
-  used == null || total == null ? "—" : number(used / 1024) + " / " + number(total / 1024, " GiB");
-
-/** The menu is grouped by how often a page is needed; managed-pool pages come last. */
 export const infrastructureGroups = [
   { id: "essentials", title: "Essentials" },
   { id: "review", title: "Review and plan" },
@@ -108,19 +69,32 @@ export const resolveInfrastructureSection = (id?: string) => (id && mergedSectio
 
 export function InfrastructurePanel({
   section,
+  node,
   generation,
   owner,
   onCatalogChange,
   onNavigate,
+  onOpenNode,
 }: {
   section?: InfrastructureSection;
+  node?: string;
   generation: number;
   owner: boolean;
   onCatalogChange: () => void;
   onNavigate: (section?: InfrastructureSection) => void;
+  onOpenNode: (id?: string) => void;
 }) {
   const props = { generation, owner };
   switch (section) {
+    case "nodes":
+      return (
+        <MachinesPage
+          {...props}
+          node={node}
+          onOpenNode={onOpenNode}
+          onCatalogChange={onCatalogChange}
+        />
+      );
     case "readiness":
       return <ProductionReadinessPanel generation={generation} />;
     case "models":
@@ -179,41 +153,13 @@ function InfrastructureMonitoring({
   onCatalogChange,
   onNavigate,
 }: {
-  section?: "setup" | "nodes";
+  section?: "setup";
   generation: number;
   owner: boolean;
   onCatalogChange: () => void;
   onNavigate: (section?: InfrastructureSection) => void;
 }) {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const c = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function refresh() {
-      try {
-        const data = await api<Snapshot>("/infrastructure/nodes", { signal: c.signal });
-        if (!c.signal.aborted) {
-          if (typeof data?.enabled !== "boolean" || !Array.isArray(data.nodes)) {
-            throw new Error("Invalid node telemetry response");
-          }
-          setSnapshot(data);
-          setError("");
-        }
-      } catch (e) {
-        if (!c.signal.aborted) {
-          setSnapshot(null);
-          setError(String(e));
-        }
-      }
-      if (!c.signal.aborted) timer = setTimeout(refresh, 5000);
-    }
-    void refresh();
-    return () => {
-      c.abort();
-      clearTimeout(timer);
-    };
-  }, [generation]);
+  const { snapshot, error } = useNodeTelemetry(generation);
 
   if (section === "setup" && owner)
     return (
@@ -237,122 +183,25 @@ function InfrastructureMonitoring({
     </section>
   ) : null;
 
-  if (section !== "nodes") {
-    if (!snapshot?.enabled) return telemetryNotice;
-    return (
-      <div className="stack-panels">
-        <section className="panel" aria-label="Fleet summary">
-          <h2>Fleet summary</h2>
-          <p>
-            {snapshot.nodes.filter((node) => node.status === "online").length} of{" "}
-            {snapshot.nodes.length} nodes online · GPU monitoring
-          </p>
-        </section>
-        {owner && (
-          <section className="panel" aria-label="Infrastructure onboarding">
-            <h2>Set up infrastructure</h2>
-            <p>Guided onboarding for a direct inference engine or a managed replica pool.</p>
-            <button type="button" className="primary" onClick={() => onNavigate("setup")}>
-              Open setup wizard
-            </button>
-          </section>
-        )}
-      </div>
-    );
-  }
-
+  if (!snapshot?.enabled) return telemetryNotice;
   return (
     <div className="stack-panels">
-      <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot?.nodes ?? []} />
-      <EngineManagementPanel
-        generation={generation}
-        owner={owner}
-        onCatalogChange={onCatalogChange}
-      />
-      {telemetryNotice}
-      {snapshot?.enabled &&
-        snapshot.nodes.map((node) => (
-          <section className="panel" key={node.id}>
-            <PanelHeading title={node.id}>
-              <StatusPill state={node.status} />
-            </PanelHeading>
-            <div className="settings-body">
-              <p>
-                {node.kind === "gb10" ? "GB10 / unified memory" : "NVIDIA / discrete GPU"}
-                {node.status !== "pending" && " · " + new Date(node.observed_at).toLocaleString()}
-              </p>
-              <ErrorNote error={node.error ?? ""} />
-              <p>
-                CPU: {number(node.cpu_pct, "%")} ·{" "}
-                {node.kind === "gb10" ? "Unified memory" : "System RAM"}:{" "}
-                {memory(node.memory_used_mib, node.memory_total_mib)}
-              </p>
-              {node.gpus.length === 0 ? (
-                <p>No GPU readings available.</p>
-              ) : (
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>GPU</th>
-                        <th>Utilization</th>
-                        <th>Temperature</th>
-                        <th>Power</th>
-                        {node.kind === "nvidia" && <th>VRAM (used / total)</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {node.gpus.map((gpu, i) => (
-                        <tr key={i}>
-                          <td>{gpu.name}</td>
-                          <td>{number(gpu.utilization_pct, "%")}</td>
-                          <td>{number(gpu.temperature_c, " °C")}</td>
-                          <td>{number(gpu.power_w, " W")}</td>
-                          {node.kind === "nvidia" && (
-                            <td>{memory(gpu.memory_used_mib, gpu.memory_total_mib)}</td>
-                          )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {node.diagnostics && (
-                <div>
-                  <h3>Host and network diagnostics</h3>
-                  <p>
-                    Kernel: {node.diagnostics.kernel || "Unknown"} · NVIDIA driver:{" "}
-                    {node.diagnostics.driver || "Unknown"} · RDMA devices:{" "}
-                    {node.diagnostics.rdma.join(", ") || "None detected"}
-                  </p>
-                  <ul>
-                    {node.diagnostics.interfaces.map((link) => (
-                      <li key={link.name}>
-                        {link.name} · {link.state} · {number(link.speed_mbps, " Mbps")}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {node.engine && (
-                <>
-                  <h3>
-                    {node.engine.type ?? "vllm"} — {node.engine.status}
-                  </h3>
-                  <p>
-                    Running: {number(node.engine.running_requests)} · Waiting:{" "}
-                    {number(node.engine.waiting_requests)} · {engineCacheLabel(node.engine.type)}:{" "}
-                    {number(
-                      node.engine.kv_cache_ratio == null ? null : node.engine.kv_cache_ratio * 100,
-                      "%",
-                    )}{" "}
-                    · Generated tokens: {number(node.engine.generated_tokens_total)}
-                  </p>
-                </>
-              )}
-            </div>
-          </section>
-        ))}
+      <section className="panel" aria-label="Fleet summary">
+        <h2>Fleet summary</h2>
+        <p>
+          {snapshot.nodes.filter((node) => node.status === "online").length} of{" "}
+          {snapshot.nodes.length} nodes online · GPU monitoring
+        </p>
+      </section>
+      {owner && (
+        <section className="panel" aria-label="Infrastructure onboarding">
+          <h2>Set up infrastructure</h2>
+          <p>Guided onboarding for a direct inference engine or a managed replica pool.</p>
+          <button type="button" className="primary" onClick={() => onNavigate("setup")}>
+            Open setup wizard
+          </button>
+        </section>
+      )}
     </div>
   );
 }

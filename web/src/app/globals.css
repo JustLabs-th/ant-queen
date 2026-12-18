@@ -1203,6 +1203,107 @@ dialog.confirm h2 {
   overflow-wrap: anywhere;
 }
 
+/* Machines: one card per machine, its picture on a light tile so black and champagne hardware both read */
+.node-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: var(--space-5);
+}
+.node-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  color: var(--ink);
+  text-decoration: none;
+  transition:
+    border-color 0.12s,
+    box-shadow 0.12s;
+}
+.node-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.1);
+}
+.node-card:focus-visible {
+  outline: 2px solid var(--resin);
+  outline-offset: 2px;
+}
+.node-card-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 128px;
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, #f5f6f7, #e4e7e9);
+}
+.node-card-art.large {
+  flex: none;
+  width: 280px;
+  height: 150px;
+}
+.hardware-art {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+svg.hardware-art {
+  width: 120px;
+}
+.node-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.node-card-body > p {
+  margin: 0;
+}
+.node-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.node-card-head h2,
+.node-card-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.facts.compact {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-1);
+}
+.node-card-engines {
+  margin-top: var(--space-1);
+}
+.machine-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  padding: var(--panel-inset);
+}
+.machine-summary-body {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.facts .reading {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
 /* Form dialog: heading, scrolling body, footer actions */
 dialog.modal {
   width: min(640px, calc(100vw - 32px));

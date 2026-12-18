@@ -67,42 +67,52 @@ test("node wizard requires independent fingerprint confirmation before saving", 
 
   await page.goto("/admin?view=infrastructure");
   await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
-  const panel = page.getByRole("region", { name: "Node management" });
-  await panel.getByRole("button", { name: "Add node", exact: true }).click();
-  await panel.getByLabel("Node ID").fill("spark-lab");
-  await panel.getByLabel("IP address").fill("192.0.2.10");
+  // Add node sits on the title row, beside the page heading.
+  await page.getByRole("button", { name: "Add node", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add compute node" });
+  await dialog.getByLabel("Node ID").fill("spark-lab");
+  await dialog.getByLabel("IP address").fill("192.0.2.10");
   telemetryFails = true;
   // The dialog makes the page behind it inert, so trigger the refresh the way a poll would.
   await page.getByRole("button", { name: "Refresh", exact: true }).dispatchEvent("click");
   await expect(
     page.getByRole("alert").filter({ hasText: "Node telemetry unavailable" }),
   ).toBeVisible();
-  await expect(panel.getByLabel("Node ID")).toHaveValue("spark-lab");
-  await expect(panel.getByLabel("IP address")).toHaveValue("192.0.2.10");
+  await expect(dialog.getByLabel("Node ID")).toHaveValue("spark-lab");
+  await expect(dialog.getByLabel("IP address")).toHaveValue("192.0.2.10");
   telemetryFails = false;
-  await expect(panel.getByRole("button", { name: "Save node" })).toBeDisabled();
-  await panel.getByRole("button", { name: "Discover host fingerprint" }).click();
-  await expect(panel.getByText(fingerprint, { exact: true })).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Test connection" })).toBeDisabled();
-  await panel
+  await expect(dialog.getByRole("button", { name: "Save node" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Discover host fingerprint" }).click();
+  await expect(dialog.getByText(fingerprint, { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  await dialog
     .getByLabel("Paste the independently verified SHA256 fingerprint")
     .fill("SHA256:wrong");
-  await expect(panel.getByRole("button", { name: "Test connection" })).toBeDisabled();
-  await panel.getByLabel("Paste the independently verified SHA256 fingerprint").fill(fingerprint);
-  await panel.getByRole("button", { name: "Test connection" }).click();
-  await expect(panel.getByText("Connection verified", { exact: false })).toBeVisible();
-  await panel.getByRole("button", { name: "Save node" }).click();
-  await expect(panel.getByRole("row").filter({ hasText: "spark-lab" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  await dialog.getByLabel("Paste the independently verified SHA256 fingerprint").fill(fingerprint);
+  await dialog.getByRole("button", { name: "Test connection" }).click();
+  await expect(dialog.getByText("Connection verified", { exact: false })).toBeVisible();
+  await dialog.getByRole("button", { name: "Save node" }).click();
   expect(writes).toBe(1);
-  const row = panel.getByRole("row").filter({ hasText: "spark-lab" });
-  await row.getByRole("button", { name: "Edit" }).click();
-  await expect(panel.getByLabel("Node ID")).toHaveValue("spark-lab");
-  await expect(panel.getByRole("button", { name: "Save node" })).toBeDisabled();
-  await panel.getByRole("button", { name: "Cancel" }).click();
-  await row.getByRole("button", { name: "Remove" }).click();
+
+  // The saved node is a card with its picture and readings; the card opens the machine page.
+  const card = page.getByRole("link", { name: "spark-lab, open machine" });
+  await expect(card).toBeVisible();
+  await expect(card.getByText("DGX Spark")).toBeVisible();
+  await card.click();
+  await expect(page).toHaveURL(/node=spark-lab/);
+  await expect(page.getByRole("heading", { level: 1, name: "spark-lab" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit node" });
+  await expect(edit.getByLabel("Node ID")).toHaveValue("spark-lab");
+  await expect(edit.getByRole("button", { name: "Save node" })).toBeDisabled();
+  await edit.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page
     .getByRole("dialog", { name: "Remove spark-lab?" })
     .getByRole("button", { name: "Remove" })
     .click();
-  await expect(panel.getByRole("row").filter({ hasText: "spark-lab" })).toHaveCount(0);
+  // Removing returns to the list, where the card is gone.
+  await expect(page.getByRole("link", { name: "spark-lab, open machine" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: "Machines & engines" })).toBeVisible();
 });

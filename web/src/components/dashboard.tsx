@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import { api, APIError, roleLabel, type Catalog, type Principal } from "@/lib/api";
 import type { PlaygroundDraft } from "@/lib/inference";
 import { hrefWith, useUrlState, type ParamPatch } from "@/lib/url-state";
+import { PageActionsHost } from "./page-actions";
 import { ConnectorsPanel, KeysPanel, ModelsPanel, ProvidersPanel } from "./settings";
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
@@ -92,7 +93,17 @@ const groups: { name: string; views: View[]; admin?: boolean }[] = [
   { name: "Settings", views: ["settings"], admin: true },
 ];
 // Filters that follow you between Overview and Requests; everything else belongs to one view.
-const viewScoped = ["request", "state", "owner", "from", "until", "before", "tab", "section"];
+const viewScoped = [
+  "request",
+  "state",
+  "owner",
+  "from",
+  "until",
+  "before",
+  "tab",
+  "section",
+  "node",
+];
 const clearScoped = Object.fromEntries(viewScoped.map((k) => [k, null]));
 
 export function Dashboard() {
@@ -103,6 +114,7 @@ export function Dashboard() {
     [generation, setGeneration] = useState(0);
   const [draft, setDraft] = useState<PlaygroundDraft | null>(null);
   const [params, setParams] = useUrlState();
+  const [actionsHost, setActionsHost] = useState<HTMLElement | null>(null);
   const refresh = useCallback(() => setGeneration((n) => n + 1), []);
   useEffect(() => {
     const c = new AbortController();
@@ -134,6 +146,9 @@ export function Dashboard() {
     view === "infrastructure"
       ? sections.find((section) => section.id === resolveInfrastructureSection(params.section))
       : undefined;
+
+  // A machine's own page is the Machines page with a node chosen.
+  const nodeId = infrastructureSection?.id === "nodes" ? params.node : undefined;
 
   function go(patch: ParamPatch) {
     setParams(patch, "push");
@@ -215,7 +230,10 @@ export function Dashboard() {
             <span className="tag">LLM gateway</span>
           </li>
           <li aria-current={infrastructureSection ? undefined : "page"}>{pages[view].name}</li>
-          {infrastructureSection && <li aria-current="page">{infrastructureSection.label}</li>}
+          {infrastructureSection && (
+            <li aria-current={nodeId ? undefined : "page"}>{infrastructureSection.label}</li>
+          )}
+          {nodeId && <li aria-current="page">{nodeId}</li>}
         </ol>
         <div className="topbar-actions">
           <span className="connection" role="status">
@@ -319,84 +337,89 @@ export function Dashboard() {
       <main id="main" tabIndex={-1}>
         <header className="page-header">
           <div>
-            <h1>{infrastructureSection?.label ?? pages[view].name}</h1>
+            <h1>{nodeId ?? infrastructureSection?.label ?? pages[view].name}</h1>
             {!infrastructureSection && <p>{pages[view].description}</p>}
           </div>
+          <div className="actions" ref={setActionsHost} />
         </header>
         {error ? (
           <div role="alert" className="error page-error">
             {error}
           </div>
         ) : null}
-        <div className="page">
-          {!me || !catalog ? (
-            <p role="status" className="loading">
-              Connecting to the gateway…
-            </p>
-          ) : view === "overview" ? (
-            <OverviewPanel
-              catalog={catalog}
-              generation={generation}
-              params={params}
-              setParams={setParams}
-              onInspectRequests={(model, key) =>
-                go({ ...clearScoped, view: "requests", model, key })
-              }
-            />
-          ) : view === "requests" ? (
-            <RequestsPanel
-              principal={me}
-              catalog={catalog}
-              generation={generation}
-              params={params}
-              setParams={setParams}
-              onReplay={(d) => {
-                setDraft(d);
-                go({ ...clearScoped, view: "playground" });
-              }}
-            />
-          ) : view === "playground" ? (
-            <PlaygroundPanel
-              key={draft?.requestID ?? "new"}
-              catalog={catalog}
-              draft={draft}
-              onInspect={(id) => {
-                refresh();
-                go({ ...clearScoped, view: "requests", model: null, key: null, request: id });
-              }}
-            />
-          ) : view === "keys" ? (
-            <KeysPanel catalog={catalog} generation={generation} />
-          ) : view === "policies" ? (
-            <PoliciesPanel
-              catalog={catalog}
-              ssoOn={me.auth_mode === "oidc"}
-              generation={generation}
-            />
-          ) : view === "providers" ? (
-            <ProvidersPanel catalog={catalog} canEdit={owner} onChange={refresh} />
-          ) : view === "models" ? (
-            <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
-          ) : view === "connectors" ? (
-            <ConnectorsPanel canEdit={owner} generation={generation} />
-          ) : view === "settings" ? (
-            <SettingsPanel canEdit={owner} generation={generation} catalog={catalog} />
-          ) : view === "people" ? (
-            <UsersPanel key={generation} currentID={me.id} canEdit={owner} />
-          ) : view === "workers" ? (
-            <WorkersPanel canEdit={owner} canInstruct={admin} generation={generation} />
-          ) : view === "infrastructure" ? (
-            <InfrastructurePanel
-              section={infrastructureSection?.id}
-              generation={generation}
-              owner={owner}
-              onCatalogChange={refresh}
-              onNavigate={(section) => go({ section })}
-            />
-          ) : (
-            <AuditPanel key={generation} />
-          )}
-        </div>
+        <PageActionsHost.Provider value={actionsHost}>
+          <div className="page">
+            {!me || !catalog ? (
+              <p role="status" className="loading">
+                Connecting to the gateway…
+              </p>
+            ) : view === "overview" ? (
+              <OverviewPanel
+                catalog={catalog}
+                generation={generation}
+                params={params}
+                setParams={setParams}
+                onInspectRequests={(model, key) =>
+                  go({ ...clearScoped, view: "requests", model, key })
+                }
+              />
+            ) : view === "requests" ? (
+              <RequestsPanel
+                principal={me}
+                catalog={catalog}
+                generation={generation}
+                params={params}
+                setParams={setParams}
+                onReplay={(d) => {
+                  setDraft(d);
+                  go({ ...clearScoped, view: "playground" });
+                }}
+              />
+            ) : view === "playground" ? (
+              <PlaygroundPanel
+                key={draft?.requestID ?? "new"}
+                catalog={catalog}
+                draft={draft}
+                onInspect={(id) => {
+                  refresh();
+                  go({ ...clearScoped, view: "requests", model: null, key: null, request: id });
+                }}
+              />
+            ) : view === "keys" ? (
+              <KeysPanel catalog={catalog} generation={generation} />
+            ) : view === "policies" ? (
+              <PoliciesPanel
+                catalog={catalog}
+                ssoOn={me.auth_mode === "oidc"}
+                generation={generation}
+              />
+            ) : view === "providers" ? (
+              <ProvidersPanel catalog={catalog} canEdit={owner} onChange={refresh} />
+            ) : view === "models" ? (
+              <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
+            ) : view === "connectors" ? (
+              <ConnectorsPanel canEdit={owner} generation={generation} />
+            ) : view === "settings" ? (
+              <SettingsPanel canEdit={owner} generation={generation} catalog={catalog} />
+            ) : view === "people" ? (
+              <UsersPanel key={generation} currentID={me.id} canEdit={owner} />
+            ) : view === "workers" ? (
+              <WorkersPanel canEdit={owner} canInstruct={admin} generation={generation} />
+            ) : view === "infrastructure" ? (
+              <InfrastructurePanel
+                section={infrastructureSection?.id}
+                node={nodeId}
+                generation={generation}
+                owner={owner}
+                onCatalogChange={refresh}
+                onNavigate={(section) => go({ section, node: null })}
+                onOpenNode={(id) => go({ node: id ?? null })}
+              />
+            ) : (
+              <AuditPanel key={generation} />
+            )}
+          </div>
+        </PageActionsHost.Provider>
       </main>
     </div>
   );

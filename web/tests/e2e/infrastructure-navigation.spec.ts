@@ -55,7 +55,6 @@ test("the menu has nine pages in three groups and old page links still land on t
     "aria-current",
     "page",
   );
-  await expect(page.getByRole("heading", { name: "Inference engines & models" })).toBeVisible();
 });
 
 test("history shows the latest reading per metric, charts the chosen one and reports alerts plainly", async ({

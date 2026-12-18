@@ -29,12 +29,34 @@ for (const wizard of [false, true]) {
       let discoveryCalls = 0;
       let nodeSaved = !wizard;
       const fingerprint = "SHA256:fixture-wizard";
+      const gpuSample = {
+        id: "gpu",
+        kind: "nvidia",
+        status: "online",
+        observed_at: new Date().toISOString(),
+        cpu_pct: 5,
+        memory_total_mib: 32768,
+        memory_used_mib: 2048,
+        gpus: [{ name: "GPU" }],
+      };
+      const gpuRecord = {
+        id: "gpu",
+        host: "192.0.2.20",
+        port: 22,
+        user: "queen-infra",
+        kind: "nvidia",
+        cluster: "",
+        fingerprint,
+        revision: "a".repeat(64),
+        source: "registry",
+      };
       await page.route("**/admin/api/infrastructure/**", async (route) => {
         const req = route.request();
         const path = new URL(req.url()).pathname.split("/infrastructure/")[1];
         let result: unknown = [];
-        if (path === "nodes") result = { enabled: true, nodes: [] };
-        else if (path === "node-registry") result = { enabled: true, nodes: [] };
+        if (path === "nodes") result = { enabled: true, nodes: nodeSaved ? [gpuSample] : [] };
+        else if (path === "node-registry")
+          result = { enabled: true, nodes: nodeSaved ? [gpuRecord] : [] };
         else if (path === "node-registry/test") {
           const d = req.postDataJSON();
           result =
@@ -128,14 +150,14 @@ for (const wizard of [false, true]) {
         await expect(setup.getByText("Selected node:", { exact: false })).toBeVisible();
       } else {
         await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
+        await page.getByRole("link", { name: "gpu, open machine" }).click();
       }
       const panel = page.getByRole("region", { name: "Engine and model management" });
       await panel.getByRole("button", { name: "Add engine", exact: true }).click();
       await panel.getByLabel("Provider name").fill("local-coding");
-      if (wizard) {
-        await expect(panel.getByLabel("Compute node")).toHaveValue("gpu");
-        await expect(panel.getByLabel("Compute node")).toBeDisabled();
-      } else await panel.getByLabel("Compute node").selectOption("gpu");
+      // Both entry points start from a machine, so the node is fixed.
+      await expect(panel.getByLabel("Compute node")).toHaveValue("gpu");
+      await expect(panel.getByLabel("Compute node")).toBeDisabled();
       await panel.getByLabel("Engine API key").fill(engineKey);
       await expect(
         panel.getByRole("button", { name: "Register engine", exact: true }),
@@ -188,6 +210,7 @@ for (const wizard of [false, true]) {
         await expect(setup.getByText(/Queen alias: coding-local/)).toBeVisible();
         await setup.getByRole("button", { name: "Close wizard" }).click();
         await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
+        await page.getByRole("link", { name: "gpu, open machine" }).click();
       }
       await expect(card.getByText("coding-local → qwen/coder")).toBeVisible();
       await expect(panel.getByRole("button", { name: "Remove engine" })).toBeDisabled();
@@ -232,6 +255,8 @@ test("registered engines remain visible while collector is unavailable", async (
   );
   await page.goto("/admin?view=infrastructure");
   await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
+  // The engine is on a machine Queen no longer monitors; its card still opens.
+  await page.getByRole("link", { name: "gpu, open machine" }).click();
   const panel = page.getByRole("region", { name: "Engine and model management" });
   const card = panel.getByRole("article", { name: "local-coding" });
   await expect(card.getByRole("heading", { name: "local-coding" })).toBeVisible();

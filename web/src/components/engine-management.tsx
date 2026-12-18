@@ -124,12 +124,15 @@ export function EngineManagementPanel({
   owner,
   onCatalogChange,
   setupNode,
+  node,
   onSetupAlias,
 }: {
   generation: number;
   owner: boolean;
   onCatalogChange: () => void;
   setupNode?: string;
+  /** Show only this machine's engines and add new ones to it; unlike setupNode, keeps remove and key rotation. */
+  node?: string;
   onSetupAlias?: (provider: string, model: string, alias: string) => void;
 }) {
   const [view, setView] = useState<View | null>(null);
@@ -307,8 +310,9 @@ export function EngineManagementPanel({
     setActionError("");
   }
 
-  const visibleNodes = view?.nodes.filter((n) => !setupNode || n.id === setupNode) ?? [];
-  const visibleEngines = view?.engines.filter((e) => !setupNode || e.node === setupNode) ?? [];
+  const scope = setupNode ?? node;
+  const visibleNodes = view?.nodes.filter((n) => !scope || n.id === scope) ?? [];
+  const visibleEngines = view?.engines.filter((e) => !scope || e.node === scope) ?? [];
   const engineKinds = view?.kinds ?? [];
   const defaultEngine = engineKinds.find((kind) => kind.name === "vllm") ?? engineKinds[0];
   const selectedEngine = engineKinds.find((kind) => kind.name === draft?.engine);
@@ -358,7 +362,7 @@ export function EngineManagementPanel({
               className="primary"
               disabled={busy}
               onClick={() => {
-                setDraft({ ...emptyDraft(defaultEngine.name), node: setupNode ?? "" });
+                setDraft({ ...emptyDraft(defaultEngine.name), node: scope ?? "" });
                 setTested(null);
                 setActionError("");
                 setNotice("");
@@ -433,7 +437,7 @@ export function EngineManagementPanel({
                 <label className="field">
                   Compute node
                   <select
-                    disabled={!!setupNode}
+                    disabled={!!scope}
                     value={draft.node}
                     onChange={(e) => change({ node: e.target.value })}
                   >
