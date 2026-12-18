@@ -1,21 +1,16 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { Empty, ErrorNote, PanelHeading, StatusPill, number, sentence } from "./ui";
+import {
+  GAP_MS,
+  axisMax,
+  metricValues,
+  summarize,
+  type HistoryPoint,
+  type Metric,
+} from "@/lib/history";
+import { Empty, ErrorNote, PanelHeading, StatusPill, number } from "./ui";
 
-type HistoryPoint = {
-  at: string;
-  status: string;
-  cpu_pct: number | null;
-  memory_pct: number | null;
-  gpu_pct: number | null;
-  temperature_c: number | null;
-  running_requests: number | null;
-  waiting_requests: number | null;
-  kv_cache_ratio: number | null;
-  generated_tokens_total: number | null;
-  in_flight: number | null;
-};
 type Series = { kind: "node" | "replica"; id: string };
 type InfraAlert = {
   series: Series;
@@ -50,17 +45,16 @@ type Analytics = {
   alerts: InfraAlert[];
   benchmarks: Bench[];
 };
-type Metric = Exclude<keyof HistoryPoint, "at" | "status">;
 const metrics: { key: Metric; label: string; unit: string }[] = [
-  { key: "cpu_pct", label: "CPU utilization", unit: "%" },
-  { key: "memory_pct", label: "Memory utilization", unit: "%" },
-  { key: "gpu_pct", label: "Peak GPU utilization", unit: "%" },
-  { key: "temperature_c", label: "Peak GPU temperature", unit: " °C" },
-  { key: "running_requests", label: "Engine running requests", unit: "" },
-  { key: "waiting_requests", label: "Engine waiting requests", unit: "" },
-  { key: "kv_cache_ratio", label: "KV cache", unit: "%" },
-  { key: "generated_tokens_total", label: "Generated tokens (cumulative)", unit: "" },
-  { key: "in_flight", label: "Queen in-flight requests", unit: "" },
+  { key: "cpu_pct", label: "CPU load", unit: "%" },
+  { key: "memory_pct", label: "Memory in use", unit: "%" },
+  { key: "gpu_pct", label: "GPU load", unit: "%" },
+  { key: "temperature_c", label: "GPU temperature", unit: " °C" },
+  { key: "running_requests", label: "Requests running", unit: "" },
+  { key: "waiting_requests", label: "Requests waiting", unit: "" },
+  { key: "kv_cache_ratio", label: "KV cache in use", unit: "%" },
+  { key: "generated_tokens_total", label: "Tokens generated (total)", unit: "" },
+  { key: "in_flight", label: "Requests through Queen", unit: "" },
 ];
 
 export function AnalyticsPanel({ generation }: { generation: number }) {
@@ -135,17 +129,19 @@ export function AnalyticsPanel({ generation }: { generation: number }) {
   }, [key, generation]);
   if (!data?.enabled)
     return (
-      <section className="panel" aria-label="Infrastructure analytics">
-        <PanelHeading title="Infrastructure analytics" />
+      <section className="panel" aria-label="Hardware history">
+        <PanelHeading title="Hardware history" />
         <ErrorNote error={error} />
         {!error && (
           <div className="settings-body">
             {data ? (
-              <Empty title="Analytics disabled">
-                Enable analytics in the controller configuration.
+              <Empty title="History is switched off">
+                Add an <code>analytics</code> block to the infrastructure controller&apos;s
+                configuration and restart it. Queen then records one reading a minute for each
+                machine.
               </Empty>
             ) : (
-              <p role="status">Loading analytics...</p>
+              <p role="status">Loading history…</p>
             )}
           </div>
         )}
@@ -158,145 +154,175 @@ export function AnalyticsPanel({ generation }: { generation: number }) {
           (m) => !["cpu_pct", "memory_pct", "gpu_pct", "temperature_c"].includes(m.key),
         );
   const activeMetric = options.find((m) => m.key === metric) ?? options[0];
+  const points = history?.key === key ? history.points : undefined;
+  const firing = data.alerts.filter((a) => a.state === "firing");
   return (
-    <section className="panel" aria-label="Infrastructure analytics">
-      <PanelHeading
-        title="Historical metrics"
-        description={`24-hour retention, one-minute samples. ${data.persistent ? "Local file storage." : "In-memory history."}`}
-      />
-      <ErrorNote error={data.storage_error ?? ""} />
-      <div className="settings-body">
+    <div className="stack-panels">
+      <section className="panel" aria-label="Hardware history">
+        <PanelHeading
+          title="Hardware history"
+          description="One reading a minute for the last 24 hours. Pick a machine, then what to look at."
+        >
+          {data.series.length > 1 && (
+            <select aria-label="Machine" value={key} onChange={(e) => setSeries(e.target.value)}>
+              {data.series.map((s) => (
+                <option key={`${s.kind}/${s.id}`} value={`${s.kind}/${s.id}`}>
+                  {s.id} ({s.kind === "node" ? "machine" : "model replica"})
+                </option>
+              ))}
+            </select>
+          )}
+        </PanelHeading>
+        <ErrorNote error={data.storage_error ?? ""} />
         {key ? (
           <>
-            <div className="form-pair">
-              <label className="field">
-                Series
-                <select value={key} onChange={(e) => setSeries(e.target.value)}>
-                  {data.series.map((s) => (
-                    <option key={`${s.kind}/${s.id}`} value={`${s.kind}/${s.id}`}>
-                      {s.kind}: {s.id}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Metric
-                <select
-                  value={activeMetric.key}
-                  onChange={(e) => setMetric(e.target.value as Metric)}
-                >
-                  {options.map((m) => (
-                    <option key={m.key} value={m.key}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <div className="metric-picker tiles" role="group" aria-label="What to chart">
+              {options.map((m) => {
+                const summary = points ? summarize(metricValues(points, m.key)) : undefined;
+                return (
+                  <button
+                    type="button"
+                    className="stat"
+                    key={m.key}
+                    aria-pressed={m.key === activeMetric.key}
+                    onClick={() => setMetric(m.key)}
+                  >
+                    <span className="stat-label">{m.label}</span>
+                    <strong>{summary ? number(summary.latest, m.unit) : "—"}</strong>
+                    <small>
+                      {summary?.peak != null
+                        ? `Highest ${number(summary.peak, m.unit)}`
+                        : "No readings yet"}
+                    </small>
+                  </button>
+                );
+              })}
             </div>
-            {historyError?.key === key ? (
-              <ErrorNote error={historyError.message} />
-            ) : history?.key === key ? (
-              <HistoryChart points={history.points} metric={activeMetric} />
-            ) : (
-              <p role="status">Loading metric samples...</p>
-            )}
+            <div className="chart-body">
+              {historyError?.key === key ? (
+                <ErrorNote error={historyError.message} />
+              ) : points ? (
+                <HistoryChart points={points} metric={activeMetric} />
+              ) : (
+                <p role="status">Loading readings…</p>
+              )}
+            </div>
           </>
         ) : (
-          <Empty title="No monitored resources" />
+          <Empty title="Nothing is being monitored yet">
+            Add a machine in Compute nodes. Its first readings appear a minute or two later.
+          </Empty>
         )}
-      </div>
-      <PanelHeading
-        title="Alerts"
-        level={3}
-        description={`${data.alerts.filter((a) => a.state === "firing").length} active. Thresholds require two consecutive samples.`}
-      />
-      {data.alerts.length === 0 ? (
-        <Empty title="No alerts" />
-      ) : (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Resource</th>
-                <th>Alert</th>
-                <th>State</th>
-                <th>Latest observation</th>
-                <th>Updated</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.alerts.map((a) => (
-                <tr key={`${a.series.kind}/${a.series.id}/${a.rule}/${a.since}`}>
-                  <td>{a.series.id}</td>
-                  <td>{a.message}</td>
-                  <td>
-                    <StatusPill
-                      state={a.state === "firing" ? "failed" : "completed"}
-                      label={sentence(a.state)}
-                    />
-                  </td>
-                  <td>{sentence(a.observation ?? "unknown")}</td>
-                  <td>{new Date(a.updated).toLocaleString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <PanelHeading
-        title="Quick benchmarks"
-        level={3}
-        description={
-          data.benchmark_enabled
-            ? "Owners can run synthetic benchmarks from an opted-in replica."
-            : "Benchmarks are disabled in the controller configuration."
-        }
-      />
-      {data.benchmarks.length === 0 && <Empty title="No benchmark results" />}
-      {data.benchmarks.map((b) => (
-        <div className="settings-body" key={b.started_at}>
-          <h3>
-            {b.replica} / {b.engine} <StatusPill state={b.state} />
-          </h3>
-          <p>
-            {b.model} · {new Date(b.started_at).toLocaleString()}
+      </section>
+      <section className="panel" aria-label="Alerts">
+        <PanelHeading
+          title="Alerts"
+          description={
+            firing.length
+              ? `${firing.length} need attention.`
+              : "Nothing is over its limits right now."
+          }
+        >
+          <StatusPill
+            state={firing.length ? "failed" : "completed"}
+            label={firing.length ? "Needs attention" : "All clear"}
+          />
+        </PanelHeading>
+        <div className="settings-body fill">
+          <p className="hint">
+            An alert opens after two bad readings in a row and closes on the first good one. Queen
+            does not send email or chat messages, so check this page.
           </p>
-          <ErrorNote error={b.error ?? ""} />
-          {b.samples.length > 0 && (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Sample</th>
-                    <th>Latency</th>
-                    <th>First output</th>
-                    <th>Output tokens</th>
-                    <th>Tokens/s (total time)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {b.samples.map((s, i) => (
-                    <tr key={i}>
-                      <td>
-                        {i + 1}
-                        {s.error ? " (failed)" : ""}
-                      </td>
-                      <td>{number(s.latency_ms, " ms")}</td>
-                      <td>{number(s.first_output_ms, " ms")}</td>
-                      <td>{number(s.output_tokens)}</td>
-                      <td>{number(s.tokens_per_second)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
         </div>
-      ))}
-    </section>
+        {data.alerts.length > 0 && (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Machine or replica</th>
+                  <th>What happened</th>
+                  <th>Status</th>
+                  <th>Last change</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.alerts.map((a) => (
+                  <tr key={`${a.series.kind}/${a.series.id}/${a.rule}/${a.since}`}>
+                    <td>{a.series.id}</td>
+                    <td>{a.message}</td>
+                    <td>
+                      <StatusPill
+                        state={a.state === "firing" ? "failed" : "completed"}
+                        label={a.state === "firing" ? "Firing" : "Resolved"}
+                      />
+                      {a.observation === "unknown" && <small>Latest reading unknown</small>}
+                    </td>
+                    <td>{new Date(a.updated).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+      <section className="panel" aria-label="Speed test">
+        <PanelHeading
+          title="Speed test"
+          description={
+            data.benchmark_enabled
+              ? "Owners can run a short synthetic test from a replica that opted in."
+              : "Off. To use it, set benchmark to true under analytics in the controller configuration and name a test model on a replica."
+          }
+        />
+        {data.benchmarks.map((b) => (
+          <div className="settings-body fill" key={b.started_at}>
+            <h3>
+              {b.replica} / {b.engine} <StatusPill state={b.state} />
+            </h3>
+            <p>
+              {b.model} · {new Date(b.started_at).toLocaleString()}
+            </p>
+            <ErrorNote error={b.error ?? ""} />
+            {b.samples.length > 0 && (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Sample</th>
+                      <th>Latency</th>
+                      <th>First output</th>
+                      <th>Output tokens</th>
+                      <th>Tokens/s (total time)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {b.samples.map((s, i) => (
+                      <tr key={i}>
+                        <td>
+                          {i + 1}
+                          {s.error ? " (failed)" : ""}
+                        </td>
+                        <td>{number(s.latency_ms, " ms")}</td>
+                        <td>{number(s.first_output_ms, " ms")}</td>
+                        <td>{number(s.output_tokens)}</td>
+                        <td>{number(s.tokens_per_second)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+    </div>
   );
 }
 
+const clock = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** A line chart of one metric; readings further apart than a missed sample are left as a gap. */
 function HistoryChart({
   points,
   metric,
@@ -304,29 +330,29 @@ function HistoryChart({
   points: HistoryPoint[];
   metric: { key: Metric; label: string; unit: string };
 }) {
-  const values = points.map((p) =>
-    p[metric.key] == null
-      ? null
-      : Number(p[metric.key]) * (metric.key === "kv_cache_ratio" ? 100 : 1),
-  );
-  const known = values.filter((v): v is number => v !== null);
-  if (!known.length) return <Empty title="No metric samples available" />;
-  const max = Math.max(1, ...known);
+  const values = metricValues(points, metric.key);
+  const { latest, peak, readings } = summarize(values);
+  if (peak === null) return <Empty title="No readings for this yet" />;
+  const top = axisMax(peak);
+  const left = 44,
+    right = 620,
+    base = 190,
+    height = 170;
   const start = Date.parse(points[0].at),
     end = Date.parse(points[points.length - 1].at);
   const coords = values.map((value, i) =>
     value === null
       ? null
       : [
-          20 + (560 * (Date.parse(points[i].at) - start)) / Math.max(1, end - start),
-          150 - (130 * value) / max,
+          left + ((right - left) * (Date.parse(points[i].at) - start)) / Math.max(1, end - start),
+          base - (height * value) / top,
         ],
   );
-  function connected(left: number, right: number) {
+  function connected(from: number, to: number) {
     return (
-      !!coords[left] &&
-      !!coords[right] &&
-      Date.parse(points[right].at) - Date.parse(points[left].at) <= 120000
+      !!coords[from] &&
+      !!coords[to] &&
+      Date.parse(points[to].at) - Date.parse(points[from].at) <= GAP_MS
     );
   }
   const path = coords
@@ -334,30 +360,42 @@ function HistoryChart({
       point ? `${connected(index - 1, index) ? "L" : "M"}${point[0]},${point[1]}` : "",
     )
     .join(" ");
+  const ticks = [0, top / 2, top];
   return (
-    <div>
-      <p>
-        {metric.label} · Latest: {number(values[values.length - 1], metric.unit)} · Peak:{" "}
-        {number(Math.max(...known), metric.unit)}
-      </p>
-      <svg
-        viewBox="0 0 600 170"
-        role="img"
-        aria-label={`${metric.label} over time`}
-        style={{ width: "100%", maxHeight: 220 }}
-      >
-        <path d="M20 20 V150 H580" stroke="currentColor" opacity={0.3} fill="none" />
-        <path d={path} stroke="currentColor" strokeWidth={2} fill="none" />
+    <figure className="history-chart">
+      <figcaption>
+        <strong>{metric.label}</strong> is {number(latest, metric.unit)} now, and reached{" "}
+        {number(peak, metric.unit)} at most.
+      </figcaption>
+      <svg viewBox="0 0 640 220" role="img" aria-label={`${metric.label} over time`}>
+        {ticks.map((tick) => {
+          const y = base - (height * tick) / top;
+          return (
+            <g key={tick}>
+              <line x1={left} x2={right} y1={y} y2={y} className="chart-grid" />
+              <text x={left - 8} y={y + 4} textAnchor="end" className="chart-label">
+                {number(tick)}
+              </text>
+            </g>
+          );
+        })}
+        <path d={path} className="chart-line" />
         {coords.map((p, i) =>
           p && !connected(i - 1, i) && !connected(i, i + 1) ? (
-            <circle key={i} cx={p[0]} cy={p[1]} r={3} fill="currentColor" />
+            <circle key={i} cx={p[0]} cy={p[1]} r={3} className="chart-dot" />
           ) : null,
         )}
+        <text x={left} y={212} className="chart-label">
+          {clock(start)}
+        </text>
+        <text x={right} y={212} textAnchor="end" className="chart-label">
+          {clock(end)}
+        </text>
       </svg>
-      <p>
-        {new Date(start).toLocaleString()} — {new Date(end).toLocaleString()} · {known.length}{" "}
-        readings; missing values are gaps.
+      <p className="hint">
+        {readings} readings, {new Date(start).toLocaleDateString()}. A break in the line means the
+        value was not reported.
       </p>
-    </div>
+    </figure>
   );
 }

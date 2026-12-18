@@ -34,6 +34,15 @@
   --control-h: 32px;
   --topbar-h: 48px;
   --rail-w: 48px;
+  /* One spacing scale (4px steps); panels share one inner inset so headings, forms and tables line up. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --panel-inset: var(--space-5);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -333,7 +342,7 @@ input[type="range"] {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-2);
   font-size: 13px;
   font-weight: 400;
   color: var(--ink-2);
@@ -389,13 +398,13 @@ legend {
 .form-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--space-4);
   align-items: end;
 }
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--space-4);
 }
 .stack > .field > input,
 .stack > .field > select,
@@ -690,9 +699,19 @@ legend {
   color: var(--resin);
 }
 .nav-group .nav-children {
-  margin: 4px 0 4px 15px;
-  padding-left: 8px;
+  margin: var(--space-1) 0 var(--space-1) 15px;
+  padding-left: var(--space-2);
   border-left: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.nav-section-title {
+  display: block;
+  padding: var(--space-1) var(--space-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 .nav-group .nav-children a {
   height: auto;
@@ -732,7 +751,7 @@ legend {
   gap: 12px 24px;
   align-items: flex-end;
   justify-content: space-between;
-  padding: 28px 32px 20px;
+  padding: var(--space-6) var(--space-7) var(--space-5);
   border-bottom: 1px solid var(--line);
 }
 .page-header h1 {
@@ -747,10 +766,10 @@ legend {
   max-width: 70ch;
 }
 .page {
-  padding: 24px 32px 48px;
+  padding: var(--space-6) var(--space-7) 48px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--space-6);
   flex: 1;
 }
 .page-error {
@@ -775,11 +794,15 @@ legend {
 .panel-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px 20px;
+  gap: var(--space-3) var(--space-5);
   align-items: flex-start;
   justify-content: space-between;
-  padding: 14px 18px;
+  padding: var(--space-4) var(--panel-inset);
   border-bottom: 1px solid var(--line);
+}
+/* A heading with nothing under it (an explanation-only panel) needs no divider. */
+.panel-heading:last-child {
+  border-bottom: 0;
 }
 .panel-heading h2 {
   font-size: 14px;
@@ -804,13 +827,13 @@ th {
   font-weight: 400;
   font-size: 12px;
   color: var(--muted);
-  padding: 8px 14px;
+  padding: var(--space-2) var(--panel-inset);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 td {
-  padding: 9px 14px;
+  padding: var(--space-3) var(--panel-inset);
   font-size: 13px;
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
@@ -936,8 +959,8 @@ tr.revoked td {
   margin: 12px 20px 0;
 }
 .notice {
-  margin: 0 0 12px;
-  padding: 10px 14px;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius);
   border: 1px solid color-mix(in srgb, var(--resin) 35%, transparent);
   background: var(--resin-tint);
@@ -945,7 +968,7 @@ tr.revoked td {
   font-size: 13px;
 }
 .empty {
-  padding: 36px 20px;
+  padding: var(--space-7) var(--panel-inset);
   text-align: center;
   color: var(--muted);
 }
@@ -1017,13 +1040,13 @@ pre {
 .stack-panels {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--space-6);
 }
 .inline-setting {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px 20px 22px;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--panel-inset);
   border-top: 1px solid var(--line);
 }
 .inline-setting > p {
@@ -1063,11 +1086,13 @@ table.roomy td .chips {
 .settings-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 16px 18px 20px;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--panel-inset);
   max-width: 720px;
 }
-.settings-body.fill {
+.settings-body.fill,
+/* An empty-state is centred in the whole panel, not in the 720px form column. */
+.settings-body:has(> .empty) {
   max-width: none;
 }
 /* Text and tables use the full panel; forms and single fields keep a readable width. */
@@ -1606,7 +1631,7 @@ dialog.confirm h2 {
   flex: 1 1 200px;
   min-width: 0;
   min-height: 0;
-  padding: 14px 20px 12px;
+  padding: var(--space-4) var(--panel-inset);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1619,6 +1644,41 @@ dialog.confirm h2 {
 }
 .stat + .stat {
   border-left: 1px solid var(--soft);
+}
+/* Many tiles: four to a row so the columns line up, however many there are. */
+.metric-picker.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.metric-picker.tiles .stat + .stat {
+  border-left: 0;
+}
+.metric-picker.tiles .stat {
+  border-left: 1px solid var(--soft);
+  border-top: 1px solid var(--soft);
+}
+.metric-picker.tiles .stat:nth-child(4n + 1) {
+  border-left: 0;
+}
+.metric-picker.tiles .stat:nth-child(-n + 4) {
+  border-top: 0;
+}
+@media (max-width: 900px) {
+  .metric-picker.tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metric-picker.tiles .stat:nth-child(4n + 1) {
+    border-left: 1px solid var(--soft);
+  }
+  .metric-picker.tiles .stat:nth-child(2n + 1) {
+    border-left: 0;
+  }
+  .metric-picker.tiles .stat:nth-child(-n + 4) {
+    border-top: 1px solid var(--soft);
+  }
+  .metric-picker.tiles .stat:nth-child(-n + 2) {
+    border-top: 0;
+  }
 }
 .stat:hover:not(:disabled) {
   background: var(--soft);
@@ -1643,6 +1703,46 @@ dialog.confirm h2 {
 .chart-body {
   padding: 16px 20px;
   position: relative;
+}
+.history-chart {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.history-chart figcaption {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.history-chart figcaption strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.history-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+}
+.history-chart .hint {
+  margin: 0;
+}
+.chart-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.chart-label {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.chart-line {
+  fill: none;
+  stroke: var(--leaf);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.chart-dot {
+  fill: var(--leaf);
 }
 .chart-body > .hint {
   position: absolute;

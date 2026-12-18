@@ -115,7 +115,7 @@ test("edit routing policy and preview exact model without inference", async ({ p
   });
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
-  await page.getByRole("link", { name: "Routing", exact: true }).click();
+  await page.getByRole("link", { name: "Replicas & routing", exact: true }).click();
   const panel = page.getByRole("region", { name: "Routing and capacity" });
   await panel.getByRole("button", { name: "Edit routing policy" }).click();
   await panel.getByLabel("Strategy").selectOption("cache_aware");

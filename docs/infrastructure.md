@@ -9,6 +9,24 @@ P0 provides read-only GPU fleet monitoring independent of Queen's inference path
 - Queen serves `GET /admin/api/infrastructure/nodes` only behind the existing Admin/Owner authorization. Browser never accesses the collector directly.
 - The Admin console includes an Infrastructure page; P0 monitoring remains read-only. If the collector is not configured the page displays a disabled state. The existing gateway continues to serve inference independently.
 
+## Admin menu
+
+Admin → Infrastructure has nine pages in three groups. Pages that used to be separate now sit together on one page, each as its own panel:
+
+| Group | Page | Contains |
+|---|---|---|
+| Essentials | Guided setup | The setup wizard |
+| Essentials | Machines & engines | Compute nodes, live GPU readings, inference engines and model aliases |
+| Essentials | History & alerts | Hardware history, alerts, speed test |
+| Review and plan | Production readiness | Readiness checks |
+| Review and plan | Model management | Aliases, metadata and registered models |
+| Managed pools | Replicas & routing | Model replicas, routing policy |
+| Managed pools | Deploy a model | Placement planner, model activation, canary rollout |
+| Managed pools | Scaling & capacity | Autoscaling, warm standby, workload scheduling, capacity benchmarks |
+| Managed pools | Operations & maintenance | Operations, maintenance, cluster topology, configuration |
+
+Older links such as `?view=infrastructure&section=engines` still work: they open the page that now holds that panel. The old-to-new map is `mergedSections` in `web/src/components/infrastructure.tsx`.
+
 ## Run locally (Linux management host)
 
 1. Configure a dedicated unprivileged SSH account on each Linux GPU node, with a dedicated key and verified host keys. The collector does not accept host keys automatically and does not use sudo. Restrict the account to read-only monitoring commands using your site's SSH policy. Ensure `ssh` is installed on the collector host and `nvidia-smi` is available on the nodes.

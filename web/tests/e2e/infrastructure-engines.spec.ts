@@ -127,7 +127,7 @@ for (const wizard of [false, true]) {
         await setup.getByRole("button", { name: "Save node" }).click();
         await expect(setup.getByText("Selected node:", { exact: false })).toBeVisible();
       } else {
-        await page.getByRole("link", { name: "Engines & models", exact: true }).click();
+        await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
       }
       const panel = page.getByRole("region", { name: "Engine and model management" });
       await panel.getByRole("button", { name: "Add engine", exact: true }).click();
@@ -185,7 +185,7 @@ for (const wizard of [false, true]) {
         ).toBeVisible();
         await expect(setup.getByText(/Queen alias: coding-local/)).toBeVisible();
         await setup.getByRole("button", { name: "Close wizard" }).click();
-        await page.getByRole("link", { name: "Engines & models", exact: true }).click();
+        await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
       }
       await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();
       await expect(panel.getByRole("button", { name: "Remove engine" })).toBeDisabled();
@@ -229,7 +229,7 @@ test("registered engines remain visible while collector is unavailable", async (
     }),
   );
   await page.goto("/admin?view=infrastructure");
-  await page.getByRole("link", { name: "Engines & models", exact: true }).click();
+  await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
   const panel = page.getByRole("region", { name: "Engine and model management" });
   await expect(panel.getByRole("heading", { name: "local-coding · vllm" })).toBeVisible();
   await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();

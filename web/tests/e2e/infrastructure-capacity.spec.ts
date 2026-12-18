@@ -139,10 +139,10 @@ test("owner runs bounded capacity benchmark and sees advisory result", async ({ 
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   const capacityMenu = page
     .getByRole("list", { name: "Infrastructure sections" })
-    .getByRole("link", { name: "Capacity benchmarks", exact: true });
+    .getByRole("link", { name: "Scaling & capacity", exact: true });
   await capacityMenu.click();
   await expect(capacityMenu).toHaveAttribute("aria-current", "page");
-  await expect(page).toHaveURL(/section=capacity/);
+  await expect(page).toHaveURL(/section=autoscaling/);
   await expect(page.getByRole("region", { name: "Fleet summary" })).toHaveCount(0);
   const panel = page.getByRole("region", { name: "Capacity benchmark" });
   await panel.getByLabel("Benchmark replica").selectOption("gpu");

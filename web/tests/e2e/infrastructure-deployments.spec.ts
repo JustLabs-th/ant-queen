@@ -76,7 +76,7 @@ test("register a deployment profile, restart safely and create its pool provider
   });
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
-  await page.getByRole("link", { name: "Model replicas", exact: true }).click();
+  await page.getByRole("link", { name: "Replicas & routing", exact: true }).click();
   const panel = page.getByRole("region", { name: "Model replicas" });
   await panel.getByRole("button", { name: "Register replica", exact: true }).click();
   const register = page.getByRole("dialog", { name: "Register coding-gpu?" });

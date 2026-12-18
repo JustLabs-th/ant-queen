@@ -7,7 +7,12 @@ import { ConnectorsPanel, KeysPanel, ModelsPanel, ProvidersPanel } from "./setti
 import { RequestsPanel } from "./requests";
 import { UsersPanel, AuditPanel } from "./users";
 import { WorkersPanel } from "./workers";
-import { InfrastructurePanel, infrastructureSections } from "./infrastructure";
+import {
+  InfrastructurePanel,
+  infrastructureGroups,
+  infrastructureSections,
+  resolveInfrastructureSection,
+} from "./infrastructure";
 import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
 import { PoliciesPanel } from "./policies";
@@ -127,7 +132,7 @@ export function Dashboard() {
   const sections = infrastructureSections.filter((section) => !("ownerOnly" in section) || owner);
   const infrastructureSection =
     view === "infrastructure"
-      ? sections.find((section) => section.id === params.section)
+      ? sections.find((section) => section.id === resolveInfrastructureSection(params.section))
       : undefined;
 
   function go(patch: ParamPatch) {
@@ -286,11 +291,22 @@ export function Dashboard() {
                       </a>
                       {v === "infrastructure" && view === v && (
                         <ul className="nav-children" aria-label="Infrastructure sections">
-                          {sections.map(({ id, label }) => (
-                            <li key={id}>
-                              <a {...navLink(v, id)}>{label}</a>
-                            </li>
-                          ))}
+                          {infrastructureGroups.map((group) => {
+                            const items = sections.filter((s) => s.group === group.id);
+                            if (!items.length) return null;
+                            return (
+                              <li key={group.id} className="nav-section">
+                                <span className="nav-section-title">{group.title}</span>
+                                <ul aria-label={group.title}>
+                                  {items.map(({ id, label }) => (
+                                    <li key={id}>
+                                      <a {...navLink(v, id)}>{label}</a>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </li>
+                            );
+                          })}
                         </ul>
                       )}
                     </li>

@@ -1,0 +1,21 @@
+# The infrastructure collector shells out to ssh and ssh-keyscan to read GPU hosts, so it cannot use
+# the distroless image the gateway runs on.
+FROM golang:1.26.10-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/infrastructure ./cmd/infrastructure
+FROM debian:bookworm-slim
+# The slim image has no CA bundle yet, so borrow the build stage's to let apt use https mirrors.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's,http://deb.debian.org,https://deb.debian.org,g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends openssh-client ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 65532 --create-home --shell /usr/sbin/nologin collector
+COPY --from=build /out/infrastructure /app/infrastructure
+USER collector
+WORKDIR /home/collector
+ENTRYPOINT ["/app/infrastructure"]
+CMD ["-config", "/etc/queen-infrastructure/infrastructure.json", "-listen", "127.0.0.1:4190"]

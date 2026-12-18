@@ -66,7 +66,7 @@ test("node wizard requires independent fingerprint confirmation before saving", 
   });
 
   await page.goto("/admin?view=infrastructure");
-  await page.getByRole("link", { name: "Compute nodes", exact: true }).click();
+  await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
   const panel = page.getByRole("region", { name: "Node management" });
   await panel.getByRole("button", { name: "Add node", exact: true }).click();
   await panel.getByLabel("Node ID").fill("spark-lab");

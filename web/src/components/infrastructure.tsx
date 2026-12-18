@@ -71,28 +71,40 @@ type Snapshot = { enabled: boolean; nodes: NodeSample[] };
 const memory = (used: number | null, total: number | null) =>
   used == null || total == null ? "—" : number(used / 1024) + " / " + number(total / 1024, " GiB");
 
+/** The menu is grouped by how often a page is needed; managed-pool pages come last. */
+export const infrastructureGroups = [
+  { id: "essentials", title: "Essentials" },
+  { id: "review", title: "Review and plan" },
+  { id: "pools", title: "Managed pools" },
+] as const;
+
 export const infrastructureSections = [
-  { id: "setup", label: "Guided setup", ownerOnly: true },
-  { id: "readiness", label: "Production readiness" },
-  { id: "models", label: "Model management" },
-  { id: "placement", label: "Placement planner" },
-  { id: "activation", label: "Model activation" },
-  { id: "rollout", label: "Canary rollout" },
-  { id: "autoscaling", label: "Autoscaling" },
-  { id: "scheduling", label: "Workload scheduling" },
-  { id: "operations", label: "Operations" },
-  { id: "maintenance", label: "Maintenance" },
-  { id: "nodes", label: "Compute nodes" },
-  { id: "engines", label: "Engines & models" },
-  { id: "topology", label: "Cluster topology" },
-  { id: "replicas", label: "Model replicas" },
-  { id: "routing", label: "Routing" },
-  { id: "configuration", label: "Configuration" },
-  { id: "capacity", label: "Capacity benchmarks" },
-  { id: "analytics", label: "History & alerts" },
+  { id: "setup", label: "Guided setup", group: "essentials", ownerOnly: true },
+  { id: "nodes", label: "Machines & engines", group: "essentials" },
+  { id: "analytics", label: "History & alerts", group: "essentials" },
+  { id: "readiness", label: "Production readiness", group: "review" },
+  { id: "models", label: "Model management", group: "review" },
+  { id: "replicas", label: "Replicas & routing", group: "pools" },
+  { id: "placement", label: "Deploy a model", group: "pools" },
+  { id: "autoscaling", label: "Scaling & capacity", group: "pools" },
+  { id: "operations", label: "Operations & maintenance", group: "pools" },
 ] as const;
 
 type InfrastructureSection = (typeof infrastructureSections)[number]["id"];
+
+/** Pages that now live inside another page, so older links and bookmarks still land on their content. */
+const mergedSections: Record<string, InfrastructureSection> = {
+  engines: "nodes",
+  routing: "replicas",
+  activation: "placement",
+  rollout: "placement",
+  scheduling: "autoscaling",
+  capacity: "autoscaling",
+  topology: "operations",
+  maintenance: "operations",
+  configuration: "operations",
+};
+export const resolveInfrastructureSection = (id?: string) => (id && mergedSections[id]) || id;
 
 export function InfrastructurePanel({
   section,
@@ -113,37 +125,39 @@ export function InfrastructurePanel({
       return <ProductionReadinessPanel generation={generation} />;
     case "models":
       return <ModelManagementPanel {...props} onCatalogChange={onCatalogChange} />;
+    case "replicas":
+      return (
+        <div className="stack-panels">
+          <ReplicaPanel {...props} onCatalogChange={onCatalogChange} />
+          <RoutingManagementPanel {...props} />
+        </div>
+      );
     case "placement":
-      return <PlacementPlannerPanel {...props} />;
-    case "activation":
-      return <ActivationWizardPanel {...props} />;
-    case "rollout":
-      return <RolloutPanel {...props} />;
+      return (
+        <div className="stack-panels">
+          <PlacementPlannerPanel {...props} />
+          <ActivationWizardPanel {...props} />
+          <RolloutPanel {...props} />
+        </div>
+      );
     case "autoscaling":
       return (
-        <>
+        <div className="stack-panels">
           <AutoscalingPanel {...props} />
           <WarmStandbyPanel />
-        </>
+          <WorkloadSchedulingPanel {...props} />
+          <CapacityManagementPanel {...props} />
+        </div>
       );
-    case "scheduling":
-      return <WorkloadSchedulingPanel {...props} />;
     case "operations":
-      return <OperationsPanel {...props} />;
-    case "maintenance":
-      return <MaintenancePanel {...props} />;
-    case "engines":
-      return <EngineManagementPanel {...props} onCatalogChange={onCatalogChange} />;
-    case "topology":
-      return <ClusterPanel {...props} />;
-    case "replicas":
-      return <ReplicaPanel {...props} onCatalogChange={onCatalogChange} />;
-    case "routing":
-      return <RoutingManagementPanel {...props} />;
-    case "configuration":
-      return <ConfigurationManagementPanel {...props} onChange={onCatalogChange} />;
-    case "capacity":
-      return <CapacityManagementPanel {...props} />;
+      return (
+        <div className="stack-panels">
+          <OperationsPanel {...props} />
+          <MaintenancePanel {...props} />
+          <ClusterPanel {...props} />
+          <ConfigurationManagementPanel {...props} onChange={onCatalogChange} />
+        </div>
+      );
     case "analytics":
       return <AnalyticsPanel generation={generation} />;
     default:
@@ -231,7 +245,7 @@ function InfrastructureMonitoring({
           <h2>Fleet summary</h2>
           <p>
             {snapshot.nodes.filter((node) => node.status === "online").length} of{" "}
-            {snapshot.nodes.length} nodes online ? GPU monitoring
+            {snapshot.nodes.length} nodes online · GPU monitoring
           </p>
         </section>
         {owner && (
@@ -250,6 +264,11 @@ function InfrastructureMonitoring({
   return (
     <div className="stack-panels">
       <NodeRegistryPanel generation={generation} owner={owner} samples={snapshot?.nodes ?? []} />
+      <EngineManagementPanel
+        generation={generation}
+        owner={owner}
+        onCatalogChange={onCatalogChange}
+      />
       {telemetryNotice}
       {snapshot?.enabled &&
         snapshot.nodes.map((node) => (

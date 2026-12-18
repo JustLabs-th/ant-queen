@@ -179,7 +179,7 @@ for (const owner of [true, false]) {
           );
         await page.goto("/admin");
         await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
-        await page.getByRole("link", { name: "Workload scheduling", exact: true }).click();
+        await page.getByRole("link", { name: "Scaling & capacity", exact: true }).click();
         const panel = page.getByRole("region", { name: "Workload scheduling" });
         await panel.getByRole("button", { name: "Open workload scheduling" }).click();
         await panel

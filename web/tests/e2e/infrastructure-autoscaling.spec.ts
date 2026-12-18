@@ -77,7 +77,7 @@ for (const owner of [true, false]) {
         );
       await page.goto("/admin");
       await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
-      await page.getByRole("link", { name: "Autoscaling", exact: true }).click();
+      await page.getByRole("link", { name: "Scaling & capacity", exact: true }).click();
       const panel = page.getByRole("region", { name: "Auto scaling and capacity" });
       await panel.getByRole("button", { name: "Open autoscaling" }).click();
       await panel
