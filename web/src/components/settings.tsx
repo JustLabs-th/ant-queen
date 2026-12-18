@@ -721,6 +721,7 @@ export function ModelEditor({
   model,
   providers,
   fixedMapping = false,
+  bare = false,
   onCancel,
   onSave,
 }: {
@@ -728,6 +729,8 @@ export function ModelEditor({
   model?: Model;
   providers: string[];
   fixedMapping?: boolean;
+  /** Leave out the heading and close button, for when a dialog already has them. */
+  bare?: boolean;
   onCancel: () => void;
   onSave: (name: string, m: Model) => Promise<void>;
 }) {
@@ -762,12 +765,14 @@ export function ModelEditor({
         }
       }}
     >
-      <div className="side-head">
-        <h2 id="model-form-title">{name ? `Edit ${name}` : "Add alias"}</h2>
-        <button type="button" className="icon" aria-label="Close" onClick={onCancel}>
-          <CloseIcon />
-        </button>
-      </div>
+      {!bare && (
+        <div className="side-head">
+          <h2 id="model-form-title">{name ? `Edit ${name}` : "Add alias"}</h2>
+          <button type="button" className="icon" aria-label="Close" onClick={onCancel}>
+            <CloseIcon />
+          </button>
+        </div>
+      )}
       <label className="field">
         Alias
         <input

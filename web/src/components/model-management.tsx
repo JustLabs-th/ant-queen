@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { api, type Model } from "@/lib/api";
+import { aliasesFor, needsAttention, statusLabels, statusTone } from "@/lib/model-inventory";
 import { ModelEditor } from "./settings";
-import { ErrorNote, PanelHeading, StatusPill } from "./ui";
+import { Empty, ErrorNote, Modal, PanelHeading, StatusPill } from "./ui";
 
 type Pool = { pool: string; registered: number; observed: number };
 type PoolModel = {
@@ -40,46 +41,10 @@ type View = {
 type Observation = { ready: boolean; models: string[]; observed_at: string; error?: string };
 type Selection = { provider: string; model: string; kind: "pool" | "registered_engine" };
 const endpoint = "/infrastructure/model-inventory";
-const labels: Record<string, string> = {
-  eligible: "Eligible pool replica",
-  not_eligible: "No eligible replica",
-  not_advertised: "Not advertised",
-  unknown: "Unknown evidence",
-  pool_missing: "Pool not registered",
-  invalid_provider: "Invalid or missing provider",
-  credential_missing: "Credential missing",
-  route_unverified: "Route configuration unverified",
-  unverified: "Outside pool evidence",
-};
+const capability = (val?: boolean) => (val === undefined ? "Unknown" : val ? "Yes" : "No");
 
+/** Model management: which names clients can call, and which engine models still have no name. */
 export function ModelManagementPanel({
-  generation,
-  owner,
-  onCatalogChange,
-}: {
-  generation: number;
-  owner: boolean;
-  onCatalogChange: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <section className="panel" aria-label="Model management center">
-      <PanelHeading
-        title="Model management center"
-        description="Discover exact model IDs, inspect pool availability, and create aliases with explicit deployment metadata."
-      >
-        <button type="button" onClick={() => setOpen((v) => !v)}>
-          {open ? "Close model center" : "Open model center"}
-        </button>
-      </PanelHeading>
-      {open && (
-        <ModelCenter generation={generation} owner={owner} onCatalogChange={onCatalogChange} />
-      )}
-    </section>
-  );
-}
-
-function ModelCenter({
   generation,
   owner,
   onCatalogChange,
@@ -95,15 +60,14 @@ function ModelCenter({
   const [query, setQuery] = useState("");
   const [pool, setPool] = useState("");
   const [status, setStatus] = useState("");
-  const [direct, setDirect] = useState("");
-  const [obs, setObs] = useState<Observation | null>(null);
+  const [seen, setSeen] = useState<Record<string, Observation>>({});
   const [selected, setSelected] = useState<Selection | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const c = new AbortController();
     setView(null);
-    setObs(null);
+    setSeen({});
     setSelected(null);
     setError("");
     void api<View>(endpoint, { signal: c.signal })
@@ -129,21 +93,18 @@ function ModelCenter({
   const matches = (...values: string[]) =>
     values.some((value) => value.toLowerCase().includes(query.trim().toLowerCase()));
   const engineProviders = view?.providers.filter((p) => p.kind === "registered_engine") ?? [];
-  const directProvider = engineProviders.find((p) => p.name === direct);
 
-  async function discover() {
-    if (!owner || !directProvider?.importable || busy) return;
+  async function checkModels(provider: Provider) {
+    if (!owner || !provider.importable || busy) return;
     setError("");
     setMessage("");
-    setObs(null);
-    setSelected(null);
     setBusy(true);
     try {
       const result = await api<Observation>(
-        "/infrastructure/engine-providers/" + encodeURIComponent(directProvider.name) + "/discover",
+        "/infrastructure/engine-providers/" + encodeURIComponent(provider.name) + "/discover",
         { method: "POST" },
       );
-      setObs(result);
+      setSeen((old) => ({ ...old, [provider.name]: result }));
       if (!result.ready) setError(result.error ?? "Discovery not ready.");
     } catch (e) {
       setError(String(e));
@@ -188,341 +149,365 @@ function ModelCenter({
     }
   }
 
+  function choose(next: Selection) {
+    setSelected(next);
+    setError("");
+    setMessage("");
+  }
+
   const aliasMatches = (a: Alias) =>
     (!status || a.status === status) &&
     matches(a.name, a.model.model, a.model.provider, a.pool ?? "");
   const poolModelMatches = (m: PoolModel) =>
     (!pool || m.pool === pool) && matches(m.pool, m.model, ...m.engines);
+  const showPools = !!view && (view.inventory.models.length > 0 || view.inventory.pools.length > 0);
+
   return (
-    <>
-      <ErrorNote error={error} />
-      <div className="settings-body fill">
-        {message && (
-          <p role="status" className="notice">
-            {message}
-          </p>
-        )}
-        <div className="actions">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setMessage("");
-              setReload((n) => n + 1);
-            }}
-          >
-            Refresh model inventory
-          </button>
-          <a href="?view=models">Edit existing aliases in Models</a>
-        </div>
-        {!view && !error && (
-          <p role="status" className="hint">
-            Loading model inventory…
-          </p>
-        )}
-        {view && (
-          <>
-            <p>
-              <strong>{view.aliases.length}</strong> Queen aliases ·{" "}
-              <strong>{view.inventory.models.length}</strong> observed pool/model pairs
-            </p>
-            {view.inventory.available ? (
-              <p className="hint">
-                Pool snapshot: {new Date(view.inventory.observed_at).toLocaleString()}. Eligibility
-                is point-in-time admission evidence, not a live inference test or credential check.
-              </p>
-            ) : (
-              <p className="hint">
-                Controller model inventory unavailable. Catalog remains visible; pool availability
-                is unknown.
-              </p>
-            )}
-            {view.inventory.truncated && (
-              <p className="hint">Model inventory truncated; absent models may still exist.</p>
-            )}
-            <label className="field">
-              Search models and aliases
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Alias, exact ID, provider or engine"
-              />
-            </label>
-            <h3>Managed pool inventory</h3>
-            <label className="field">
-              Pool filter
-              <select
-                aria-label="Pool filter"
-                value={pool}
-                onChange={(e) => setPool(e.target.value)}
-              >
-                <option value="">All pools</option>
-                {view.inventory.pools.map((p) => (
-                  <option key={p.pool} value={p.pool}>
-                    {p.pool} ({p.observed}/{p.registered} observed)
-                  </option>
-                ))}
-              </select>
-            </label>
-          </>
-        )}
-      </div>
+    <div className="stack-panels" role="region" aria-label="Model management">
+      {!selected && <ErrorNote error={error} />}
+      {message && (
+        <p role="status" className="notice">
+          {message}
+        </p>
+      )}
+      {!view && !error && (
+        <p role="status" className="hint">
+          Loading models…
+        </p>
+      )}
       {view && (
         <>
-          <div className="table-scroll">
-            <table aria-label="Discovered pool models">
-              <thead>
-                <tr>
-                  <th>Pool / exact model ID</th>
-                  <th>Engine / replicas</th>
-                  <th>Eligible now</th>
-                  <th>Pool providers</th>
-                </tr>
-              </thead>
-              <tbody>
-                {view.inventory.models.filter(poolModelMatches).map((m) => {
-                  const providers = view.providers.filter(
-                    (p) => p.kind === "pool" && p.pool === m.pool,
-                  );
-                  return (
-                    <tr key={JSON.stringify([m.pool, m.model])}>
-                      <td>
-                        <strong>{m.pool}</strong>
-                        <small className="mono">{m.model}</small>
-                      </td>
-                      <td>
-                        {m.engines.join(", ")}
-                        <small>{m.replicas.join(", ")}</small>
-                      </td>
-                      <td>
-                        {m.eligible_replicas} / {m.replicas.length} replicas · {m.eligible_nodes}{" "}
-                        nodes
-                      </td>
-                      <td>
-                        {!providers.length
-                          ? "Create a pool provider in deployment management first."
-                          : providers.map((p) => (
-                              <div key={p.name} className="actions">
-                                {p.name}
-                                {owner && p.importable && m.eligible_replicas > 0 && (
-                                  <button
-                                    type="button"
-                                    disabled={busy || !!selected}
-                                    onClick={() => {
-                                      setSelected({
-                                        provider: p.name,
-                                        model: m.model,
-                                        kind: "pool",
-                                      });
-                                      setError("");
-                                      setMessage("");
-                                    }}
-                                  >
-                                    Import {m.model} via {p.name}
-                                  </button>
-                                )}
-                                {!p.importable && <small>Route configuration unverified</small>}
-                              </div>
-                            ))}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div className="settings-body fill">
-            {!view.inventory.models.some(poolModelMatches) && (
-              <p className="hint">No matching observed pool models.</p>
+          <section className="panel" aria-label="Summary">
+            <div className="metric-picker tiles">
+              <div className="stat">
+                <span className="stat-label">Queen aliases</span>
+                <strong>{view.aliases.length}</strong>
+                <small>Names clients can use</small>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Need attention</span>
+                <strong>{view.aliases.filter((a) => needsAttention(a.status)).length}</strong>
+                <small>Aliases that do not map to a working model</small>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Direct engines</span>
+                <strong>{engineProviders.length}</strong>
+                <small>Registered with Queen</small>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Pool models ready</span>
+                <strong>
+                  {view.inventory.available
+                    ? view.inventory.models.filter((m) => m.eligible_replicas > 0).length
+                    : "—"}
+                </strong>
+                <small>
+                  {view.inventory.available
+                    ? `Read ${new Date(view.inventory.observed_at).toLocaleTimeString()}`
+                    : "Pool availability is unknown"}
+                </small>
+              </div>
+            </div>
+            {!view.inventory.available && (
+              <div className="settings-body fill">
+                <p className="hint">
+                  Controller model inventory unavailable. Catalog remains visible; pool availability
+                  is unknown.
+                </p>
+              </div>
             )}
-            <h3>Registered direct engines</h3>
-            <p className="hint">
-              Discover through the existing registered engine interface. Owner only; no inference is
-              sent. Other providers remain unverified.
-            </p>
-            {engineProviders.length > 0 ? (
-              <>
+            {view.inventory.truncated && (
+              <div className="settings-body fill">
+                <p className="hint">Model inventory truncated; absent models may still exist.</p>
+              </div>
+            )}
+          </section>
+
+          <section className="panel" aria-label="Queen aliases">
+            <PanelHeading
+              title="Aliases"
+              description="The model names clients put in their requests, and what each one points at. Context and capabilities are what the operator declared, never guessed from a model name."
+            >
+              <a className="button" href="?view=models">
+                Edit aliases in Models
+              </a>
+            </PanelHeading>
+            <div className="settings-body fill">
+              <div className="toolbar">
                 <label className="field">
-                  Registered engine
+                  Search models and aliases
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Alias, exact ID, provider or engine"
+                  />
+                </label>
+                <label className="field">
+                  Mapping status
                   <select
-                    aria-label="Registered engine"
-                    value={direct}
-                    disabled={busy || !!selected}
-                    onChange={(e) => {
-                      setDirect(e.target.value);
-                      setObs(null);
-                      setError("");
-                    }}
+                    aria-label="Mapping status"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
                   >
-                    <option value="">Select engine</option>
-                    {engineProviders.map((p) => (
-                      <option key={p.name} value={p.name}>
-                        {p.name} · {p.engine} · {p.node}
+                    <option value="">All statuses</option>
+                    {Object.entries(statusLabels).map(([value, label]) => (
+                      <option value={value} key={value}>
+                        {label}
                       </option>
                     ))}
                   </select>
                 </label>
-                {owner && (
-                  <div className="actions">
-                    <button
-                      type="button"
-                      disabled={busy || !!selected || !directProvider?.importable}
-                      onClick={() => void discover()}
-                    >
-                      Discover registered engine models
-                    </button>
-                  </div>
-                )}
-                {obs?.ready && (
-                  <div>
-                    <p className="hint">Observed {new Date(obs.observed_at).toLocaleString()}</p>
-                    <ul>
-                      {obs.models
-                        .filter((id) => matches(id, direct))
-                        .map((id) => (
-                          <li key={id}>
-                            <span className="actions">
-                              <code className="mono">{id}</code>
-                              {owner && (
-                                <button
-                                  type="button"
-                                  disabled={busy || !!selected}
-                                  onClick={() => {
-                                    setSelected({
-                                      provider: direct,
-                                      model: id,
-                                      kind: "registered_engine",
-                                    });
-                                    setError("");
-                                    setMessage("");
-                                  }}
-                                >
-                                  Import {id} via {direct}
-                                </button>
-                              )}
-                            </span>
-                          </li>
-                        ))}
-                    </ul>
-                  </div>
-                )}
-              </>
-            ) : (
-              <p className="hint">No registered direct engines.</p>
-            )}
-            {selected && owner && (
-              <aside className="panel" aria-label="Import model alias">
-                <div className="settings-body">
-                  <p>
-                    Import a new alias for {selected.provider} → {selected.model}. Enter explicit
-                    limits and optional metadata; Queen will recheck the exact model and target
-                    before saving.
-                  </p>
-                  <ModelEditor
-                    key={JSON.stringify(selected)}
-                    name=""
-                    providers={[selected.provider]}
-                    model={{
-                      provider: selected.provider,
-                      model: selected.model,
-                      max_input_tokens: 0,
-                      max_output_tokens: 0,
-                      input_usd_per_million: 0,
-                      output_usd_per_million: 0,
-                    }}
-                    fixedMapping
-                    onCancel={() => {
-                      if (!busy) setSelected(null);
-                    }}
-                    onSave={save}
-                  />
+              </div>
+              {view.aliases.filter(aliasMatches).length > 0 ? (
+                <div className="alias-grid">
+                  {view.aliases.filter(aliasMatches).map((a) => (
+                    <article className="resource" key={a.name} aria-label={a.name}>
+                      <header className="resource-head">
+                        <h3>{a.name}</h3>
+                        <StatusPill
+                          state={statusTone[a.status] ?? "pending"}
+                          label={statusLabels[a.status] ?? "Not checked"}
+                        />
+                      </header>
+                      <p className="mono alias-target">{a.model.model}</p>
+                      <p className="hint">
+                        via {a.model.provider} · {a.pool || "direct engine or external"}
+                      </p>
+                      <dl className="facts compact">
+                        <div>
+                          <dt>Context</dt>
+                          <dd>{a.model.context_window_tokens?.toLocaleString() ?? "Unknown"}</dd>
+                        </div>
+                        <div>
+                          <dt>Quantization</dt>
+                          <dd>{a.model.quantization || "Unknown"}</dd>
+                        </div>
+                        <div>
+                          <dt>Max input</dt>
+                          <dd>{a.model.max_input_tokens.toLocaleString()}</dd>
+                        </div>
+                        <div>
+                          <dt>Max output</dt>
+                          <dd>{a.model.max_output_tokens.toLocaleString()}</dd>
+                        </div>
+                      </dl>
+                      <p className="chips">
+                        <span className="chip">Images: {capability(a.model.images)}</span>
+                        <span className="chip">PDF: {capability(a.model.pdf)}</span>
+                        <span className="chip">Thinking: {capability(a.model.thinking)}</span>
+                      </p>
+                    </article>
+                  ))}
                 </div>
-              </aside>
-            )}
-            <h3>Queen aliases and metadata</h3>
-            <label className="field">
-              Alias mapping status
-              <select
-                aria-label="Alias mapping status"
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
+              ) : (
+                <Empty title={view.aliases.length ? "No matching aliases" : "No aliases yet"}>
+                  {view.aliases.length
+                    ? "Try a different search or status."
+                    : "Add one from a model your engines serve, below."}
+                </Empty>
+              )}
+            </div>
+          </section>
+
+          <section className="panel" aria-label="Models on your engines">
+            <PanelHeading
+              title="Give an engine's model a name"
+              description="Ask an engine which models it serves, then add an alias clients can use. Nothing is sent to the model, and no existing alias is replaced."
+            />
+            <div className="settings-body fill">
+              {engineProviders.length === 0 ? (
+                <Empty title="No direct engines registered">
+                  Register an engine on a machine first, under Machines &amp; engines.
+                </Empty>
+              ) : (
+                engineProviders.map((p) => {
+                  const result = seen[p.name];
+                  return (
+                    <article className="resource" key={p.name} aria-label={`Engine ${p.name}`}>
+                      <header className="resource-head">
+                        <h3>{p.name}</h3>
+                        {p.engine && <span className="chip">{p.engine}</span>}
+                        {owner && (
+                          <button
+                            type="button"
+                            disabled={busy || !!selected || !p.importable}
+                            onClick={() => void checkModels(p)}
+                          >
+                            Check models
+                          </button>
+                        )}
+                      </header>
+                      <p className="hint">
+                        on {p.node ?? "an unknown machine"}
+                        {!owner && " · only owners can check an engine"}
+                      </p>
+                      {result?.ready && (
+                        <ul className="model-list" aria-label={`Models on ${p.name}`}>
+                          {result.models
+                            .filter((id) => matches(id, p.name))
+                            .map((id) => {
+                              const named = aliasesFor(view.aliases, p.name, id);
+                              return (
+                                <li key={id}>
+                                  <code className="mono">{id}</code>
+                                  {named.length > 0 && (
+                                    <span className="hint">Already named {named.join(", ")}</span>
+                                  )}
+                                  {owner && (
+                                    <button
+                                      type="button"
+                                      disabled={busy || !!selected}
+                                      aria-label={`Add alias for ${id} via ${p.name}`}
+                                      onClick={() =>
+                                        choose({
+                                          provider: p.name,
+                                          model: id,
+                                          kind: "registered_engine",
+                                        })
+                                      }
+                                    >
+                                      Add alias
+                                    </button>
+                                  )}
+                                </li>
+                              );
+                            })}
+                        </ul>
+                      )}
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          </section>
+
+          {showPools && (
+            <section className="panel" aria-label="Managed pool models">
+              <PanelHeading
+                title="Managed pools"
+                description="Models seen on pool replicas. Ready is what the controller observed a moment ago, not a live test or a credential check."
               >
-                <option value="">All statuses</option>
-                {Object.entries(labels).map(([value, label]) => (
-                  <option value={value} key={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="table-scroll">
-            <table aria-label="Queen model aliases">
-              <thead>
-                <tr>
-                  <th>Alias / exact model</th>
-                  <th>Provider / pool</th>
-                  <th>Mapping evidence</th>
-                  <th>Declared metadata</th>
-                </tr>
-              </thead>
-              <tbody>
-                {view.aliases.filter(aliasMatches).map((a) => (
-                  <tr key={a.name}>
-                    <td>
-                      <strong>{a.name}</strong>
-                      <small className="mono">{a.model.model}</small>
-                    </td>
-                    <td>
-                      {a.model.provider}
-                      <small>{a.pool || "Direct / external"}</small>
-                    </td>
-                    <td>
-                      <StatusPill
-                        state={statusTone[a.status] ?? "pending"}
-                        label={labels[a.status] ?? "Unknown evidence"}
-                      />
-                    </td>
-                    <td>
-                      <div>
-                        Context: {a.model.context_window_tokens?.toLocaleString() ?? "Unknown"}
-                      </div>
-                      <div>Quantization: {a.model.quantization || "Unknown"}</div>
-                      <div>
-                        Limits: {a.model.max_input_tokens.toLocaleString()} in /{" "}
-                        {a.model.max_output_tokens.toLocaleString()} out
-                      </div>
-                      <small>
-                        Images: {capability(a.model.images)} · PDF: {capability(a.model.pdf)} ·
-                        Thinking: {capability(a.model.thinking)}
-                      </small>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="settings-body fill">
-            {!view.aliases.some(aliasMatches) && <p className="hint">No matching Queen aliases.</p>}
-            <p className="hint">
-              Context, quantization and model-level capabilities are operator declarations.
-              Inventory never infers them from a model name.
-            </p>
-          </div>
+                {view.inventory.pools.length > 1 && (
+                  <select
+                    aria-label="Pool filter"
+                    value={pool}
+                    onChange={(e) => setPool(e.target.value)}
+                  >
+                    <option value="">All pools</option>
+                    {view.inventory.pools.map((p) => (
+                      <option key={p.pool} value={p.pool}>
+                        {p.pool} ({p.observed}/{p.registered} observed)
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </PanelHeading>
+              {view.inventory.models.some(poolModelMatches) ? (
+                <div className="table-scroll">
+                  <table aria-label="Discovered pool models">
+                    <thead>
+                      <tr>
+                        <th>Pool / exact model ID</th>
+                        <th>Engine / replicas</th>
+                        <th>Ready now</th>
+                        <th>Pool providers</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {view.inventory.models.filter(poolModelMatches).map((m) => {
+                        const providers = view.providers.filter(
+                          (p) => p.kind === "pool" && p.pool === m.pool,
+                        );
+                        return (
+                          <tr key={JSON.stringify([m.pool, m.model])}>
+                            <td>
+                              <strong>{m.pool}</strong>
+                              <small className="mono">{m.model}</small>
+                            </td>
+                            <td>
+                              {m.engines.join(", ")}
+                              <small>{m.replicas.join(", ")}</small>
+                            </td>
+                            <td>
+                              {m.eligible_replicas} / {m.replicas.length} replicas ·{" "}
+                              {m.eligible_nodes} machines
+                            </td>
+                            <td>
+                              {!providers.length
+                                ? "Create a pool provider in deployment management first."
+                                : providers.map((p) => (
+                                    <div key={p.name} className="actions">
+                                      {p.name}
+                                      {owner && p.importable && m.eligible_replicas > 0 && (
+                                        <button
+                                          type="button"
+                                          disabled={busy || !!selected}
+                                          aria-label={`Add alias for ${m.model} via ${p.name}`}
+                                          onClick={() =>
+                                            choose({
+                                              provider: p.name,
+                                              model: m.model,
+                                              kind: "pool",
+                                            })
+                                          }
+                                        >
+                                          Add alias
+                                        </button>
+                                      )}
+                                      {!p.importable && (
+                                        <small>Route configuration unverified</small>
+                                      )}
+                                    </div>
+                                  ))}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="settings-body fill">
+                  <p className="hint">No matching observed pool models.</p>
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
-    </>
+      {selected && owner && (
+        <Modal
+          title="Add alias"
+          description={`${selected.provider} → ${selected.model}`}
+          busy={busy}
+          onClose={() => setSelected(null)}
+        >
+          <p>
+            Enter explicit limits and any metadata you know; Queen rechecks the exact model and
+            target before saving.
+          </p>
+          <ErrorNote error={error} />
+          <ModelEditor
+            key={JSON.stringify(selected)}
+            name=""
+            providers={[selected.provider]}
+            model={{
+              provider: selected.provider,
+              model: selected.model,
+              max_input_tokens: 0,
+              max_output_tokens: 0,
+              input_usd_per_million: 0,
+              output_usd_per_million: 0,
+            }}
+            fixedMapping
+            bare
+            onCancel={() => {
+              if (!busy) setSelected(null);
+            }}
+            onSave={save}
+          />
+        </Modal>
+      )}
+    </div>
   );
 }
-const capability = (val?: boolean) => (val === undefined ? "Unknown" : val ? "Yes" : "No");
-const statusTone: Record<string, string> = {
-  eligible: "online",
-  not_eligible: "offline",
-  not_advertised: "offline",
-  pool_missing: "offline",
-  invalid_provider: "offline",
-  credential_missing: "offline",
-  route_unverified: "degraded",
-  unknown: "pending",
-  unverified: "pending",
-};

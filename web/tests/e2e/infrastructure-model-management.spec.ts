@@ -125,27 +125,27 @@ async function mockModels(page: Page, available = true) {
   return { imports: () => imports, discoveries: () => discoveries };
 }
 
-test("model center imports exact pool and direct models with explicit metadata", async ({
+test("model management adds aliases from pool and direct engine models with explicit metadata", async ({
   page,
 }) => {
   const calls = await mockModels(page);
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Model management", exact: true }).click();
-  const panel = page.getByRole("region", { name: "Model management center" });
-  await panel.getByRole("button", { name: "Open model center" }).click();
+  // The page loads on its own; there is no centre to open first.
+  const panel = page.getByRole("region", { name: "Model management", exact: true });
   await expect(panel.getByRole("table", { name: "Discovered pool models" })).toBeVisible();
   await expect(
-    panel.getByRole("button", { name: "Import busy-model via coding-pool" }),
+    panel.getByRole("button", { name: "Add alias for busy-model via coding-pool" }),
   ).toHaveCount(0);
   await panel.getByLabel("Search models and aliases").fill("busy-model");
   await expect(
-    panel.getByRole("button", { name: "Import qwen/coder via coding-pool" }),
+    panel.getByRole("button", { name: "Add alias for qwen/coder via coding-pool" }),
   ).toHaveCount(0);
   await panel.getByLabel("Search models and aliases").clear();
 
   async function fill(alias: string) {
-    const form = panel.getByRole("complementary", { name: "Import model alias" });
+    const form = page.getByRole("dialog", { name: "Add alias" });
     await expect(form.getByLabel("Max input tokens", { exact: true })).toHaveValue("");
     await expect(form.getByLabel("Max output tokens", { exact: true })).toHaveValue("");
     await expect(form.getByLabel("Provider model ID")).toHaveAttribute("readonly", "");
@@ -157,30 +157,28 @@ test("model center imports exact pool and direct models with explicit metadata",
     await form.getByRole("combobox", { name: "Images", exact: true }).selectOption("no");
     await form.getByRole("button", { name: "Save alias" }).click();
     await expect(panel.getByText("Alias " + alias + " created.", { exact: false })).toBeVisible();
-    await expect(
-      panel.getByRole("table", { name: "Queen model aliases" }).getByText(alias, { exact: true }),
-    ).toBeVisible();
+    await expect(panel.getByRole("article", { name: alias })).toBeVisible();
   }
   await panel
-    .getByRole("button", { name: "Import qwen/coder via coding-pool", exact: true })
+    .getByRole("button", { name: "Add alias for qwen/coder via coding-pool", exact: true })
     .click();
   await fill("local-new");
-  await expect(
-    panel.getByRole("table", { name: "Queen model aliases" }).getByText("Quantization: FP8"),
-  ).toBeVisible();
+  const created = panel.getByRole("article", { name: "local-new" });
+  await expect(created.getByText("FP8", { exact: true })).toBeVisible();
+  await expect(created.getByText("Images: No")).toBeVisible();
   await panel
-    .getByRole("combobox", { name: "Registered engine", exact: true })
-    .selectOption("direct-engine");
-  await panel.getByRole("button", { name: "Discover registered engine models" }).click();
+    .getByRole("article", { name: "Engine direct-engine" })
+    .getByRole("button", { name: "Check models" })
+    .click();
   await panel
-    .getByRole("button", { name: "Import direct-model via direct-engine", exact: true })
+    .getByRole("button", { name: "Add alias for direct-model via direct-engine", exact: true })
     .click();
   await fill("direct-new");
   expect(calls.imports()).toBe(2);
   expect(calls.discoveries()).toBe(1);
 });
 
-test("model center stays read-only for admin and marks offline evidence unknown", async ({
+test("model management stays read-only for admin and marks offline evidence unknown", async ({
   page,
 }) => {
   const calls = await mockModels(page, false);
@@ -198,16 +196,11 @@ test("model center stays read-only for admin and marks offline evidence unknown"
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await page.getByRole("link", { name: "Model management", exact: true }).click();
-  const panel = page.getByRole("region", { name: "Model management center" });
-  await panel.getByRole("button", { name: "Open model center" }).click();
+  const panel = page.getByRole("region", { name: "Model management", exact: true });
   await expect(panel.getByText(/Controller model inventory unavailable/)).toBeVisible();
-  await expect(
-    panel.getByRole("table", { name: "Queen model aliases" }).getByText("Unknown evidence"),
-  ).toBeVisible();
-  await expect(panel.getByRole("button", { name: /Import .* via/ })).toHaveCount(0);
-  await expect(
-    panel.getByRole("button", { name: "Discover registered engine models" }),
-  ).toHaveCount(0);
+  await expect(panel.getByRole("article").getByText("Not checked").first()).toBeVisible();
+  await expect(panel.getByRole("button", { name: /Add alias for/ })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Check models" })).toHaveCount(0);
   expect(calls.imports()).toBe(0);
   expect(calls.discoveries()).toBe(0);
 });

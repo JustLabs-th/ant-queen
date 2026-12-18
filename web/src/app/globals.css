@@ -1203,6 +1203,45 @@ dialog.confirm h2 {
   overflow-wrap: anywhere;
 }
 
+/* Model management */
+.alias-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: var(--space-4);
+}
+.alias-target {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.resource > p {
+  margin: 0;
+}
+.resource-head button,
+.resource-head .pill {
+  margin-left: auto;
+}
+.model-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.model-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+.model-list li button {
+  margin-left: auto;
+}
+div.stat:hover {
+  background: transparent;
+}
+
 /* Production readiness: the result first, then what each check found */
 .verdict {
   border-left: 4px solid var(--line-strong);
@@ -1281,6 +1320,9 @@ dialog.confirm h2 {
 }
 .meter::-moz-progress-bar {
   background: var(--resin);
+}
+.toolbar .field:first-child input {
+  min-width: 320px;
 }
 .settings-body .checkbox {
   align-items: flex-start;
