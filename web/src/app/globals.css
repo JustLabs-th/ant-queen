@@ -1203,6 +1203,131 @@ dialog.confirm h2 {
   overflow-wrap: anywhere;
 }
 
+/* Guided setup and the Infrastructure start page: a stepper, choice cards, a list of next steps */
+.wizard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.wizard > .hint {
+  margin: 0;
+}
+.stepper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.stepper li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: 13px;
+}
+.stepper li[data-state="current"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.step-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 600;
+}
+[data-state="current"] > .step-mark {
+  border-color: var(--resin);
+  background: var(--resin-tint);
+  color: var(--resin-ink);
+}
+[data-state="done"] > .step-mark,
+[data-done="true"] > .step-mark {
+  border-color: var(--resin);
+  background: var(--resin);
+  color: var(--on-primary);
+}
+.settings-body.fill .choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  max-width: none;
+  border: 0;
+  padding: 0;
+}
+.choices legend {
+  grid-column: 1 / -1;
+  padding: 0;
+  font-weight: 600;
+}
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  cursor: pointer;
+  font-weight: 400;
+}
+.choice[data-selected="true"] {
+  border-color: var(--resin);
+  background: var(--resin-tint);
+}
+.choice input {
+  margin-top: 3px;
+}
+.choice span {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.choice strong {
+  font-weight: 600;
+}
+.choice small {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--panel-inset);
+  border-top: 1px solid var(--line);
+}
+.steps p {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.step-action {
+  display: flex;
+  gap: var(--space-2);
+}
+.setup-result {
+  border-left: 4px solid var(--leaf);
+}
+.node-card-cta {
+  align-self: flex-start;
+  margin-top: var(--space-1);
+}
+
 /* Managed pools: tabs for the parts of a page */
 .pools-page {
   display: flex;

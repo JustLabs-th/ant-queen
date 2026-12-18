@@ -416,7 +416,7 @@ export function Dashboard() {
                 owner={owner}
                 onCatalogChange={refresh}
                 onNavigate={(section) => go({ section, node: null, tab: null })}
-                onOpenNode={(id) => go({ node: id ?? null })}
+                onOpenNode={(id) => go(id ? { section: "nodes", node: id } : { node: null })}
                 onTab={(id) => go({ tab: id })}
               />
             ) : (

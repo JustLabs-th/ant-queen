@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { MachinesPage } from "./machines";
 import { PoolsPage } from "./pools-page";
-import { useNodeTelemetry } from "./node-telemetry";
+import { InfrastructureOverview } from "./infrastructure-overview";
 import { CapacityManagementPanel } from "./capacity-management";
 import { MaintenancePanel } from "./maintenance-management";
 import { OperationsPanel } from "./operations-management";
@@ -223,76 +223,33 @@ export function InfrastructurePanel({
       );
     case "analytics":
       return <AnalyticsPanel generation={generation} />;
+    case "setup":
+      if (owner)
+        return (
+          <InfrastructureSetupWizard
+            generation={generation}
+            onCatalogChange={onCatalogChange}
+            onClose={() => onNavigate()}
+          />
+        );
+      return (
+        <InfrastructureOverview
+          generation={generation}
+          owner={owner}
+          onNavigate={(next) => onNavigate(next as InfrastructureSection | undefined)}
+          onOpenNode={onOpenNode}
+        />
+      );
     default:
       return (
-        <InfrastructureMonitoring
-          {...props}
-          section={section}
-          onCatalogChange={onCatalogChange}
-          onNavigate={onNavigate}
+        <InfrastructureOverview
+          generation={generation}
+          owner={owner}
+          onNavigate={(next) => onNavigate(next as InfrastructureSection | undefined)}
+          onOpenNode={onOpenNode}
         />
       );
   }
-}
-
-function InfrastructureMonitoring({
-  section,
-  generation,
-  owner,
-  onCatalogChange,
-  onNavigate,
-}: {
-  section?: "setup";
-  generation: number;
-  owner: boolean;
-  onCatalogChange: () => void;
-  onNavigate: (section?: InfrastructureSection) => void;
-}) {
-  const { snapshot, error } = useNodeTelemetry(generation);
-
-  if (section === "setup" && owner)
-    return (
-      <InfrastructureSetupWizard
-        generation={generation}
-        samples={snapshot?.nodes ?? []}
-        onCatalogChange={onCatalogChange}
-        onClose={() => onNavigate()}
-      />
-    );
-  const telemetryNotice = error ? (
-    <ErrorNote error={`Node telemetry unavailable: ${error}`} />
-  ) : !snapshot ? (
-    <p role="status">Connecting to infrastructure collector...</p>
-  ) : !snapshot.enabled ? (
-    <section className="panel">
-      <PanelHeading title="Infrastructure collector is not configured" />
-      <div className="settings-body">
-        <p>See docs/infrastructure.md to connect the optional monitoring service.</p>
-      </div>
-    </section>
-  ) : null;
-
-  if (!snapshot?.enabled) return telemetryNotice;
-  return (
-    <div className="stack-panels">
-      <section className="panel" aria-label="Fleet summary">
-        <h2>Fleet summary</h2>
-        <p>
-          {snapshot.nodes.filter((node) => node.status === "online").length} of{" "}
-          {snapshot.nodes.length} nodes online · GPU monitoring
-        </p>
-      </section>
-      {owner && (
-        <section className="panel" aria-label="Infrastructure onboarding">
-          <h2>Set up infrastructure</h2>
-          <p>Guided onboarding for a direct inference engine or a managed replica pool.</p>
-          <button type="button" className="primary" onClick={() => onNavigate("setup")}>
-            Open setup wizard
-          </button>
-        </section>
-      )}
-    </div>
-  );
 }
 
 type Replica = {

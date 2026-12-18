@@ -107,7 +107,7 @@ test("managed setup explicitly registers, resumes, previews and creates only a p
   });
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
-  await page.getByRole("button", { name: "Open setup wizard" }).click();
+  await page.getByRole("button", { name: "Start guided setup" }).click();
   const setup = page.getByRole("region", { name: "Infrastructure setup wizard" });
   await setup.getByRole("radio", { name: /Managed pool/ }).check();
   await setup.getByRole("button", { name: "Start setup" }).click();
@@ -165,5 +165,5 @@ test("setup wizard is not offered to read-only infrastructure admins", async ({ 
   await page.goto("/admin");
   await page.getByRole("link", { name: "Infrastructure", exact: true }).click();
   await expect(page.getByRole("region", { name: "Fleet summary" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Open setup wizard" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Start guided setup" })).toHaveCount(0);
 });

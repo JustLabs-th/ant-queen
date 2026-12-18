@@ -133,7 +133,7 @@ for (const wizard of [false, true]) {
       );
       await page.goto("/admin?view=infrastructure");
       if (wizard) {
-        await page.getByRole("button", { name: "Open setup wizard" }).click();
+        await page.getByRole("button", { name: "Start guided setup" }).click();
         const setup = page.getByRole("region", { name: "Infrastructure setup wizard" });
         await setup.getByRole("button", { name: "Start setup" }).click();
         await setup.getByRole("button", { name: "Add node", exact: true }).click();
@@ -208,7 +208,7 @@ for (const wizard of [false, true]) {
           setup.getByRole("heading", { name: "Direct provider and alias ready in catalog" }),
         ).toBeVisible();
         await expect(setup.getByText(/Queen alias: coding-local/)).toBeVisible();
-        await setup.getByRole("button", { name: "Close wizard" }).click();
+        await page.getByRole("button", { name: "Close wizard" }).click();
         await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
         await page.getByRole("link", { name: "gpu, open machine" }).click();
       }

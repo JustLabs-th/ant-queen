@@ -2,10 +2,13 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import { NodeRegistryPanel } from "./node-registry";
+import { useMachines } from "./machines-data";
+import { NodeCard } from "./node-card";
+import { NodeEditor } from "./node-editor";
+import { PageActions } from "./page-actions";
 import { EngineManagementPanel } from "./engine-management";
 import { RoutingManagementPanel } from "./routing-management";
-import { ConfirmDialog, ErrorNote, PanelHeading } from "./ui";
+import { ConfirmDialog, Empty, ErrorNote } from "./ui";
 
 type Profile = {
   id: string;
@@ -25,10 +28,8 @@ type Replica = {
   cordoned?: boolean;
   benchmarking?: boolean;
 };
-type Sample = { id: string; status: string; error?: string; gpus: { name: string }[] };
 type Props = {
   generation: number;
-  samples: Sample[];
   onCatalogChange: () => void;
   onClose: () => void;
 };
@@ -44,7 +45,7 @@ type Confirmation = {
 };
 
 const steps = {
-  direct: ["Choose connection", "Compute node", "Engine & model alias", "Review"],
+  direct: ["Choose connection", "Choose a machine", "Engine & model alias", "Review"],
   pool: [
     "Choose connection",
     "Profile & replica readiness",
@@ -85,12 +86,172 @@ function ConfirmationDialog({
   );
 }
 
-export function InfrastructureSetupWizard({
-  generation,
-  samples,
-  onCatalogChange,
-  onClose,
-}: Props) {
+/** The steps of the wizard as a row: finished ones ticked, the current one marked, the rest numbered. */
+function Stepper({ labels, current }: { labels: string[]; current: number }) {
+  return (
+    <ol className="stepper" aria-label="Setup progress">
+      {labels.map((label, i) => (
+        <li
+          key={label}
+          data-state={i < current ? "done" : i === current ? "current" : "todo"}
+          aria-current={i === current ? "step" : undefined}
+        >
+          <span className="step-mark" aria-hidden="true">
+            {i < current ? "✓" : i + 1}
+          </span>
+          <span>{label}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+const choices: { mode: Mode; title: string; lead: string; fits: string; needs: string }[] = [
+  {
+    mode: "direct",
+    title: "Direct engine",
+    lead: "Register an engine that is already running, discover its model and create an alias.",
+    fits: "One engine, or engines you start yourself. The usual choice.",
+    needs: "A machine Queen can read over SSH, and the engine's address and key.",
+  },
+  {
+    mode: "pool",
+    title: "Managed pool",
+    lead: "Use a deployment profile, register a drained replica, verify routing and create a pool provider.",
+    fits: "Several replicas of one model that Queen drains and routes between.",
+    needs: "Dedicated configured endpoints, the deployment registry and a separate routing token.",
+  },
+];
+
+/** Step 2 of a direct setup: pick the machine the engine runs on, or add one. */
+function MachineStep({ generation, onPick }: { generation: number; onPick: (id: string) => void }) {
+  const [revision, setRevision] = useState(0);
+  const [adding, setAdding] = useState(false);
+  const { machines, samples, engines, registry, registryError } = useMachines(generation, revision);
+  return (
+    <div className="panel stack">
+      <Body>
+        <p>
+          Choose the machine the engine runs on, or add one. A new machine is checked over SSH with
+          its independently verified fingerprint, and only its CPU, memory and GPU are read.
+        </p>
+        <ErrorNote error={registryError ? `Node inventory unavailable: ${registryError}` : ""} />
+        {registry && !registry.enabled && (
+          <p className="hint">
+            Node registry is disabled. Set the operator-owned node_registry_path and
+            node_registry_cidrs to add machines here; machines from the config can still be chosen.
+          </p>
+        )}
+        {registry?.enabled && (
+          <div className="actions">
+            <button type="button" className="primary" onClick={() => setAdding(true)}>
+              Add node
+            </button>
+          </div>
+        )}
+        {machines.length > 0 ? (
+          <div className="node-grid">
+            {machines.map((m) => (
+              <NodeCard
+                key={m.id}
+                machine={m}
+                sample={samples.find((s) => s.id === m.id)}
+                engines={engines[m.id] ?? []}
+                href="#"
+                action="use this machine"
+                onOpen={() => onPick(m.id)}
+              />
+            ))}
+          </div>
+        ) : (
+          registry && <Empty title="No machines yet">Add the first one with Add node.</Empty>
+        )}
+      </Body>
+      {adding && (
+        <NodeEditor
+          onClose={() => setAdding(false)}
+          onSaved={(saved) => {
+            setAdding(false);
+            setRevision((n) => n + 1);
+            onPick(saved.id);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** What was created, and what to do next; nothing here has sent a request to the model. */
+function SetupResult({ result }: { result: Result }) {
+  const next = [
+    {
+      title: "Let people use it",
+      detail: (
+        <>
+          Grant access explicitly in <a href="/admin?view=policies">Policies</a> or API keys before
+          client use. Existing model access was not changed.
+        </>
+      ),
+    },
+    {
+      title: "Try it",
+      detail: (
+        <>
+          No generation request was sent. Open the <a href="/admin?view=playground">Playground</a>{" "}
+          and ask the alias a question.
+        </>
+      ),
+    },
+    {
+      title: "Check it is ready",
+      detail: (
+        <>
+          <a href="/admin?view=infrastructure&section=readiness">Production readiness</a> lists what
+          Queen can verify and what is still yours to confirm.
+        </>
+      ),
+    },
+  ];
+  return (
+    <section className="panel setup-result" role="status" aria-label="Setup result">
+      <div className="verdict-body">
+        <h2>
+          {result.alias
+            ? "Direct provider and alias ready in catalog"
+            : "Managed pool provider created"}
+        </h2>
+        <p>
+          Provider: {result.provider} · Exact model ID: {result.model}
+        </p>
+        {result.alias ? (
+          <p>Queen alias: {result.alias}. Direct routing bypasses Fleet; no replica was created.</p>
+        ) : (
+          <p>
+            Pool: {result.pool}. Routing preview succeeded earlier; this is not proof of current
+            readiness. Next, create a new alias or deliberately remap one in{" "}
+            <a href="/admin?view=models">Models</a> using this provider and exact model ID. No alias
+            was overwritten or automatically created.
+          </p>
+        )}
+      </div>
+      <ol className="steps">
+        {next.map((step, i) => (
+          <li key={step.title}>
+            <span className="step-mark" aria-hidden="true">
+              {i + 1}
+            </span>
+            <div>
+              <strong>{step.title}</strong>
+              <p>{step.detail}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+export function InfrastructureSetupWizard({ generation, onCatalogChange, onClose }: Props) {
   const [mode, setMode] = useState<Mode>("direct");
   const [stage, setStage] = useState(0);
   const [node, setNode] = useState("");
@@ -150,90 +311,55 @@ export function InfrastructureSetupWizard({
   }
 
   return (
-    <section className="panel stack" aria-label="Infrastructure setup wizard">
-      <PanelHeading
-        title="Infrastructure setup wizard"
-        description="Each confirmed change is saved separately. Leaving the wizard never rolls back saved resources. No engine is installed, started or stopped by setup."
-      >
+    <section className="wizard" aria-label="Infrastructure setup wizard">
+      <PageActions>
         <button type="button" disabled={busy} onClick={close}>
           {result ? "Close wizard" : "Exit wizard"}
         </button>
-      </PanelHeading>
-      <Body>
-        <p>
-          Step {stage + 1} of {steps[mode].length}: <strong>{steps[mode][stage]}</strong>
-        </p>
-        <ol aria-label="Setup progress">
-          {steps[mode].map((label, i) => (
-            <li key={label} aria-current={i === stage ? "step" : undefined}>
-              {label}
-              {i < stage ? " — done" : i === stage ? " — current" : ""}
-            </li>
-          ))}
-        </ol>
-      </Body>
+      </PageActions>
+      <Stepper labels={steps[mode]} current={result ? steps[mode].length - 1 : stage} />
+      <p className="hint">
+        Each confirmed change is saved separately. Leaving the wizard never rolls back saved
+        resources. No engine is installed, started or stopped by setup.
+      </p>
       {stage === 0 && (
-        <Body>
-          <fieldset className="stack">
-            <legend>How should Queen connect?</legend>
-            <div className="option">
-              <label>
-                <input
-                  type="radio"
-                  name="setup-mode"
-                  checked={mode === "direct"}
-                  onChange={() => setMode("direct")}
-                />{" "}
-                Direct engine — register an already-running engine, discover a model and create an
-                alias.
-              </label>
-              <p className="hint">
-                This path does not use Fleet admission, replica lifecycle, drain or routing
-                policies. Do not use it for managed engines.
-              </p>
+        <div className="panel stack">
+          <Body>
+            <fieldset className="stack choices">
+              <legend>How should Queen connect?</legend>
+              {choices.map((choice) => (
+                <label className="choice" key={choice.mode} data-selected={mode === choice.mode}>
+                  <input
+                    type="radio"
+                    name="setup-mode"
+                    checked={mode === choice.mode}
+                    onChange={() => setMode(choice.mode)}
+                  />
+                  <span>
+                    <strong>{choice.title}</strong>
+                    <span>{choice.lead}</span>
+                    <small>Good for: {choice.fits}</small>
+                    <small>Needs: {choice.needs}</small>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <div className="actions">
+              <button type="button" className="primary" onClick={() => setStage(1)}>
+                Start setup
+              </button>
             </div>
-            <div className="option">
-              <label>
-                <input
-                  type="radio"
-                  name="setup-mode"
-                  checked={mode === "pool"}
-                  onChange={() => setMode("pool")}
-                />{" "}
-                Managed pool — use an operator-configured deployment profile, register a drained
-                replica, verify routing and create a pool provider.
-              </label>
-              <p className="hint">
-                Requires dedicated configured endpoints, the deployment registry and a separate
-                routing token. Monitoring-only nodes cannot become managed profiles from the UI.
-              </p>
-            </div>
-          </fieldset>
-          <div className="actions">
-            <button type="button" className="primary" onClick={() => setStage(1)}>
-              Start setup
-            </button>
-          </div>
-        </Body>
+          </Body>
+        </div>
       )}
       {mode === "direct" && stage === 1 && (
-        <>
-          <Body>
-            <p>
-              Choose an existing node or add a monitoring-only compute node using its independently
-              verified SSH fingerprint.
-            </p>
-          </Body>
-          <NodeRegistryPanel
-            generation={generation}
-            owner
-            samples={samples}
-            onSetupNode={(id) => {
-              setNode(id);
-              setStage(2);
-            }}
-          />
-        </>
+        <MachineStep
+          generation={generation}
+          onPick={(id) => {
+            setNode(id);
+            setStage(2);
+          }}
+        />
       )}
       {mode === "direct" && stage === 2 && (
         <>
@@ -256,13 +382,15 @@ export function InfrastructureSetupWizard({
         </>
       )}
       {mode === "pool" && stage === 1 && (
-        <ManagedReplicaStep
-          generation={generation}
-          onContinue={(p) => {
-            setProfile(p);
-            setStage(2);
-          }}
-        />
+        <div className="panel stack">
+          <ManagedReplicaStep
+            generation={generation}
+            onContinue={(p) => {
+              setProfile(p);
+              setStage(2);
+            }}
+          />
+        </div>
       )}
       {mode === "pool" && stage === 2 && profile && (
         <>
@@ -298,80 +426,52 @@ export function InfrastructureSetupWizard({
         </>
       )}
       {mode === "pool" && stage === 3 && profile && preview && (
-        <Body>
-          <p>
-            Pool: <strong>{profile.pool}</strong> · model: {preview.model} · preview selected:{" "}
-            {preview.selected}. Availability may have changed.
-          </p>
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              requestPoolProvider();
-            }}
-          >
-            <label className="field">
-              Pool provider name
-              <input
-                value={name}
-                disabled={busy}
-                onChange={(e) => setName(e.target.value)}
-                required
-                maxLength={64}
-                placeholder="coding-pool"
-              />
-            </label>
-            <ErrorNote error={error} />
-            <div className="actions">
-              <button type="submit" className="primary" disabled={busy || !validName}>
-                Save pool provider
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setPreview(null);
-                  setError("");
-                  setStage(2);
-                }}
-              >
-                Return to routing preview
-              </button>
-            </div>
-          </form>
-        </Body>
-      )}
-      {result && (
-        <Body>
-          <div role="status" className="notice">
-            <h3>
-              {result.alias
-                ? "Direct provider and alias ready in catalog"
-                : "Managed pool provider created"}
-            </h3>
+        <div className="panel stack">
+          <Body>
             <p>
-              Provider: {result.provider} · Exact model ID: {result.model}
+              Pool: <strong>{profile.pool}</strong> · model: {preview.model} · preview selected:{" "}
+              {preview.selected}. Availability may have changed.
             </p>
-            {result.alias ? (
-              <p>
-                Queen alias: {result.alias}. Direct routing bypasses Fleet; no replica was created.
-              </p>
-            ) : (
-              <p>
-                Pool: {result.pool}. Routing preview succeeded earlier; this is not proof of current
-                readiness. Next, create a new alias or deliberately remap one in{" "}
-                <a href="/admin?view=models">Models</a> using this provider and exact model ID. No
-                alias was overwritten or automatically created.
-              </p>
-            )}
-            <p>
-              Grant access explicitly in <a href="/admin?view=policies">Policies</a> or API keys
-              before client use. No generation request was sent, and existing model access was not
-              changed.
-            </p>
-          </div>
-        </Body>
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                requestPoolProvider();
+              }}
+            >
+              <label className="field">
+                Pool provider name
+                <input
+                  value={name}
+                  disabled={busy}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                  maxLength={64}
+                  placeholder="coding-pool"
+                />
+              </label>
+              <ErrorNote error={error} />
+              <div className="actions">
+                <button type="submit" className="primary" disabled={busy || !validName}>
+                  Save pool provider
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setPreview(null);
+                    setError("");
+                    setStage(2);
+                  }}
+                >
+                  Return to routing preview
+                </button>
+              </div>
+            </form>
+          </Body>
+        </div>
       )}
+      {result && <SetupResult result={result} />}
       <ConfirmationDialog
         confirmation={confirmation}
         busy={busy}

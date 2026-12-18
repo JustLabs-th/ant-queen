@@ -2,9 +2,39 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { Machine } from "./node-card";
-import type { NodeRecord } from "./node-editor";
-import { useNodeRegistry } from "./node-registry";
+import { nodeEndpoint, type NodeRecord, type Registry } from "./node-editor";
 import { useNodeTelemetry } from "./node-telemetry";
+
+/** The registered nodes, refreshed every ten seconds and again whenever `revision` changes. */
+export function useNodeRegistry(generation: number, revision: number) {
+  const [registry, setRegistry] = useState<Registry | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refresh() {
+      try {
+        const data = await api<Registry>(nodeEndpoint, { signal: c.signal });
+        if (!c.signal.aborted) {
+          if (typeof data?.enabled !== "boolean" || !Array.isArray(data.nodes)) {
+            throw new Error("Invalid node inventory response");
+          }
+          setRegistry(data);
+          setError("");
+        }
+      } catch (e) {
+        if (!c.signal.aborted) setError(String(e));
+      }
+      if (!c.signal.aborted) timer = setTimeout(refresh, 10000);
+    }
+    void refresh();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [generation, revision]);
+  return { registry, error };
+}
 
 export type EngineRef = { name: string; engine: string };
 

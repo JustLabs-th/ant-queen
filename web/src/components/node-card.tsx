@@ -1,6 +1,6 @@
 import { HardwareArt, type HardwareKind } from "./hardware-art";
 import { memory, type NodeSample } from "./node-telemetry";
-import { StatusPill, number } from "./ui";
+import { StatusPill, number, sentence } from "./ui";
 
 /** What the card shows of one machine; the address is unknown for machines that only the config owns. */
 export type Machine = {
@@ -54,12 +54,15 @@ export function NodeCard({
   sample,
   engines,
   href,
+  action = "open machine",
   onOpen,
 }: {
   machine: Machine;
   sample?: NodeSample;
   engines: { name: string; engine: string }[];
   href: string;
+  /** What a click does, for the link's name and the hint on the card. */
+  action?: string;
   onOpen: () => void;
 }) {
   const kind = detectedKind(machine, sample);
@@ -67,7 +70,7 @@ export function NodeCard({
     <a
       className="node-card"
       href={href}
-      aria-label={`${machine.id}, open machine`}
+      aria-label={`${machine.id}, ${action}`}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         e.preventDefault();
@@ -108,6 +111,11 @@ export function NodeCard({
             <span className="hint">No engines yet</span>
           )}
         </p>
+        {action !== "open machine" && (
+          <span className="button node-card-cta" aria-hidden="true">
+            {sentence(action)}
+          </span>
+        )}
       </div>
     </a>
   );
