@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type Catalog } from "@/lib/api";
+import { api, type Catalog, type Policy } from "@/lib/api";
+import { reachableAliases } from "@/lib/setup-progress";
 import { hrefWith } from "@/lib/url-state";
 import { useMachines } from "./machines-data";
 import { NodeCard } from "./node-card";
@@ -43,6 +44,7 @@ export function InfrastructureOverview({
   const { machines, samples, engines, snapshot, telemetryError } = useMachines(generation);
   const catalog = useRead<Catalog>("/models", generation);
   const analytics = useRead<Analytics>("/infrastructure/analytics", generation);
+  const policies = useRead<Policy[]>("/policies", generation);
 
   const online = samples.filter((s) => s.status === "online").length;
   const engineCount = Object.values(engines).reduce((sum, list) => sum + list.length, 0);
@@ -51,6 +53,15 @@ export function InfrastructureOverview({
     ? analytics.alerts.filter((a) => a.state === "firing").length
     : 0;
   const first = machines[0];
+  // Known only once policies have loaded; until then the step is neither ticked nor next.
+  const reachable =
+    catalog && Array.isArray(policies)
+      ? reachableAliases(
+          catalog.models ?? {},
+          Object.values(engines).flatMap((list) => list.map((e) => e.name)),
+          policies,
+        )
+      : null;
 
   const go = (section: string, label: string, primary = false) => (
     <a
@@ -100,10 +111,18 @@ export function InfrastructureOverview({
     },
     {
       title: "Let people use it",
-      detail: "Allow a policy or API key to call that name. Queen cannot tell whether you have.",
+      detail: reachable?.length
+        ? `A policy allows ${reachable.join(", ")}.`
+        : "Allow a policy to list that name, so its keys can call it.",
+      done: reachable ? reachable.length > 0 : undefined,
       action: (
-        <a className="button" href="?view=policies">
-          Choose access
+        <a
+          className={
+            reachable && !reachable.length && engineCount > 0 ? "button primary" : "button"
+          }
+          href="?view=policies"
+        >
+          {reachable?.length ? "See policies" : "Choose access"}
         </a>
       ),
     },
@@ -160,10 +179,8 @@ export function InfrastructureOverview({
 
       <section className="panel" aria-label="Getting set up">
         <PanelHeading
-          title={
-            next ? `Next: ${next.title.toLowerCase()}` : "Machine, engine and model are in place"
-          }
-          description="In order, from a new machine to a model people can call. Queen ticks what it can see; the last two are yours to confirm."
+          title={next ? `Next: ${next.title.toLowerCase()}` : "Everything Queen can see is set up"}
+          description="In order, from a new machine to a model people can call. Queen ticks what it can see; the last step is yours to confirm."
         />
         <ol className="steps">
           {steps.map((step, i) => (

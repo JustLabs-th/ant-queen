@@ -32,7 +32,10 @@ const record = {
   source: "registry",
 };
 
-async function mock(page: Page, { engines, aliases }: { engines: boolean; aliases: boolean }) {
+async function mock(
+  page: Page,
+  { engines, aliases, policies }: { engines: boolean; aliases: boolean; policies: string[] },
+) {
   await page.route("**/admin/api/infrastructure/**", async (route) => {
     const path = new URL(route.request().url()).pathname.split("/infrastructure/")[1];
     let result: unknown = [];
@@ -69,6 +72,20 @@ async function mock(page: Page, { engines, aliases }: { engines: boolean; aliase
       };
     await route.fulfill({ json: result });
   });
+  await page.route("**/admin/api/policies", (route) =>
+    route.fulfill({
+      json: [
+        {
+          name: "ai-user",
+          allowed_models: policies,
+          rpm: 0,
+          concurrency: 0,
+          monthly_budget_microusd: 0,
+          allowed_connectors: [],
+        },
+      ],
+    }),
+  );
   await page.route("**/admin/api/models", (route) =>
     route.fulfill({
       json: {
@@ -82,23 +99,24 @@ async function mock(page: Page, { engines, aliases }: { engines: boolean; aliase
 test("the start page shows the fleet, ticks what is set up and says what comes next", async ({
   page,
 }) => {
-  await mock(page, { engines: true, aliases: true });
+  await mock(page, { engines: true, aliases: true, policies: ["qwen4-35b"] });
   await page.goto("/admin?view=infrastructure");
   const summary = page.getByRole("region", { name: "Fleet summary" });
   await expect(summary.getByText("1 of 1")).toBeVisible();
   await expect(summary.getByText("Nothing firing")).toBeVisible();
   const steps = page.getByRole("region", { name: "Getting set up" });
   await expect(
-    steps.getByRole("heading", { name: "Machine, engine and model are in place" }),
+    steps.getByRole("heading", { name: "Everything Queen can see is set up" }),
   ).toBeVisible();
-  await expect(steps.locator("li[data-done='true']")).toHaveCount(3);
+  await expect(steps.locator("li[data-done='true']")).toHaveCount(4);
+  await expect(steps.getByText("A policy allows qwen4-35b.")).toBeVisible();
   // Machines are cards here too, and a card opens the machine's page.
   await page.getByRole("link", { name: "spark-a5a3, open machine" }).click();
   await expect(page).toHaveURL(/section=nodes&node=spark-a5a3|node=spark-a5a3/);
 });
 
 test("with a machine but no engine, the next step is the engine", async ({ page }) => {
-  await mock(page, { engines: false, aliases: false });
+  await mock(page, { engines: false, aliases: false, policies: [] });
   await page.goto("/admin?view=infrastructure");
   const steps = page.getByRole("region", { name: "Getting set up" });
   await expect(
@@ -108,8 +126,17 @@ test("with a machine but no engine, the next step is the engine", async ({ page 
   await expect(steps.getByRole("link", { name: "Add an engine" })).toBeVisible();
 });
 
+test("an alias that no policy lists leaves access as the next step", async ({ page }) => {
+  await mock(page, { engines: true, aliases: true, policies: [] });
+  await page.goto("/admin?view=infrastructure");
+  const steps = page.getByRole("region", { name: "Getting set up" });
+  await expect(steps.getByRole("heading", { name: "Next: let people use it" })).toBeVisible();
+  await expect(steps.locator("li[data-done='true']")).toHaveCount(3);
+  await expect(steps.getByRole("link", { name: "Choose access" })).toBeVisible();
+});
+
 test("guided setup shows its steps and a machine card to choose", async ({ page }) => {
-  await mock(page, { engines: false, aliases: false });
+  await mock(page, { engines: false, aliases: false, policies: [] });
   await page.goto("/admin?view=infrastructure");
   await page.getByRole("button", { name: "Start guided setup" }).click();
   const setup = page.getByRole("region", { name: "Infrastructure setup wizard" });
