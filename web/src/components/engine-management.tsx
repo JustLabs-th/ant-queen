@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type Catalog } from "@/lib/api";
-import { ConfirmDialog, Empty, ErrorNote, PanelHeading, StatusPill } from "./ui";
+import { ConfirmDialog, Empty, ErrorNote, Modal, PanelHeading, StatusPill } from "./ui";
 import {
   EngineCapabilityStatus,
   engineCacheLabel,
@@ -296,6 +296,17 @@ export function EngineManagementPanel({
     }
   }
 
+  function cancelImport() {
+    setImporting(null);
+    setActionError("");
+  }
+
+  function cancelDraft() {
+    setDraft(null);
+    setTested(null);
+    setActionError("");
+  }
+
   const visibleNodes = view?.nodes.filter((n) => !setupNode || n.id === setupNode) ?? [];
   const visibleEngines = view?.engines.filter((e) => !setupNode || e.node === setupNode) ?? [];
   const engineKinds = view?.kinds ?? [];
@@ -358,13 +369,13 @@ export function EngineManagementPanel({
           )}
       </PanelHeading>
       <ErrorNote error={error} />
-      <ErrorNote error={actionError} />
+      {!draft && !importing && <ErrorNote error={actionError} />}
       {notice && (
         <p role="status" className="notice">
           {notice}
         </p>
       )}
-      <div className="settings-body">
+      <div className="settings-body fill">
         {!view && !error && <p role="status">Loading engine inventory...</p>}
         {view && !view.inventory_available && (
           <p>
@@ -376,128 +387,135 @@ export function EngineManagementPanel({
           <p>Add a compute node with an eligible literal IP first.</p>
         )}
         {draft && owner && (
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy && valid && tested?.ready) void onboard(true);
-            }}
+          <Modal
+            title="Add inference engine"
+            description="Queen tests the connection first. No model requests or server commands are sent."
+            busy={busy}
+            onClose={cancelDraft}
+            footer={
+              <>
+                <button type="button" disabled={busy} onClick={cancelDraft}>
+                  Cancel
+                </button>
+                <button type="button" disabled={!valid || busy} onClick={() => void onboard(false)}>
+                  Test engine connection
+                </button>
+                <button
+                  type="submit"
+                  form="engine-form"
+                  className="primary"
+                  disabled={busy || !tested?.ready || !valid}
+                >
+                  Register engine
+                </button>
+              </>
+            }
           >
-            <h3>Register inference engine</h3>
-            <fieldset className="form-pair" disabled={busy}>
-              <label className="field">
-                Provider name
-                <input
-                  value={draft.name}
-                  onChange={(e) => change({ name: e.target.value })}
-                  placeholder="spark-coding"
-                  maxLength={64}
-                />
-              </label>
-              <label className="field">
-                Compute node
-                <select
-                  disabled={!!setupNode}
-                  value={draft.node}
-                  onChange={(e) => change({ node: e.target.value })}
-                >
-                  <option value="">Select compute node…</option>
-                  {visibleNodes.map((node) => (
-                    <option key={node.id} value={node.id}>
-                      {node.id} — {node.host}
+            <ErrorNote error={actionError} />
+            <form
+              id="engine-form"
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!busy && valid && tested?.ready) void onboard(true);
+              }}
+            >
+              <fieldset className="form-pair" disabled={busy}>
+                <label className="field">
+                  Provider name
+                  <input
+                    value={draft.name}
+                    onChange={(e) => change({ name: e.target.value })}
+                    placeholder="spark-coding"
+                    maxLength={64}
+                  />
+                </label>
+                <label className="field">
+                  Compute node
+                  <select
+                    disabled={!!setupNode}
+                    value={draft.node}
+                    onChange={(e) => change({ node: e.target.value })}
+                  >
+                    <option value="">Select compute node…</option>
+                    {visibleNodes.map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {node.id} — {node.host}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  Engine type
+                  <select
+                    value={selectedEngine?.name ?? ""}
+                    onChange={(e) => change({ engine: e.target.value })}
+                  >
+                    <option value="" disabled>
+                      Select engine type
                     </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Engine type
-                <select
-                  value={selectedEngine?.name ?? ""}
-                  onChange={(e) => change({ engine: e.target.value })}
-                >
-                  <option value="" disabled>
-                    Select engine type
-                  </option>
-                  {engineKinds.map((kind) => (
-                    <option key={kind.name} value={kind.name}>
-                      {kind.name}
-                      {kind.metric_contract ? "" : " (health and discovery only)"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {selectedEngine && !selectedEngine.metric_contract && (
-                <p className="hint">
-                  This adapter has no verified metrics for managed stop or restart.
+                    {engineKinds.map((kind) => (
+                      <option key={kind.name} value={kind.name}>
+                        {kind.name}
+                        {kind.metric_contract ? "" : " (health and discovery only)"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {selectedEngine && !selectedEngine.metric_contract && (
+                  <p className="hint">
+                    This adapter has no verified metrics for managed stop or restart.
+                  </p>
+                )}
+                <label className="field">
+                  Protocol
+                  <select value={draft.scheme} onChange={(e) => change({ scheme: e.target.value })}>
+                    <option value="http">HTTP</option>
+                    <option value="https">HTTPS</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Engine port
+                  <input
+                    type="number"
+                    value={draft.port || ""}
+                    min={1}
+                    max={65535}
+                    onChange={(e) => change({ port: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  Engine API key
+                  <input
+                    type="password"
+                    value={draft.api_key}
+                    autoComplete="new-password"
+                    onChange={(e) => change({ api_key: e.target.value })}
+                    required
+                  />
+                  <small>
+                    Enter <code>none</code> if the engine does not require authentication.
+                  </small>
+                </label>
+              </fieldset>
+              {selected && (
+                <p>
+                  Provider endpoint:{" "}
+                  <code>
+                    {draft.scheme}://
+                    {selected.host.includes(":") ? "[" + selected.host + "]" : selected.host}:
+                    {draft.port}/v1
+                  </code>
                 </p>
               )}
-              <label className="field">
-                Protocol
-                <select value={draft.scheme} onChange={(e) => change({ scheme: e.target.value })}>
-                  <option value="http">HTTP</option>
-                  <option value="https">HTTPS</option>
-                </select>
-              </label>
-              <label className="field">
-                Engine port
-                <input
-                  type="number"
-                  value={draft.port || ""}
-                  min={1}
-                  max={65535}
-                  onChange={(e) => change({ port: Number(e.target.value) })}
-                />
-              </label>
-              <label className="field">
-                Engine API key
-                <input
-                  type="password"
-                  value={draft.api_key}
-                  autoComplete="new-password"
-                  onChange={(e) => change({ api_key: e.target.value })}
-                  required
-                />
-                <small>
-                  Enter <code>none</code> if the engine does not require authentication.
-                </small>
-              </label>
-            </fieldset>
-            {selected && (
-              <p>
-                Provider endpoint:{" "}
-                <code>
-                  {draft.scheme}://
-                  {selected.host.includes(":") ? "[" + selected.host + "]" : selected.host}:
-                  {draft.port}/v1
-                </code>
-              </p>
-            )}
-            <div className="actions">
-              <button type="button" disabled={!valid || busy} onClick={() => void onboard(false)}>
-                Test engine connection
-              </button>
-              <button type="submit" className="primary" disabled={busy || !tested?.ready || !valid}>
-                Register engine
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setDraft(null);
-                  setTested(null);
-                  setActionError("");
-                }}
-              >
-                Cancel
-              </button>
-            </div>
+            </form>
             {tested && <ProbeResult result={tested} />}
             <p>
               {busy
                 ? "Running bounded read-only checks…"
                 : "Registration repeats the test; no model requests or server commands are sent."}
             </p>
-          </form>
+          </Modal>
         )}
         {view && visibleEngines.length === 0 && <Empty title="No registered engines" />}
         {visibleEngines.map((engine) => {
@@ -507,14 +525,43 @@ export function EngineManagementPanel({
           );
           const available = engine.node_current && !engine.shadowed && engine.configured;
           return (
-            <div key={engine.name}>
-              <h3>
-                {engine.name} · {engine.engine}
-              </h3>
-              <p>
-                {engine.node} · <code>{engine.base_url}</code> ·{" "}
-                {engine.configured ? "API key saved" : "No key"}
-              </p>
+            <article className="resource" key={engine.name} aria-label={engine.name}>
+              <header className="resource-head">
+                <h3>{engine.name}</h3>
+                <span className="chip">{engine.engine}</span>
+              </header>
+              <dl className="facts">
+                <div>
+                  <dt>Machine</dt>
+                  <dd>{engine.node}</dd>
+                </div>
+                <div>
+                  <dt>Endpoint</dt>
+                  <dd>
+                    <code>{engine.base_url}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>API key</dt>
+                  <dd>{engine.configured ? "Saved" : "Missing"}</dd>
+                </div>
+                <div>
+                  <dt>Queen aliases</dt>
+                  <dd>
+                    {aliases.length ? (
+                      <span className="chips">
+                        {aliases.map(([alias, model]) => (
+                          <span className="chip" key={alias}>
+                            {alias} → {model.model}
+                          </span>
+                        ))}
+                      </span>
+                    ) : (
+                      "None yet"
+                    )}
+                  </dd>
+                </div>
+              </dl>
               {engine.shadowed ? (
                 <p className="error">
                   Shadowed by operator config; manage the config entry instead.
@@ -525,10 +572,6 @@ export function EngineManagementPanel({
                   import. Existing provider routing is unchanged.
                 </p>
               ) : null}
-              <p>
-                Queen aliases:{" "}
-                {aliases.map(([alias, model]) => `${alias} → ${model.model}`).join(" · ") || "None"}
-              </p>
               {owner && !engine.shadowed && (
                 <div className="actions">
                   <button
@@ -594,94 +637,99 @@ export function EngineManagementPanel({
                   ))}
                 </div>
               )}
-            </div>
+            </article>
           );
         })}
         {importing && owner && (
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy && validAlias) void saveAlias();
-            }}
+          <Modal
+            title="Create Queen model alias"
+            description={`${importing.provider} → ${importing.model}`}
+            busy={busy}
+            onClose={cancelImport}
+            footer={
+              <>
+                <button type="button" disabled={busy} onClick={cancelImport}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  form="alias-form"
+                  className="primary"
+                  disabled={busy || !validAlias}
+                >
+                  Create alias
+                </button>
+              </>
+            }
           >
-            <h3>Create Queen model alias</h3>
-            <p>
-              {importing.provider} → {importing.model}
-            </p>
-            <fieldset className="form-pair" disabled={busy}>
-              <label className="field">
-                Alias
-                <input
-                  value={importing.alias}
-                  maxLength={120}
-                  onChange={(e) => setImporting({ ...importing, alias: e.target.value })}
-                  placeholder="coding-local"
-                />
-              </label>
-              <label className="field">
-                Max input tokens
-                <input
-                  type="number"
-                  min={1}
-                  max={maxInputTokens}
-                  value={importing.input}
-                  onChange={(e) => setImporting({ ...importing, input: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                Max output tokens
-                <input
-                  type="number"
-                  min={1}
-                  max={maxOutputTokens}
-                  value={importing.output}
-                  onChange={(e) => setImporting({ ...importing, output: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                Input USD per million tokens
-                <input
-                  type="number"
-                  min={0}
-                  max={maxPrice}
-                  step="any"
-                  value={importing.inputPrice}
-                  onChange={(e) => setImporting({ ...importing, inputPrice: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                Output USD per million tokens
-                <input
-                  type="number"
-                  min={0}
-                  max={maxPrice}
-                  step="any"
-                  value={importing.outputPrice}
-                  onChange={(e) => setImporting({ ...importing, outputPrice: e.target.value })}
-                />
-              </label>
-            </fieldset>
+            <ErrorNote error={actionError} />
+            <form
+              id="alias-form"
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!busy && validAlias) void saveAlias();
+              }}
+            >
+              <fieldset className="form-pair" disabled={busy}>
+                <label className="field">
+                  Alias
+                  <input
+                    value={importing.alias}
+                    maxLength={120}
+                    onChange={(e) => setImporting({ ...importing, alias: e.target.value })}
+                    placeholder="coding-local"
+                  />
+                </label>
+                <label className="field">
+                  Max input tokens
+                  <input
+                    type="number"
+                    min={1}
+                    max={maxInputTokens}
+                    value={importing.input}
+                    onChange={(e) => setImporting({ ...importing, input: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  Max output tokens
+                  <input
+                    type="number"
+                    min={1}
+                    max={maxOutputTokens}
+                    value={importing.output}
+                    onChange={(e) => setImporting({ ...importing, output: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  Input USD per million tokens
+                  <input
+                    type="number"
+                    min={0}
+                    max={maxPrice}
+                    step="any"
+                    value={importing.inputPrice}
+                    onChange={(e) => setImporting({ ...importing, inputPrice: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  Output USD per million tokens
+                  <input
+                    type="number"
+                    min={0}
+                    max={maxPrice}
+                    step="any"
+                    value={importing.outputPrice}
+                    onChange={(e) => setImporting({ ...importing, outputPrice: e.target.value })}
+                  />
+                </label>
+              </fieldset>
+            </form>
             <p>
               Use explicit measured limits and cost policy. Zero price is allowed but budget-limited
               keys require nonzero calculated pricing. Policies are not modified.
             </p>
-            <div className="actions">
-              <button type="submit" className="primary" disabled={busy || !validAlias}>
-                Create alias
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setImporting(null);
-                  setActionError("");
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
+          </Modal>
         )}
       </div>
       {removeTarget && (

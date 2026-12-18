@@ -161,7 +161,9 @@ for (const wizard of [false, true]) {
         await expect(panel.getByText("Connection ready", { exact: true })).toBeVisible();
       }
       await panel.getByRole("button", { name: "Register engine", exact: true }).click();
-      await expect(panel.getByRole("heading", { name: "local-coding · vllm" })).toBeVisible();
+      const card = panel.getByRole("article", { name: "local-coding" });
+      await expect(card.getByRole("heading", { name: "local-coding" })).toBeVisible();
+      await expect(card.getByText("vllm", { exact: true })).toBeVisible();
       if (!wizard) {
         await panel.getByRole("button", { name: "Remove engine", exact: true }).click();
         await page
@@ -187,7 +189,7 @@ for (const wizard of [false, true]) {
         await setup.getByRole("button", { name: "Close wizard" }).click();
         await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
       }
-      await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();
+      await expect(card.getByText("coding-local → qwen/coder")).toBeVisible();
       await expect(panel.getByRole("button", { name: "Remove engine" })).toBeDisabled();
     },
   );
@@ -231,8 +233,10 @@ test("registered engines remain visible while collector is unavailable", async (
   await page.goto("/admin?view=infrastructure");
   await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
   const panel = page.getByRole("region", { name: "Engine and model management" });
-  await expect(panel.getByRole("heading", { name: "local-coding · vllm" })).toBeVisible();
-  await expect(panel.getByText("Queen aliases: coding-local → qwen/coder")).toBeVisible();
+  const card = panel.getByRole("article", { name: "local-coding" });
+  await expect(card.getByRole("heading", { name: "local-coding" })).toBeVisible();
+  await expect(card.getByText("vllm", { exact: true })).toBeVisible();
+  await expect(card.getByText("coding-local → qwen/coder")).toBeVisible();
   await expect(panel.getByRole("button", { name: "Discover models" })).toBeDisabled();
   await expect(panel.getByRole("button", { name: "Remove engine" })).toBeDisabled();
   await expect(panel.getByRole("button", { name: "Add engine" })).toHaveCount(0);

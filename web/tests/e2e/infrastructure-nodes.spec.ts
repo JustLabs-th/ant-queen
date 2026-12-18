@@ -72,7 +72,8 @@ test("node wizard requires independent fingerprint confirmation before saving", 
   await panel.getByLabel("Node ID").fill("spark-lab");
   await panel.getByLabel("IP address").fill("192.0.2.10");
   telemetryFails = true;
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  // The dialog makes the page behind it inert, so trigger the refresh the way a poll would.
+  await page.getByRole("button", { name: "Refresh", exact: true }).dispatchEvent("click");
   await expect(
     page.getByRole("alert").filter({ hasText: "Node telemetry unavailable" }),
   ).toBeVisible();

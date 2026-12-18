@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 
 const tone: Record<string, string> = {
   completed: "ok",
@@ -112,6 +112,58 @@ export function ConfirmDialog({
           {busy ? "Working…" : confirmLabel}
         </button>
       </div>
+    </dialog>
+  );
+}
+
+/**
+ * A dialog for a form or a short task: a title, a body that scrolls and a footer for the actions.
+ * Escape and the close button call onClose; while busy neither does, so work in progress is not dropped.
+ * Put errors inside the body, because the page behind the dialog is covered.
+ */
+export function Modal({
+  title,
+  description,
+  children,
+  footer,
+  busy,
+  onClose,
+}: {
+  title: string;
+  description?: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  busy?: boolean;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const el = ref.current;
+    el?.showModal();
+    return () => el?.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="modal"
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onClose();
+      }}
+    >
+      <header className="modal-heading">
+        <div>
+          <h2 id={titleId}>{title}</h2>
+          {description ? <p>{description}</p> : null}
+        </div>
+        <button type="button" aria-label="Close" disabled={busy} onClick={onClose}>
+          <CloseIcon />
+        </button>
+      </header>
+      <div className="modal-body">{children}</div>
+      {footer ? <footer className="modal-actions">{footer}</footer> : null}
     </dialog>
   );
 }
