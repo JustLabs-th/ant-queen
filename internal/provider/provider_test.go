@@ -190,3 +190,67 @@ func TestContentPartsAndImages(t *testing.T) {
 		t.Error("accepted an image in a system message")
 	}
 }
+
+func TestResponseFormatIsForwardedToOpenAICompatibleProviders(t *testing.T) {
+	for _, format := range []string{
+		`{"type":"json_object"}`,
+		`{"type":"text"}`,
+		`{"type":"json_schema","json_schema":{"name":"verdict","schema":{"type":"object"}}}`,
+	} {
+		raw := `{"model":"a","response_format":` + format + `,"messages":[{"role":"user","content":"Hi"}]}`
+		r, e := Decode([]byte(raw))
+		if e != nil {
+			t.Fatalf("rejected %s: %v", format, e)
+		}
+		body, e := Build(r, config.Model{Model: "up"}, config.Provider{Type: "openai"})
+		if e != nil || !strings.Contains(string(body), `"response_format":`+format) {
+			t.Fatalf("openai body lost %s: %s %v", format, body, e)
+		}
+	}
+}
+
+func TestNullResponseFormatIsAbsent(t *testing.T) {
+	r, e := Decode([]byte(`{"model":"a","response_format":null,"messages":[{"role":"user","content":"Hi"}]}`))
+	if e != nil || len(r.ResponseFormat) != 0 {
+		t.Fatalf("null response_format: %v %q", e, r.ResponseFormat)
+	}
+	body, e := Build(r, config.Model{Model: "up"}, config.Provider{Type: "openai"})
+	if e != nil || strings.Contains(string(body), "response_format") {
+		t.Fatalf("null response_format leaked: %s %v", body, e)
+	}
+}
+
+func TestRejectInvalidResponseFormat(t *testing.T) {
+	for _, format := range []string{
+		`"json_object"`,
+		`{"type":"xml"}`,
+		`{}`,
+		`{"type":"json_schema"}`,
+		`{"type":"json_schema","json_schema":"x"}`,
+	} {
+		raw := `{"model":"a","response_format":` + format + `,"messages":[{"role":"user","content":"Hi"}]}`
+		if _, e := Decode([]byte(raw)); e == nil {
+			t.Fatalf("accepted response_format %s", format)
+		}
+	}
+}
+
+func TestAnthropicRefusesStructuredResponseFormatButAllowsText(t *testing.T) {
+	anthropic := config.Provider{Type: "anthropic"}
+	decode := func(format string) Request {
+		r, e := Decode([]byte(`{"model":"a","max_tokens":5,"response_format":` + format + `,"messages":[{"role":"user","content":"Hi"}]}`))
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	for _, format := range []string{`{"type":"json_object"}`, `{"type":"json_schema","json_schema":{"name":"x"}}`} {
+		if _, e := Build(decode(format), config.Model{Model: "up"}, anthropic); e == nil || !strings.Contains(e.Error(), "not supported by Anthropic") {
+			t.Fatalf("anthropic accepted %s: %v", format, e)
+		}
+	}
+	body, e := Build(decode(`{"type":"text"}`), config.Model{Model: "up"}, anthropic)
+	if e != nil || strings.Contains(string(body), "response_format") {
+		t.Fatalf("text format should be a no-op for Anthropic: %s %v", body, e)
+	}
+}

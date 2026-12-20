@@ -1092,6 +1092,21 @@ components:
             - none
             - required
           - type: object
+        response_format:
+          type: object
+          description: >-
+            Structured output. Forwarded to OpenAI-compatible providers; Anthropic providers accept only
+            type text and refuse json_object and json_schema.
+          required:
+          - type
+          properties:
+            type:
+              enum:
+              - text
+              - json_object
+              - json_schema
+            json_schema:
+              type: object
         stream_options:
           type: object
           additionalProperties: false

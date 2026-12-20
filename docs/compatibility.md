@@ -14,6 +14,7 @@ The gateway implements a strict subset of OpenAI Chat Completions. It is not a t
 | temperature / top_p | Forwarded | Converted; temperature must be <= 1 |
 | stop | Forwarded | Converted to stop_sequences |
 | tool_choice | Forwarded | auto / none / required / named function |
+| response_format (`text`, `json_object`, `json_schema`) | Forwarded unchanged | `text` is a no-op; `json_object` and `json_schema` are refused with `unsupported_request` |
 | stream_options.include_usage | Upstream usage requested for accounting | Usage chunk emitted when requested |
 | /v1/models | Lists allowed gateway aliases | Same catalog |
 
@@ -29,7 +30,7 @@ When there is no policy for the caller (nothing published yet, a role that gives
 
 Required fields: `model` (gateway alias), `messages` (nonempty array). Message roles are system, user, assistant or tool. Content is a string, an array of content parts, or null for assistant tool-call messages. Parts may be `text` or `image_url` whose URL is an inline `data:image/{png,jpeg,gif,webp};base64,...` (what Ant Code sends for attached images); remote image URLs are refused so a provider is never asked to fetch a caller-chosen address. Images are accepted in user and tool messages only, and refused with `images_unsupported` for a model whose alias states `images: false`. Each image counts as 1,536 tokens in the input estimate. Tools must be of type function. max_tokens defaults to min(1024, configured model output cap). A larger max_tokens is clamped to the model cap (not rejected) and the response carries `X-Gateway-Max-Tokens-Clamped: <requested>-><applied>`; the captured client request keeps the original value.
 
-Unknown fields, audio or file content parts, remote image URLs, multiple completions, structured response_format, parallel_tool_calls, logprobs, provider-native reasoning/thinking, Responses API, embeddings, native Anthropic Messages endpoints and multimodal endpoints are outside Phase 1. Unknown request fields are rejected, not silently stripped. Unsupported Anthropic response blocks/events terminate conversion and mark the request incomplete.
+Unknown fields, audio or file content parts, remote image URLs, multiple completions, parallel_tool_calls, logprobs, provider-native reasoning/thinking, Responses API, embeddings, native Anthropic Messages endpoints and multimodal endpoints are outside Phase 1. Unknown request fields are rejected, not silently stripped. Unsupported Anthropic response blocks/events terminate conversion and mark the request incomplete.
 
 Tool-call request arguments must be valid JSON strings. Tool-result messages require tool_call_id and content. Streaming tool-call deltas follow OpenAI's indexed concatenation convention.
 

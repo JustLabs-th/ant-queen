@@ -13,18 +13,21 @@ import (
 	"ant-queen/internal/config"
 )
 
-// The first release deliberately accepts a documented text/tool subset.
+// The first release deliberately accepts a documented text/tool subset. ResponseFormat is the OpenAI
+// structured-output request (text, json_object or json_schema): forwarded to OpenAI-compatible providers
+// and refused for Anthropic, which has no equivalent.
 type Request struct {
-	Model         string          `json:"model"`
-	Messages      []Message       `json:"messages"`
-	Stream        bool            `json:"stream,omitempty"`
-	MaxTokens     int64           `json:"max_tokens,omitempty"`
-	Temperature   *float64        `json:"temperature,omitempty"`
-	TopP          *float64        `json:"top_p,omitempty"`
-	Stop          json.RawMessage `json:"stop,omitempty"`
-	Tools         []Tool          `json:"tools,omitempty"`
-	ToolChoice    json.RawMessage `json:"tool_choice,omitempty"`
-	StreamOptions *struct {
+	Model          string          `json:"model"`
+	Messages       []Message       `json:"messages"`
+	Stream         bool            `json:"stream,omitempty"`
+	MaxTokens      int64           `json:"max_tokens,omitempty"`
+	Temperature    *float64        `json:"temperature,omitempty"`
+	TopP           *float64        `json:"top_p,omitempty"`
+	Stop           json.RawMessage `json:"stop,omitempty"`
+	Tools          []Tool          `json:"tools,omitempty"`
+	ToolChoice     json.RawMessage `json:"tool_choice,omitempty"`
+	ResponseFormat json.RawMessage `json:"response_format,omitempty"`
+	StreamOptions  *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options,omitempty"`
 }
@@ -106,6 +109,14 @@ func Decode(b []byte) (Request, error) {
 			return r, errors.New("invalid tool definition")
 		}
 	}
+	if string(bytes.TrimSpace(r.ResponseFormat)) == "null" {
+		r.ResponseFormat = nil
+	}
+	if len(r.ResponseFormat) > 0 {
+		if _, e := responseFormatType(r.ResponseFormat); e != nil {
+			return r, e
+		}
+	}
 	if r.Temperature != nil && (*r.Temperature < 0 || *r.Temperature > 2) {
 		return r, errors.New("temperature out of range")
 	}
@@ -113,6 +124,28 @@ func Decode(b []byte) (Request, error) {
 		return r, errors.New("top_p out of range")
 	}
 	return r, nil
+}
+
+// responseFormatType returns the type of a response_format value, or why the value is not one the gateway
+// can forward: it must be an object naming text, json_object, or json_schema with a schema object.
+func responseFormatType(raw json.RawMessage) (string, error) {
+	var f struct {
+		Type       string          `json:"type"`
+		JSONSchema json.RawMessage `json:"json_schema"`
+	}
+	if e := json.Unmarshal(raw, &f); e != nil {
+		return "", errors.New("response_format must be an object")
+	}
+	switch f.Type {
+	case "text", "json_object":
+		return f.Type, nil
+	case "json_schema":
+		if !jsonObject(f.JSONSchema) {
+			return "", errors.New("response_format json_schema requires a json_schema object")
+		}
+		return f.Type, nil
+	}
+	return "", errors.New("response_format type must be text, json_object or json_schema")
 }
 func jsonObject(b []byte) bool {
 	b = bytes.TrimSpace(b)
@@ -131,6 +164,12 @@ func Build(r Request, m config.Model, p config.Provider) ([]byte, error) {
 			r.StreamOptions = nil
 		}
 		return json.Marshal(r)
+	}
+	// Text is the default everywhere; any other format would be silently ignored here, so it is refused.
+	if len(r.ResponseFormat) > 0 {
+		if kind, _ := responseFormatType(r.ResponseFormat); kind != "text" {
+			return nil, errors.New("response_format " + kind + " is not supported by Anthropic providers")
+		}
 	}
 	body := map[string]any{"model": m.Model, "max_tokens": r.MaxTokens, "stream": r.Stream}
 	system := []string{}
