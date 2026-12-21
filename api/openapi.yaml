@@ -1107,6 +1107,13 @@ components:
               - json_schema
             json_schema:
               type: object
+        chat_template_kwargs:
+          type: object
+          additionalProperties: false
+          description: Switches a reasoning model's thinking off for one request. OpenAI-compatible providers only.
+          properties:
+            enable_thinking:
+              type: boolean
         stream_options:
           type: object
           additionalProperties: false

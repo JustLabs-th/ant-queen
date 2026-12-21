@@ -15,6 +15,7 @@ The gateway implements a strict subset of OpenAI Chat Completions. It is not a t
 | stop | Forwarded | Converted to stop_sequences |
 | tool_choice | Forwarded | auto / none / required / named function |
 | response_format (`text`, `json_object`, `json_schema`) | Forwarded unchanged | `text` is a no-op; `json_object` and `json_schema` are refused with `unsupported_request` |
+| chat_template_kwargs.enable_thinking | Forwarded; the only template option accepted | Refused with `unsupported_request` |
 | stream_options.include_usage | Upstream usage requested for accounting | Usage chunk emitted when requested |
 | /v1/models | Lists allowed gateway aliases | Same catalog |
 

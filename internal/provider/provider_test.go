@@ -254,3 +254,28 @@ func TestAnthropicRefusesStructuredResponseFormatButAllowsText(t *testing.T) {
 		t.Fatalf("text format should be a no-op for Anthropic: %s %v", body, e)
 	}
 }
+
+func TestEnableThinkingIsForwardedToOpenAICompatibleProvidersOnly(t *testing.T) {
+	r, e := Decode([]byte(`{"model":"a","max_tokens":5,"chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"user","content":"Hi"}]}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	body, e := Build(r, config.Model{Model: "up"}, config.Provider{Type: "openai"})
+	if e != nil || !strings.Contains(string(body), `"chat_template_kwargs":{"enable_thinking":false}`) {
+		t.Fatalf("openai body lost enable_thinking: %s %v", body, e)
+	}
+	if _, e = Build(r, config.Model{Model: "up"}, config.Provider{Type: "anthropic"}); e == nil || !strings.Contains(e.Error(), "not supported by Anthropic") {
+		t.Fatalf("anthropic accepted chat_template_kwargs: %v", e)
+	}
+}
+
+func TestOtherTemplateOptionsAreRejected(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":"a","chat_template_kwargs":{"system_prompt":"x"},"messages":[{"role":"user","content":"Hi"}]}`,
+		`{"model":"a","chat_template_kwargs":{"enable_thinking":"no"},"messages":[{"role":"user","content":"Hi"}]}`,
+	} {
+		if _, e := Decode([]byte(raw)); e == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}

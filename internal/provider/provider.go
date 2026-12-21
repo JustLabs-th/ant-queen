@@ -27,7 +27,12 @@ type Request struct {
 	Tools          []Tool          `json:"tools,omitempty"`
 	ToolChoice     json.RawMessage `json:"tool_choice,omitempty"`
 	ResponseFormat json.RawMessage `json:"response_format,omitempty"`
-	StreamOptions  *struct {
+	// ChatTemplateKwargs lets a caller switch a reasoning model's thinking off for one request (a vLLM and
+	// TensorFold extension). Only enable_thinking is accepted, so a caller cannot reach other template options.
+	ChatTemplateKwargs *struct {
+		EnableThinking *bool `json:"enable_thinking,omitempty"`
+	} `json:"chat_template_kwargs,omitempty"`
+	StreamOptions *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options,omitempty"`
 }
@@ -170,6 +175,9 @@ func Build(r Request, m config.Model, p config.Provider) ([]byte, error) {
 		if kind, _ := responseFormatType(r.ResponseFormat); kind != "text" {
 			return nil, errors.New("response_format " + kind + " is not supported by Anthropic providers")
 		}
+	}
+	if r.ChatTemplateKwargs != nil {
+		return nil, errors.New("chat_template_kwargs is not supported by Anthropic providers")
 	}
 	body := map[string]any{"model": m.Model, "max_tokens": r.MaxTokens, "stream": r.Stream}
 	system := []string{}

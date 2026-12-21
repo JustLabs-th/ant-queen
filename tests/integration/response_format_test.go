@@ -37,3 +37,19 @@ func TestResponseFormatRefusedWhereItCannotBeHonoured(t *testing.T) {
 		t.Fatalf("anthropic text: %d %s", status, body)
 	}
 }
+
+// Qwen-style reasoning models spend the caller's whole time budget thinking, so callers can switch it off.
+func TestChatForwardsEnableThinking(t *testing.T) {
+	f := newFixture(t, nil)
+	body := `{"model":"fast","max_tokens":50,"chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"user","content":"Hi"}]}`
+	status, resp, _ := f.call("POST", "/v1/chat/completions", f.token, body, false)
+	last, _ := f.lastBody.Load().(string)
+	if status != 200 || !strings.Contains(last, `"chat_template_kwargs":{"enable_thinking":false}`) {
+		t.Fatalf("openai: %d %s; upstream got %s", status, resp, last)
+	}
+	calls := f.calls.Load()
+	body = strings.Replace(body, `"model":"fast"`, `"model":"quality"`, 1)
+	if status, resp, _ = f.call("POST", "/v1/chat/completions", f.token, body, false); status != 400 || !strings.Contains(string(resp), "unsupported_request") || f.calls.Load() != calls {
+		t.Fatalf("anthropic: %d %s", status, resp)
+	}
+}
