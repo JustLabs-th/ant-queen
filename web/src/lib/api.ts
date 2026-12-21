@@ -86,6 +86,8 @@ export type Model = {
   thinking?: boolean;
   thinking_budget?: number;
   default_max_tokens?: number;
+  /** Ask the engine to skip reasoning on every request; see config.Model.DisableThinking. */
+  disable_thinking?: boolean;
 };
 export type Catalog = {
   models: Record<string, Model>;

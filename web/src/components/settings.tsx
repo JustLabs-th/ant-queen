@@ -755,6 +755,7 @@ export function ModelEditor({
             ...stated("thinking", d.get("thinking")),
             ...positive("thinking_budget", d.get("thinking_budget")),
             ...positive("default_max_tokens", d.get("default_max_tokens")),
+            ...(d.get("disable_thinking") ? { disable_thinking: true } : {}),
             ...positive("context_window_tokens", d.get("context_window_tokens")),
             ...(String(d.get("quantization") || "").trim()
               ? { quantization: String(d.get("quantization")).trim() }
@@ -926,6 +927,20 @@ export function ModelEditor({
           <small>At most the max output tokens above.</small>
         </label>
       </fieldset>
+      <label className="checkbox">
+        <input
+          name="disable_thinking"
+          type="checkbox"
+          defaultChecked={model?.disable_thinking ?? false}
+        />
+        <span className="stack">
+          Turn thinking off for every request
+          <small>
+            For vLLM and TensorFold engines whose model reasons before answering. Callers with a
+            short time limit then get the answer instead of being cut off mid-thought.
+          </small>
+        </span>
+      </label>
       <div className="actions">
         <button className="primary" disabled={busy}>
           {busy ? "Saving…" : "Save alias"}

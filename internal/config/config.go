@@ -115,6 +115,10 @@ type Model struct {
 	// ThinkingBudget and DefaultMaxTokens are client defaults in tokens; 0 means not stated.
 	ThinkingBudget   int64 `yaml:"thinking_budget,omitempty" json:"thinking_budget,omitempty"`
 	DefaultMaxTokens int64 `yaml:"default_max_tokens,omitempty" json:"default_max_tokens,omitempty"`
+	// DisableThinking makes the gateway ask the engine to skip reasoning on every request that does not say
+	// otherwise. For reasoning models behind vLLM or TensorFold, where a caller with a short time limit would
+	// otherwise be cut off while the model is still thinking. Unlike Thinking, it changes what is sent upstream.
+	DisableThinking bool `yaml:"disable_thinking,omitempty" json:"disable_thinking,omitempty"`
 }
 
 // Connectors limits how the gateway reaches connector servers (POST /v1/mcp).

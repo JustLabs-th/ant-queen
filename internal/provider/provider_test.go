@@ -279,3 +279,31 @@ func TestOtherTemplateOptionsAreRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestAliasCanTurnThinkingOffForEveryRequest(t *testing.T) {
+	alias := config.Model{Model: "up", DisableThinking: true}
+	openai := config.Provider{Type: "openai"}
+	plain, e := Decode([]byte(`{"model":"a","messages":[{"role":"user","content":"Hi"}]}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	body, e := Build(plain, alias, openai)
+	if e != nil || !strings.Contains(string(body), `"chat_template_kwargs":{"enable_thinking":false}`) {
+		t.Fatalf("alias setting not applied: %s %v", body, e)
+	}
+	// A caller that states its own choice keeps it.
+	asked, e := Decode([]byte(`{"model":"a","chat_template_kwargs":{"enable_thinking":true},"messages":[{"role":"user","content":"Hi"}]}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if body, e = Build(asked, alias, openai); e != nil || !strings.Contains(string(body), `"enable_thinking":true`) {
+		t.Fatalf("caller choice overridden: %s %v", body, e)
+	}
+	// Without the setting nothing is added, and Anthropic aliases are never sent the option.
+	if body, e = Build(plain, config.Model{Model: "up"}, openai); e != nil || strings.Contains(string(body), "chat_template_kwargs") {
+		t.Fatalf("unset alias changed the request: %s %v", body, e)
+	}
+	if body, e = Build(plain, alias, config.Provider{Type: "anthropic"}); e != nil || strings.Contains(string(body), "chat_template_kwargs") {
+		t.Fatalf("anthropic got the option: %s %v", body, e)
+	}
+}

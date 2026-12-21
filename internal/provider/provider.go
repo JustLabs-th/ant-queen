@@ -160,6 +160,12 @@ func jsonObject(b []byte) bool {
 func Build(r Request, m config.Model, p config.Provider) ([]byte, error) {
 	r.Model = m.Model
 	if p.Type == "openai" {
+		if m.DisableThinking && r.ChatTemplateKwargs == nil {
+			off := false
+			r.ChatTemplateKwargs = &struct {
+				EnableThinking *bool `json:"enable_thinking,omitempty"`
+			}{&off}
+		}
 		if r.Stream {
 			r.StreamOptions = &struct {
 				IncludeUsage bool `json:"include_usage"`

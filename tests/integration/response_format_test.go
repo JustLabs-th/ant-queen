@@ -3,6 +3,8 @@ package integration
 import (
 	"strings"
 	"testing"
+
+	"ant-queen/internal/config"
 )
 
 func chatWithFormat(model, format string) string {
@@ -51,5 +53,19 @@ func TestChatForwardsEnableThinking(t *testing.T) {
 	body = strings.Replace(body, `"model":"fast"`, `"model":"quality"`, 1)
 	if status, resp, _ = f.call("POST", "/v1/chat/completions", f.token, body, false); status != 400 || !strings.Contains(string(resp), "unsupported_request") || f.calls.Load() != calls {
 		t.Fatalf("anthropic: %d %s", status, resp)
+	}
+}
+
+func TestAliasThatTurnsThinkingOffIsSentTheOption(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		m := c.Models["fast"]
+		m.DisableThinking = true
+		c.Models["fast"] = m
+	})
+	body := `{"model":"fast","max_tokens":50,"messages":[{"role":"user","content":"Hi"}]}`
+	status, resp, _ := f.call("POST", "/v1/chat/completions", f.token, body, false)
+	last, _ := f.lastBody.Load().(string)
+	if status != 200 || !strings.Contains(last, `"chat_template_kwargs":{"enable_thinking":false}`) {
+		t.Fatalf("%d %s; upstream got %s", status, resp, last)
 	}
 }
