@@ -372,6 +372,10 @@ input[type="range"] {
   cursor: pointer;
   font-weight: 400;
 }
+/* A long label beside the box would otherwise squeeze the box down to a dot. */
+.checkbox > input[type="checkbox"] {
+  flex: none;
+}
 fieldset {
   border: 0;
   margin: 0;
