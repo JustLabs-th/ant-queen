@@ -1,5 +1,30 @@
 # Verification · 2026-11-01
 
+## Managed services served through Queen: queen `38fb106` · 2026-12-23
+
+One deploy to `jmagent@192.168.100.13` of `main` after JustLabs-th/ant-queen#31, whose CI passed. Previous version
+`e949e3b`. The previous `.env`, `compose.yaml`, `config.yaml`, `infra/` and node registry and a `pg_dump` (taken at
+migration 30) are in `~/ant-queen/updates/38fb106/`. Times below are the server's own clock, which is not synchronised
+(`NTPSynchronized=no`) and runs about 4 min 35 s slow.
+
+- **What it brings:** which replica, machine, start command and GPUs answered a request, in Requests → Attempts
+  (migration `00031_attempt_served_by.sql`, a nullable column); the impact of a start, drain, stop or restart before it is
+  sent; the way from an activated service to its provider, alias, access and a first request; an explicit yes to downtime
+  before the last replica is rolled back; a wait of up to 5 s before an idle check, without which activation always failed
+  with TensorFold; `docs/infrastructure-recovery.md`.
+- **Before the switch:** the image IDs on the server equalled the ones built, and the new controller accepted the
+  production configuration (`-check`). The controller was switched before the gateway.
+- **After the switch (10:11 UTC):** gateway, worker, web and infrastructure on `38fb106`; the migration reached version
+  31; `/readyz` and `/admin` 200 on the server and through `https://ant-queen.digitalx.srt`; the admin API 401 without a
+  session.
+- **13 hours later (23:18 UTC):** no restart, and no `error`, `panic` or `fatal` line in the four logs; `/readyz` and
+  `/admin` still 200. One key listed the models 9 times, all 200.
+- **Rollback:** `VERSION=e949e3b` and `docker compose up -d`; the added column does not affect the older version. To undo
+  the migration as well, restore the dump.
+- **Not checked:** a chat. In those 13 hours no request reached a provider, so the changed path of an answer has run only
+  in tests and on the GB10, not on production. Also not checked: the pages with an SSO sign-in on production, and a start,
+  stop or activation there, because production has no profile.
+
 ## Machine capabilities, service commands and key policies: queen `e949e3b` · 2026-12-23
 
 One deploy to `jmagent@192.168.100.13`, built from `git archive e949e3b` (`main` after JustLabs-th/ant-queen#30, whose
