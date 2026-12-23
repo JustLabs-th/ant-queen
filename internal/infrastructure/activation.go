@@ -17,6 +17,8 @@ const activationVerificationTTL = 60*time.Second
 type ActivationDraft struct {
 	RunID string `json:"run_id,omitempty"`
 	Acknowledge bool `json:"acknowledge"`
+	// AcceptDowntime confirms a rollback that leaves the pool nothing to serve its model with.
+	AcceptDowntime bool `json:"accept_downtime,omitempty"`
 }
 type ActivationRequest struct {
 	Draft ActivationDraft `json:"draft"`
@@ -48,6 +50,7 @@ type ActivationTarget struct {
 	ExactModelObserved bool `json:"exact_model_observed"`
 	IdleObserved bool `json:"idle_observed"`
 	InFlight int `json:"in_flight"`
+	LastInPool bool `json:"last_in_pool,omitempty"`
 	CanStart bool `json:"can_start"`
 	CanPrepare bool `json:"can_prepare"`
 	CanVerify bool `json:"can_verify"`
@@ -128,7 +131,7 @@ func (f *Fleet) activationResumeReason(r *replica,now time.Time) string {
 func (f *Fleet) activationTargetLocked(r *replica,now time.Time) ActivationTarget {
 	v:=r.view
 	t:=ActivationTarget{ID:v.ID,Node:v.Node,Pool:v.Pool,Engine:v.Engine,Model:v.BenchmarkModel,
-		ReplicaState:v.State,Ready:v.Ready && freshAt(v.ObservedAt,now,freshness),ObservedAt:v.ObservedAt,InFlight:v.InFlight}
+		ReplicaState:v.State,Ready:v.Ready && freshAt(v.ObservedAt,now,freshness),ObservedAt:v.ObservedAt,InFlight:v.InFlight,LastInPool:f.lastInPool(r,now)}
 	t.ExactModelObserved=t.Ready && activationExactModel(v.Models,t.Model)
 	t.IdleObserved=t.Ready && v.Metrics.Idle()
 	t.Reason=f.activationBaseReason(r)
@@ -219,6 +222,7 @@ func (f *Fleet) ActivationAction(id,action string,req ActivationRequest)(Activat
 	case "rollback":
 		if !t.CanRollback {return t,409,errors.New("rollback blocked; inspect lifecycle and maintenance")}
 		if run.State=="activated" {
+			if t.LastInPool && !req.Draft.AcceptDowntime {return t,409,lastReplicaBlock.err()}
 			if status,err:=f.actionLocked(r,"drain",req.origin());err!=nil {return t,status,err}
 			run.State,run.Message="routing_draining","draining routing; existing requests may finish, engine remains running"
 			if v.State=="drained" {run.State,run.Message="routing_drained","routing drained; engine remains running"}

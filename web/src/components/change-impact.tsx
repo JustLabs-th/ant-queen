@@ -3,8 +3,9 @@ import { useEffect, useState, type ComponentProps } from "react";
 import { api } from "@/lib/api";
 import { ConfirmDialog } from "./ui";
 
-type Kind = "provider" | "model" | "policy";
+type Kind = "provider" | "model" | "policy" | "pool";
 const labels = {
+  providers: "Providers",
   aliases: "Model aliases",
   backups: "Aliases using this fallback",
   policies: "Policies",
@@ -41,9 +42,10 @@ export function useImpact(kind: Kind, name: string, removing = false) {
   const data = current?.data;
   const groups = data?.groups ?? {};
   const blocker = removing ? data?.delete_blocker : "";
+  const title = kind === "pool" ? "Linked to this pool" : "Change impact";
   const panel = !name ? null : (
-    <section aria-label="Change impact" className="change-impact" aria-live="polite">
-      <strong>Change impact</strong>
+    <section aria-label={title} className="change-impact" aria-live="polite">
+      <strong>{title}</strong>
       {!current ? (
         <p>Checking dependencies…</p>
       ) : !data ? (
@@ -109,7 +111,7 @@ export function useImpact(kind: Kind, name: string, removing = false) {
       )}
     </section>
   );
-  return { panel, disabled: !!name && (!data || !!blocker) };
+  return { panel, disabled: !!name && (!data || !!blocker), groups: data?.groups };
 }
 
 export function ImpactDialog({

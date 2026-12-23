@@ -135,6 +135,9 @@ type ReplicaView struct {
 	ActivationOwned bool `json:"activation_owned,omitempty"`
 	LastInPool bool `json:"last_in_pool,omitempty"`
 	Supervised bool `json:"supervised,omitempty"`
+	// What the profile approves, which a start is checked against.
+	Devices []string `json:"devices,omitempty"`
+	ModelRevision string `json:"model_revision,omitempty"`
 	Error      string    `json:"error,omitempty"`
 }
 
@@ -251,7 +254,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		f.replicas = append(f.replicas, &replica{
 			spec: spec, node: n, origin: u, key: key, adapter:adapter, profile:profile, definition:deploymentDefinition(c,n,spec),
 			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
-				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: canStop, CanRestart: spec.Start != "" && canStop, ManagedProfile:profile, Supervised:spec.supervised(), Origin:u.String(), BenchmarkModel:benchmarkModel},
+				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: canStop, CanRestart: spec.Start != "" && canStop, ManagedProfile:profile, Supervised:spec.supervised(), Devices:spec.Devices, ModelRevision:spec.ModelRevision, Origin:u.String(), BenchmarkModel:benchmarkModel},
 		})
 	}
 	if err := f.loadDeployments(); err != nil { return nil, err }

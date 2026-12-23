@@ -20,9 +20,9 @@ function withText(content: ChatMessage["content"], text: string): ChatMessage["c
 import { PricingWarning } from "./pricing";
 import { Conversation } from "./conversation";
 import { StatusPill } from "./ui";
-function initialRequest(catalog: Catalog): ChatRequest {
+function initialRequest(catalog: Catalog, model?: string): ChatRequest {
   return {
-    model: Object.keys(catalog.models)[0] ?? "",
+    model: model && catalog.models[model] ? model : (Object.keys(catalog.models)[0] ?? ""),
     messages: [
       { role: "system", content: "You are a helpful assistant." },
       { role: "user", content: "" },
@@ -35,17 +35,22 @@ function initialRequest(catalog: Catalog): ChatRequest {
 export function PlaygroundPanel({
   catalog,
   initialToken,
+  initialModel,
   onUpdated,
   draft,
   onInspect,
 }: {
   catalog: Catalog;
   initialToken: string;
+  /** The alias a link asked for; ignored when it is not in the catalog. */
+  initialModel?: string;
   onUpdated?: () => void;
   draft: PlaygroundDraft | null;
   onInspect: (id: string) => void;
 }) {
-  const [body, setBody] = useState<ChatRequest>(() => draft?.body ?? initialRequest(catalog));
+  const [body, setBody] = useState<ChatRequest>(
+    () => draft?.body ?? initialRequest(catalog, initialModel),
+  );
   const [token, setToken] = useState(initialToken);
   const [unpriced, setUnpriced] = useState<string[]>([]);
   const pricePanel = useRef<HTMLDivElement>(null);

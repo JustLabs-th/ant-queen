@@ -133,7 +133,7 @@ export function InfrastructurePanel({
               id: "activate",
               label: "2 Activate",
               hint: "Bring a prepared replica into service once Queen has checked that it answers.",
-              content: <ActivationWizardPanel {...props} />,
+              content: <ActivationWizardPanel {...props} onCatalogChange={onCatalogChange} />,
             },
             {
               id: "rollout",

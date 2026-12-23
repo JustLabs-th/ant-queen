@@ -58,3 +58,44 @@ func TestChangeImpact(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+// Draining a pool affects whatever reaches it, through every provider that points at it.
+func TestPoolImpact(t *testing.T) {
+	const controller = "http://controller.test:9000"
+	t.Setenv("QUEEN_INFRASTRUCTURE_URL", controller)
+	f := newFixture(t, func(c *config.Config) {
+		for name, pool := range map[string]string{"first": "coding", "second": "coding", "other": "vision"} {
+			c.Providers[name] = config.Provider{Type: "openai", BaseURL: controller + "/pools/" + pool + "/v1", APIKey: "routing"}
+			m := c.Models["fast"]
+			m.Provider = name
+			c.Models["alias-"+name] = m
+		}
+	})
+	if _, _, e := f.rt.Store.CreateKey(t.Context(), store.Key{Name: "erp", Models: []string{"alias-second"}, RPM: 1, Concurrency: 1}); e != nil {
+		t.Fatal(e)
+	}
+	groups := func(pool string, want int) map[string]store.ImpactGroup {
+		t.Helper()
+		code, b, _ := f.call("GET", "/admin/api/impact?kind=pool&name="+pool, "", "", true)
+		if code != want || strings.Contains(string(b), "controller.test") {
+			t.Fatalf("%d %s", code, b)
+		}
+		var p struct {
+			Groups map[string]store.ImpactGroup `json:"groups"`
+		}
+		if want == 200 && json.Unmarshal(b, &p) != nil {
+			t.Fatalf("%s", b)
+		}
+		return p.Groups
+	}
+	got := groups("coding", 200)
+	for group, want := range map[string]string{"providers": "first,second", "aliases": "alias-first,alias-second", "keys": "erp"} {
+		if strings.Join(got[group].Names, ",") != want {
+			t.Fatal(group, got[group])
+		}
+	}
+	if got := groups("empty", 200); len(got) != 0 {
+		t.Fatal(got)
+	}
+	groups("..%2Fetc", 400)
+}

@@ -58,3 +58,28 @@ export type InventoryProvider = {
   importable: boolean;
 };
 export type InventoryAlias = { name: string; model: Model; status: string; pool?: string };
+
+export type Publication = {
+  /** Providers that already send requests to the pool. */
+  providers: string[];
+  /** The one an alias can be added through now: its route and credential were verified. */
+  usable?: string;
+  /** Aliases that reach this exact model through the pool. */
+  aliases: string[];
+};
+
+/** What the gateway already has for one model of a pool, so that nothing is created twice. */
+export function publicationOf(
+  view: { providers: InventoryProvider[]; aliases: InventoryAlias[] },
+  pool: string,
+  model: string,
+): Publication {
+  const providers = view.providers.filter((p) => p.kind === "pool" && p.pool === pool);
+  return {
+    providers: providers.map((p) => p.name),
+    usable: providers.find((p) => p.importable)?.name,
+    aliases: view.aliases
+      .filter((a) => a.pool === pool && a.model.model === model)
+      .map((a) => a.name),
+  };
+}

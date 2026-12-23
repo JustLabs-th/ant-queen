@@ -106,6 +106,8 @@ const viewScoped = [
   "tab",
   "section",
   "node",
+  "profile",
+  "alias",
   "q",
   "pool",
 ];
@@ -405,7 +407,8 @@ export function Dashboard() {
                 initialToken={testKey}
                 key={draft?.requestID ?? "new"}
                 catalog={catalog}
-                draft={draft}
+                draft={params.alias ? null : draft}
+                initialModel={params.alias}
                 onInspect={(id) => {
                   refresh();
                   go({ ...clearScoped, view: "requests", model: null, key: null, request: id });

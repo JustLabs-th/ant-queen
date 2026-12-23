@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { APIError, api } from "@/lib/api";
 import { newRequestKey } from "@/lib/service-operations";
 import { PageLink } from "./page-link";
 import { PoolProviderDialog } from "./pool-provider-dialog";
+import { StartReview, StopReview } from "./service-review";
 import { ConfirmDialog, Empty, ErrorNote, PanelHeading, StatusPill, number, sentence } from "./ui";
 import {
   EngineCapabilityStatus,
@@ -43,6 +44,8 @@ type Replica = {
   activation_owned?: boolean;
   last_in_pool?: boolean;
   supervised?: boolean;
+  devices?: string[];
+  model_revision?: string;
   error?: string;
 };
 type ReplicaAction = "resume" | "drain" | "start" | "stop" | "restart" | "benchmark";
@@ -65,6 +68,7 @@ type ReplicaConfirmation = {
   title: string;
   description: string;
   label: string;
+  review?: ReactNode;
   /** What the person must accept before the action can be confirmed. */
   accept?: string;
   run: () => Promise<void>;
@@ -170,6 +174,12 @@ export function ReplicaPanel({
       title: `${label} ${replica.id}?`,
       label,
       description: action === "start" ? startDescription(replica) : actionDescriptions[action],
+      review:
+        action === "start" ? (
+          <StartReview replica={replica} replicas={replicas ?? []} />
+        ) : action === "benchmark" ? undefined : (
+          <StopReview replica={replica} replicas={replicas ?? []} />
+        ),
       accept: downtime
         ? `No other replica in ${replica.pool} can serve this model. Requests for it will fail until one is ready.`
         : undefined,
@@ -542,6 +552,7 @@ export function ReplicaPanel({
           onCancel={() => setConfirmation(null)}
         >
           <p>{confirmation.description}</p>
+          {confirmation.review}
           {confirmation.accept && (
             <label className="checkbox">
               <input

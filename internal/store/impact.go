@@ -9,16 +9,17 @@ type ImpactGroup struct {
 
 // ChangeImpact reads the dependency graph in one snapshot. Routes only follow
 // a single fallback hop, as in the gateway. Never fetch credentials or prompts.
-func (s *Store) ChangeImpact(ctx context.Context, kind, name string) (map[string]ImpactGroup, error) {
+// Several names are read as one change, such as every provider of one pool.
+func (s *Store) ChangeImpact(ctx context.Context, kind string, names ...string) (map[string]ImpactGroup, error) {
 	rows, err := s.DB.Query(ctx, `
  WITH targets AS (
    SELECT name FROM model_aliases
-   WHERE ($1='provider' AND config->>'provider'=$2) OR ($1='model' AND name=$2)
+   WHERE ($1='provider' AND config->>'provider'=ANY($2)) OR ($1='model' AND name=ANY($2))
  ), backups AS (
    SELECT DISTINCT m.name FROM model_aliases m, jsonb_array_elements(m.config->'fallbacks') f
    WHERE f->>'alias' IN (SELECT name FROM targets)
  ), grants AS (
-   SELECT name FROM policies WHERE ($1='policy' AND name=$2) OR allowed_models && ARRAY(SELECT name FROM targets)
+   SELECT name FROM policies WHERE ($1='policy' AND name=ANY($2)) OR allowed_models && ARRAY(SELECT name FROM targets)
  ), affected_roles AS (
    SELECT name FROM roles WHERE policies && ARRAY(SELECT name FROM grants)
  ), bindings AS (
@@ -38,7 +39,7 @@ func (s *Store) ChangeImpact(ctx context.Context, kind, name string) (map[string
  ), ranked AS (
    SELECT category,label,row_number() OVER(PARTITION BY category ORDER BY label) AS n FROM dependencies
  )
- SELECT category,count(*),array_agg(label ORDER BY n) FILTER(WHERE n<=10) FROM ranked GROUP BY category`, kind, name)
+ SELECT category,count(*),array_agg(label ORDER BY n) FILTER(WHERE n<=10) FROM ranked GROUP BY category`, kind, names)
 	if err != nil {
 		return nil, err
 	}
