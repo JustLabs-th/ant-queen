@@ -1,4 +1,5 @@
 import { HardwareArt, type HardwareKind } from "./hardware-art";
+import { lastReading, seenText } from "@/lib/machines";
 import { memory, type NodeSample } from "./node-telemetry";
 import { StatusPill, number, sentence } from "./ui";
 
@@ -17,7 +18,7 @@ export const hardwareName = (kind: HardwareKind, sample?: NodeSample) =>
   kind === "gb10"
     ? "DGX Spark"
     : kind === "nvidia"
-      ? (sample?.gpus[0]?.name ?? "NVIDIA GPU")
+      ? (lastReading(sample)?.reading.gpus[0]?.name ?? "NVIDIA GPU")
       : "Hardware not detected yet";
 
 /** The hardware the machine really is: the collector's reading wins over what was entered. */
@@ -29,8 +30,9 @@ const highest = (values: (number | null)[]) => {
   return known.length ? Math.max(...known) : null;
 };
 
-/** The readings worth seeing without opening the machine. */
-export function quickReadings(sample?: NodeSample) {
+/** The readings worth seeing without opening the machine: the last ones that worked. */
+export function quickReadings(latest?: NodeSample) {
+  const sample = lastReading(latest)?.reading;
   return [
     {
       label: "GPU load",
@@ -89,6 +91,7 @@ export function NodeCard({
           {hardwareName(kind, sample)}
           {machine.host ? ` · ${machine.host}` : ""}
         </p>
+        <p className="hint">{seenText(sample, Date.now())}</p>
         {sample?.error && <p className="error">{sample.error}</p>}
         <dl className="facts compact">
           {quickReadings(sample).map((r) => (

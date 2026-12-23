@@ -104,3 +104,20 @@ func TestFilesArchiveIsReadyOnlyWithItsDirectory(t *testing.T) {
 		t.Fatal("a file in place of the directory must not be ready")
 	}
 }
+
+func TestPublishArchiveReplacement(t *testing.T) {
+	f := &Files{Dir: t.TempDir()}
+	for _, value := range []string{"first", "second"} {
+		if err := f.Put(t.Context(), "same", []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := f.Get(t.Context(), "same")
+		if err != nil || string(data) != value {
+			t.Fatal(string(data), err)
+		}
+	}
+	entries, err := os.ReadDir(f.Dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatal(entries, err)
+	}
+}

@@ -62,3 +62,39 @@ func TestSnapshotStale(t *testing.T) {
 	if got := c.Snapshot().Nodes[0].Status; got != "stale" { t.Fatalf("got %s", got) }
 	if c.samples[0].Status != "online" { t.Fatal("snapshot mutated stored status") }
 }
+
+func TestParseSampleKeepsDeviceIdentity(t *testing.T) {
+	uuid := "GPU-5b7f1c3e-1111-2222-3333-444455556666"
+	s := ParseSample(Node{ID: "a", Kind: "nvidia"}, "GPU\n"+
+		"NVIDIA RTX, 1, 40, 90, 24576, 100, 1, "+uuid+", 00000000:41:00.0\n"+
+		"NVIDIA RTX, 1, 40, 90, 24576, 100, [N/A], [N/A], [N/A]\n", time.Now())
+	if len(s.GPUs) != 2 {
+		t.Fatalf("%+v", s.GPUs)
+	}
+	g := s.GPUs[0]
+	if g.Index == nil || *g.Index != 1 || g.UUID != uuid || g.PCIBusID != "00000000:41:00.0" {
+		t.Fatalf("%+v", g)
+	}
+	if g = s.GPUs[1]; g.Index != nil || g.UUID != "" || g.PCIBusID != "" {
+		t.Fatalf("an unreported identity must stay empty: %+v", g)
+	}
+}
+
+func TestFailedReadingKeepsTheLastWorkingOne(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	online := Sample{ID: "a", Status: "online", ObservedAt: at, GPUs: []GPU{{Name: "NVIDIA RTX"}}}
+	offline := Sample{ID: "a", Status: "offline", ObservedAt: time.Now()}
+	first := offline.withLastReading(online)
+	second := offline.withLastReading(first)
+	for _, s := range []Sample{first, second} {
+		if s.Status != "offline" || len(s.GPUs) != 0 || s.Last == nil || !s.Last.ObservedAt.Equal(at) || s.Last.Last != nil {
+			t.Fatalf("%+v", s)
+		}
+	}
+	if s := online.withLastReading(second); s.Last != nil {
+		t.Fatal("a working reading must not carry an old one")
+	}
+	if s := offline.withLastReading(Sample{ID: "a", Status: "pending"}); s.Last != nil {
+		t.Fatal("a machine that was never read has no last reading")
+	}
+}

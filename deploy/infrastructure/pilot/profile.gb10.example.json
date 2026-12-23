@@ -1,0 +1,29 @@
+{
+  "ssh_key": "/etc/queen-infrastructure/ssh/id_ed25519",
+  "known_hosts": "/etc/queen-infrastructure/ssh/known_hosts",
+  "operation_journal_path": "/var/lib/queen-infrastructure/operations.json",
+  "deployment_registry_path": "/var/lib/queen-infrastructure/deployments.json",
+  "analytics": { "benchmark": true },
+  "cluster_management": { "diagnostics": true },
+  "nodes": [
+    { "id": "spark-lab", "kind": "gb10", "host": "192.0.2.10", "user": "queen-infra", "ssh_port": 22 }
+  ],
+  "deployment_profiles": [
+    {
+      "id": "coding-spark",
+      "node": "spark-lab",
+      "pool": "pilot",
+      "engine": "vllm",
+      "engine_url": "http://192.0.2.10:8000",
+      "benchmark_model": "replace-with-exact-model-id",
+      "start_script": "/opt/queen/bin/start-coding",
+      "stop_script": "/opt/queen/bin/stop-coding",
+      "status_script": "/opt/queen/bin/status-coding",
+      "devices": ["GPU-00000000-0000-0000-0000-000000000000"],
+      "model_revision": "replace-with-approved-revision",
+      "command_timeout_seconds": 90,
+      "load_timeout_seconds": 1200,
+      "max_in_flight": 1
+    }
+  ]
+}

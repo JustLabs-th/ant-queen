@@ -19,6 +19,10 @@ test("open admin → create key → inference → full payload → rotate and re
   const keyName = `browser-${Date.now()}`;
   await page.getByRole("button", { name: "Create API key", exact: true }).click();
   await page.getByLabel("Key name").fill(keyName);
+  await page
+    .getByRole("complementary")
+    .getByRole("checkbox", { name: "fast", exact: true })
+    .check();
   await page.getByRole("button", { name: "Create key", exact: true }).click();
   await expect(page.getByText(`Copy the key for ${keyName} now`)).toBeVisible();
   const token = (await page.locator(".secret code").textContent())!;

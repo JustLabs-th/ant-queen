@@ -16,7 +16,7 @@ Admin → Infrastructure has nine pages in three groups. Pages that used to be s
 | Group | Page | Contains |
 |---|---|---|
 | Essentials | Guided setup | The setup wizard |
-| Essentials | Machines & engines | One card per machine (picture, quick readings, engines). A card opens that machine's page with its live readings, Edit and Remove, and Add engine for model aliases (`?section=nodes&node=<id>`) |
+| Essentials | Machines & engines | One row per machine: memory, services, traffic and the next step, with search and filters kept in the URL. A machine opens on its own page (`?section=nodes&node=<id>`) with Services, GPUs & memory, Activity and Settings (Edit and Remove) |
 | Essentials | History & alerts | Hardware history, alerts, speed test |
 | Review and plan | Production readiness | Readiness checks |
 | Review and plan | Model management | Aliases, metadata and registered models |
@@ -27,10 +27,69 @@ Admin → Infrastructure has nine pages in three groups. Pages that used to be s
 
 Older links such as `?view=infrastructure&section=engines` still work: they open the page that now holds that panel. The old-to-new map is `mergedSections` in `web/src/components/infrastructure.tsx`.
 
+## What Queen may do on a machine
+
+`GET /admin/api/infrastructure/capabilities` answers this for every monitored machine, and `GET /admin/api/infrastructure/nodes/{id}/capabilities` for one. Admin and Owner can read them; they change nothing. The Machines pages offer an action only when the answer allows it.
+
+| Mode | Meaning |
+|---|---|
+| `monitor` | Queen can read the machine. No approved service is assigned to it. Every machine added in the console starts here |
+| `external` | Queen can call an engine there, but did not start it and cannot stop it |
+| `managed` | The operator configured a start or stop script for at least one service on it |
+
+Each action (`start`, `stop`, `restart`, `drain`, `resume`) has `allowed`, and when refused a `reason`, a `message` and a `next` step. Lifecycle refusals come from the same check that `POST /replicas/{id}/{action}` enforces (`transitionBlock` in `action_guard.go`), which activation and maintenance also go through. It refuses start, stop and restart when the machine's last SSH reading is missing, failed or older than 45 seconds; drain and resume still work, because they send no command to the machine. The answer is stricter than the route in one case: it refuses stop and restart when the last metrics do not show an idle engine, while the route checks the live engine just before it stops anything.
+
+`checks` lists each prerequisite with its own result. `model_files` is always `not_checked`: use the script in [deploy/infrastructure/pilot](../deploy/infrastructure/pilot/README.md) on the machine. Queen does not verify which GPU a service uses, and the console says so.
+
+A machine that cannot be read keeps its last working reading in `last`, beside the failed one, so the console can show it with its age. History and placement do not use it.
+
+## Commands sent to a machine
+
+A start, stop or restart is an **operation**. The controller writes it down before it sends anything, sends its command at most once and never repeats it by itself. **Operations → Service commands** follows each one, also after leaving the page. `GET /admin/api/infrastructure/operations` lists them and `GET /admin/api/infrastructure/operations/{id}` returns one.
+
+| State | Meaning |
+|---|---|
+| `accepted`, `checking`, `stopping`, `starting` | Before and during the command. Checks come first, and a refusal says that nothing was sent |
+| `waiting_for_engine` | The start command ended. That does not mean the model is loaded |
+| `verifying_placement` | The engine answers. The machine is asked about the model revision and GPUs |
+| `succeeded`, `failed` | Settled. A failed start is left as it is; Queen does not stop it |
+| `unknown` | No answer came after the command was sent, or the controller restarted meanwhile |
+| `closed` | An owner looked at the machine and settled an unknown operation |
+
+While an operation is `unknown`, Queen refuses start, stop, restart and resume for that service. It reads the machine instead, and settles the operation when two readings in a row agree. If they cannot settle it, an owner checks the machine and chooses **I checked the machine**. Neither choice sends a command.
+
+The console adds a `key` to `POST /replicas/{id}/{action}`. The same key from the same person returns the same operation, so a second click or a retry after a lost answer does not start twice. Draining the last replica that can serve a model is refused unless the request has `accept_downtime`. Rolling back an activated replica in the activation wizard still drains it without that question.
+
+### Supervised profiles
+
+A replica or deployment profile with a `status_script` is supervised: Queen checks its service on the machine, not only its endpoint.
+
+| Field | Use |
+|---|---|
+| `operation_journal_path` | Top level. Private file for operations, in a directory with mode 0700. Without it they are kept in memory only |
+| `status_script` | Path on the machine that prints a report. Needs both scripts, `devices` and the journal |
+| `devices` | The UUIDs of every GPU the service must use, never indexes |
+| `model_revision` | Optional. Must equal the `revision` in the report |
+| `command_timeout_seconds` | For each script, default 90 |
+| `load_timeout_seconds` | From the end of the start command to an answering engine, default 600 |
+
+For a supervised profile:
+
+- Start is refused while another process, or another profile's service, uses one of its GPUs. That work is not stopped. This also means that two profiles cannot share a GPU.
+- A service that already runs is checked, not started again.
+- Resume and activation need a report from the last 45 seconds with the approved revision and exactly the approved GPUs.
+- Stop succeeds only when the unit is inactive and none of its processes is left.
+
+The report is one `name=value` per line: `unit`, `state`, `pid`, and optionally `revision`, `gpu` and `other_gpu` (repeated, by UUID). Anything else makes it invalid. `deploy/infrastructure/pilot/queen-model-ctl` prints it for systemd units.
+
+A profile without `status_script` keeps working as before, and the console says that its placement is unverified. An older static replica still takes requests as soon as its start script ends.
+
+Validate a configuration without contacting anything: `go run ./cmd/infrastructure -check -config /path/to/infra.json`.
+
 ## Run locally (Linux management host)
 
 1. Configure a dedicated unprivileged SSH account on each Linux GPU node, with a dedicated key and verified host keys. The collector does not accept host keys automatically and does not use sudo. Restrict the account to read-only monitoring commands using your site's SSH policy. Ensure `ssh` is installed on the collector host and `nvidia-smi` is available on the nodes.
-2. Copy `configs/infrastructure.example.json` to an operator-owned file outside the repo. Replace documentation IPs with real hosts; `kind: gb10` for DGX Spark, `kind: nvidia` for a discrete RTX GPU. `engine_url` is optional and must be the server origin (no /v1 suffix). Set optional node `api_key_env` for authenticated probes; keep engine endpoints inaccessible to untrusted clients.
+2. Copy `configs/infrastructure.example.json` to an operator-owned file outside the repo. Replace documentation IPs with real hosts; `kind: gb10` for DGX Spark, `kind: nvidia` for a discrete RTX GPU. Set `ssh_port` when sshd does not listen on 22; monitoring and start or stop scripts use the same port, account and `known_hosts` file. For another port, `known_hosts` needs the `[host]:port` form that `ssh-keyscan -p` prints. Only that file is used: keys in the system-wide `/etc/ssh/ssh_known_hosts` are ignored. `engine_url` is optional and must be the server origin (no /v1 suffix). Set optional node `api_key_env` for authenticated probes; keep engine endpoints inaccessible to untrusted clients.
 3. Set the same securely generated secret of at least 32 characters in the environment of both processes: `QUEEN_INFRASTRUCTURE_TOKEN`. Do not commit it. Example generation: `openssl rand -hex 32`.
 4. From the repo, run `go run ./cmd/infrastructure -config /path/to/infra.json`. The listener defaults to loopback port 4190.
 5. Start Queen with `QUEEN_INFRASTRUCTURE_URL=http://127.0.0.1:4190` and the shared token in its environment. If Queen is containerized, use a separately reachable internal TLS endpoint or deploy the collector within a trusted private container network; localhost inside a container is not the host. Configure both process environments explicitly. For the development Compose stack, set the two variables in the operator environment or .env and add `-f deploy/compose.infrastructure.yaml` after `-f deploy/compose.yaml` in the existing Compose command. The override only passes environment variables to the gateway; it does not start the collector, expose ports, or change the default stack.

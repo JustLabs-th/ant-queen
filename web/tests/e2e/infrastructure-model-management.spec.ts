@@ -154,6 +154,7 @@ test("model management adds aliases from pool and direct engine models with expl
     await form.getByLabel("Max output tokens", { exact: true }).fill("512");
     await form.getByLabel("Context window (tokens)", { exact: true }).fill("8192");
     await form.getByLabel("Quantization", { exact: true }).fill("FP8");
+    await form.getByText("Capabilities and reasoning", { exact: true }).click();
     await form.getByRole("combobox", { name: "Images", exact: true }).selectOption("no");
     await form.getByRole("button", { name: "Save alias" }).click();
     await expect(panel.getByText("Alias " + alias + " created.", { exact: false })).toBeVisible();

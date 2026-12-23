@@ -260,7 +260,7 @@ func (f *Fleet) reconcileScalingLocked(run *ScalingRun,now time.Time) {
   run.Message="Standby remains drained pending compatibility qualification"
   return
  }
- if _,err:=f.actionLocked(chosen,action);err!=nil {stop("Replica transition rejected; reauthorize");return}
+ if _,err:=f.actionLocked(chosen,action,OperationOrigin{Source:"autoscaling"});err!=nil {stop("Replica transition rejected; reauthorize");return}
 	m:=run.members[chosen.view.ID]
 	m.state,m.added=chosen.view.State,action=="resume"
 	run.members[chosen.view.ID]=m

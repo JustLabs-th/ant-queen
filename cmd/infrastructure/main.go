@@ -18,7 +18,15 @@ import (
 func main() {
 	path := flag.String("config", "configs/infrastructure.example.json", "operator-owned node configuration")
 	listen := flag.String("listen", "127.0.0.1:4190", "private HTTP listener")
+	check := flag.Bool("check", false, "validate the configuration, contact nothing and exit")
 	flag.Parse()
+	if *check {
+		if _, err := infrastructure.LoadConfig(*path); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%s is valid", *path)
+		return
+	}
 	token := os.Getenv("QUEEN_INFRASTRUCTURE_TOKEN")
 	if len(token) < 32 {
 		log.Fatal("QUEEN_INFRASTRUCTURE_TOKEN must contain at least 32 characters")
@@ -41,6 +49,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	fleet.ReadMachinesFrom(collector)
 	analytics, err := infrastructure.NewAnalytics(config, registry)
 	if err != nil { log.Fatal(err) }
 	go analytics.Run(ctx, collector, fleet)

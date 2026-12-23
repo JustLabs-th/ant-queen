@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import type { MachineCapabilities } from "@/lib/machines";
 import type { Machine } from "./node-card";
 import { nodeEndpoint, type NodeRecord, type Registry } from "./node-editor";
 import { useNodeTelemetry } from "./node-telemetry";
@@ -67,6 +68,41 @@ export function useEnginesByNode(generation: number) {
     };
   }, [generation]);
   return byNode;
+}
+
+/**
+ * What Queen may do on each machine, by machine ID. Empty while the controller does not answer: an
+ * old answer is dropped, not kept, so no action is ever offered from one.
+ */
+export function useCapabilities(generation: number, revision: number) {
+  const [byNode, setByNode] = useState<Record<string, MachineCapabilities>>({});
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refresh() {
+      try {
+        const view = await api<{ nodes: MachineCapabilities[] }>("/infrastructure/capabilities", {
+          signal: c.signal,
+        });
+        if (c.signal.aborted) return;
+        if (!Array.isArray(view?.nodes)) throw new Error("Invalid machine capabilities response");
+        setByNode(Object.fromEntries(view.nodes.map((n) => [n.node_id, n])));
+        setError("");
+      } catch (e) {
+        if (c.signal.aborted) return;
+        setByNode({});
+        setError(String(e));
+      }
+      timer = setTimeout(refresh, 5000);
+    }
+    void refresh();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [generation, revision]);
+  return { byNode, error };
 }
 
 export const toMachine = (r: NodeRecord): Machine => ({

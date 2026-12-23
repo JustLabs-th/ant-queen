@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { ConfirmDialog, ErrorNote, Modal } from "./ui";
 
@@ -45,10 +45,13 @@ export const kindLabel = (kind: Hardware) =>
 /** The dialog that adds a node, or edits a registry node, from connection details to a saved record. */
 export function NodeEditor({
   node,
+  intro,
   onClose,
   onSaved,
 }: {
   node?: NodeRecord;
+  /** Shown above the connection details, for a page that has something to say or ask first. */
+  intro?: ReactNode;
   onClose: () => void;
   onSaved: (saved: NodeRecord) => void;
 }) {
@@ -150,6 +153,7 @@ export function NodeEditor({
       }
     >
       <ErrorNote error={actionError} />
+      {intro}
       <fieldset className="stack" disabled={busy}>
         <legend className="visually-hidden">Connection details</legend>
         <div className="form-pair">

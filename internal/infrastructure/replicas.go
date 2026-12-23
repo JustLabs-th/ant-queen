@@ -11,7 +11,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"regexp"
 	"strings"
@@ -32,6 +31,14 @@ type ReplicaConfig struct {
 	APIKeyEnv  string `json:"api_key_env,omitempty"`
 	Start      string `json:"start_script,omitempty"`
 	Stop       string `json:"stop_script,omitempty"`
+	// Status prints a ServiceReport. With it Queen checks the service, its model revision and
+	// its exact GPUs on the machine; without it a profile only has its endpoint as evidence.
+	Status string `json:"status_script,omitempty"`
+	Devices []string `json:"devices,omitempty"`
+	ModelRevision string `json:"model_revision,omitempty"`
+	// How long a command may take, and separately how long the model may take to load.
+	CommandTimeout int `json:"command_timeout_seconds,omitempty"`
+	LoadTimeout int `json:"load_timeout_seconds,omitempty"`
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
 	BenchmarkMaxConcurrency int `json:"benchmark_max_concurrency,omitempty"`
 	BenchmarkMaxPromptBytes int `json:"benchmark_max_prompt_bytes,omitempty"`
@@ -74,11 +81,12 @@ func validateReplicas(c Config) error {
 		if keyEnv := replicaKeyEnv(n, r); keyEnv != "" && !envName.MatchString(keyEnv) {
 			return fmt.Errorf("invalid api_key_env for replica %s", r.ID)
 		}
-		for _, script := range []string{r.Start, r.Stop} {
+		for _, script := range []string{r.Start, r.Stop, r.Status} {
 			if script != "" && (!scriptPath.MatchString(script) || path.Clean(script) != script || script == "/") {
 				return fmt.Errorf("invalid lifecycle script path for replica %s", r.ID)
 			}
 		}
+		if err := validateSupervision(c, r); err != nil { return fmt.Errorf("replica %s: %w", r.ID, err) }
 	}
 	return nil
 }
@@ -125,6 +133,8 @@ type ReplicaView struct {
 	BenchmarkModel string `json:"benchmark_model,omitempty"`
 	Benchmarking bool `json:"benchmarking"`
 	ActivationOwned bool `json:"activation_owned,omitempty"`
+	LastInPool bool `json:"last_in_pool,omitempty"`
+	Supervised bool `json:"supervised,omitempty"`
 	Error      string    `json:"error,omitempty"`
 }
 
@@ -148,6 +158,8 @@ type replica struct {
 	admissions uint64
 	benchmarkSlots int
 	activation *ActivationRun
+	service *ServiceReport
+	settling settling
 }
 
 // Fleet is the optional internal transport and lifecycle controller. A request holds
@@ -183,6 +195,10 @@ type Fleet struct {
 	transport http.RoundTripper
 	ctx      context.Context
 	run      func(context.Context, Node, string) error
+	readMachine func(node string) Sample
+	query    func(context.Context, Node, string) (string, error)
+	operations *operationJournal
+	checkEvery time.Duration
 }
 
 func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
@@ -202,11 +218,13 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		run: func(ctx context.Context, n Node, script string) error {
 			// The remote path is validated at startup. No shell arguments, sudo, or
 			// user-provided command fragments are accepted.
-			cmd := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-				"-o", "IdentitiesOnly=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile="+c.KnownHosts, "-o", "ConnectTimeout=4",
-				"-i", c.SSHKey, "-l", n.User, "--", n.Host, script)
-			return cmd.Run()
+			_, err := runRemote(ctx, nodeConnection(c, n), script)
+			return err
 		},
+		query: func(ctx context.Context, n Node, script string) (string, error) {
+			return runRemote(ctx, nodeConnection(c, n), script)
+		},
+		checkEvery: 2 * time.Second,
 	}
 	nodes := map[string]Node{}
 	for _, n := range c.Nodes {
@@ -233,13 +251,18 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		f.replicas = append(f.replicas, &replica{
 			spec: spec, node: n, origin: u, key: key, adapter:adapter, profile:profile, definition:deploymentDefinition(c,n,spec),
 			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
-				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: canStop, CanRestart: spec.Start != "" && canStop, ManagedProfile:profile, Origin:u.String(), BenchmarkModel:benchmarkModel},
+				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: canStop, CanRestart: spec.Start != "" && canStop, ManagedProfile:profile, Supervised:spec.supervised(), Origin:u.String(), BenchmarkModel:benchmarkModel},
 		})
 	}
 	if err := f.loadDeployments(); err != nil { return nil, err }
 	if err := f.initRouting(c); err != nil { return nil, err }
 	if err := f.initConfiguration(c); err != nil { return nil, err }
  f.initScheduling(c)
+	now := time.Now().UTC()
+	journal, err := loadOperationJournal(c.OperationJournalPath, now)
+	if err != nil { return nil, err }
+	f.operations = journal
+	f.releaseOrphans(now)
 	return f, nil
 }
 
@@ -258,7 +281,8 @@ func (f *Fleet) Views() []ReplicaView {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
-		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r)
+		v.ActivationOwned=f.workflowOwned(r)
+		v.LastInPool=f.lastInPool(r,now)
 		v.Ready = ready(v, now)
 		if !freshAt(v.ObservedAt, now, freshness) {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -314,11 +338,16 @@ func (f *Fleet) Run(ctx context.Context) {
 		}()
 	}
 	for _, r := range f.replicas {
+		if r.spec.supervised() {
+			wg.Add(1)
+			go func() { defer wg.Done(); f.superviseService(ctx, r) }()
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
 				f.poll(ctx, r)
+				if !r.spec.supervised() { f.settleUnknown(r) }
 				select {
 				case <-ctx.Done():
 					return
@@ -449,7 +478,12 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.maintenanceLocked() { return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first") }
+	return f.consoleActionLocked(id, action, OperationOrigin{Source: "controller"})
+}
+
+// consoleActionLocked is an action outside any workflow. Caller holds f.mu.
+func (f *Fleet) consoleActionLocked(id, action string, origin OperationOrigin) (int, error) {
+	if f.maintenanceLocked() { return 409, maintenanceBlock.err() }
 	var r *replica
 	for _, candidate := range f.replicas {
 		if candidate.view.ID == id && candidate.visible() {
@@ -460,60 +494,32 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
-	if activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r) {return 409,errors.New("activation, canary or scaling qualification owns replica; finish or cancel it first")}
-	status,err:=f.actionLocked(r,action)
+	if f.workflowOwned(r) { return 409, workflowBlock.err() }
+	status,err:=f.actionLocked(r,action,origin)
 	if err==nil {r.activation=nil}
 	return status,err
 }
 
 // Shared legacy and maintenance transition. Caller holds f.mu and has checked ownership.
-func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
+func (f *Fleet) actionLocked(r *replica,action string,origin OperationOrigin) (int,error) {
 	v := &r.view
-	if f.cordoned[v.Node] && (action == "resume" || action == "start" || action == "restart") { return 409, errors.New("node is cordoned for maintenance") }
+	if block := f.transitionBlock(r, action, time.Now()); block.blocked() { return 409, block.err() }
 	switch action {
 	case "drain":
-		if v.State != "active" && v.State != "draining" && v.State != "drained" {
-			return 409, errors.New("replica not active or draining")
-		}
 		if v.State=="active"{r.qualificationEpoch++}
 		v.State = "draining"
 		if v.InFlight == 0 {
 			v.State = "drained"
 		}
 	case "resume":
-		if v.State != "drained" {
-			return 409, errors.New("replica must be drained")
+		if open := f.operations.open(r.spec.ID); open != nil && ready(*v, time.Now()) {
+			f.operations.advance(open, operationSucceeded, "ready, and taking requests again", time.Now().UTC())
 		}
-		if (r.profile || r.requireReady) && !ready(*v,time.Now()) { return 409,errors.New("wait for fresh engine readiness before resume") }
 		r.requireReady=false
 		r.qualificationEpoch++
 		v.State = "active"
 	case "start", "stop", "restart":
-		if (v.State != "drained" && !(action == "start" && v.State == "stopped")) || v.InFlight != 0 {
-			return 409, errors.New("replica must be drained with no active requests")
-		}
-		script := r.spec.Start
-		if action == "stop" || action == "restart" {
-			script = r.spec.Stop
-		}
-		if action == "restart" && r.spec.Start == "" { return 409, errors.New("restart requires start and stop scripts") }
-		if script == "" {
-			return 409, errors.New("lifecycle script is not configured")
-		}
-		if action == "start" {
-			v.State = "starting"
-		} else if action == "restart" {
-			v.State = "restarting"
-			r.requireReady = true
-		} else {
-			v.State = "stopping"
-		}
-		r.epoch++
-		v.Ready, v.Error = false, ""
-		r.latencies=nil
-		v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
-		go f.lifecycle(r, action, script)
-		return 202, nil
+		return f.dispatchLocked(r, action, origin)
 	}
 	v.Error = ""
 	return 200, nil
@@ -522,52 +528,4 @@ func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
 func (f *Fleet) idle(ctx context.Context, r *replica) bool {
 	m, err := r.adapter.Metrics(ctx)
 	return err == nil && m.Idle()
-}
-
-func (f *Fleet) lifecycle(r *replica, action, script string) {
-	ctx, cancel := context.WithTimeout(f.ctx, 90*time.Second)
-	defer cancel()
-	msg := ""
-	if action == "stop" || action == "restart" {
-		// Check the engine itself as well as Queen's admissions. Cancelled streams
-		// can remain active upstream briefly. Unknown or busy engine: refuse stop.
-		if !f.idle(ctx, r) {
-			msg = "stop/restart refused: engine busy or request metrics unavailable"
-		} else {
-			select {
-			case <-ctx.Done():
-				msg = "stop/restart cancelled"
-			case <-time.After(2 * time.Second):
-				if !f.idle(ctx, r) {
-					msg = "stop/restart refused: engine busy or request metrics unavailable"
-				}
-			}
-		}
-	}
-	// For supervised restart, check alternate capacity and cancellation once
-	// more after the two fresh idle probes, just before committing the stop.
-	if msg=="" && action=="restart" { msg=f.maintenanceLifecycleGuard(r) }
-	if msg == "" && f.run(ctx, r.node, script) != nil {
-		msg = "lifecycle script failed or timed out; inspect the node"
-	}
-	if msg == "" && action == "restart" {
-		if ctx.Err() != nil || f.run(ctx, r.node, r.spec.Start) != nil { msg = "restart start step failed or timed out; inspect the node" }
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	r.epoch++
-	r.view.Ready = false
-	r.view.Models = []string{}
-	r.view.Capabilities, r.view.Metrics = engines.Capabilities{}, engines.Metrics{}
-	r.view.Error = msg
-	r.view.State = "drained"
-	if msg == "" {
-		if action == "start" && !r.profile && !r.requireReady {
-			r.view.State = "active"
-		} else if action == "stop" {
-			r.view.State = "stopped"
-		}
-		// Restart and profile start require an explicit resume after fresh readiness.
-	}
-	activationLifecycleCompleted(r,action,msg)
 }

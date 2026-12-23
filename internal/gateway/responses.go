@@ -138,10 +138,10 @@ func (s *streamWriter) emit(events []responses.Event) error {
 	return nil
 }
 
-// end completes the response if the chat stream stopped without `[DONE]`.
+// end reports a missing terminal marker without promoting partial output to success.
 func (s *streamWriter) end() {
 	if s.through || s.status == 0 {
 		return
 	}
-	_ = s.emit(s.s.Finish())
+	_ = s.emit(s.s.Interrupt())
 }

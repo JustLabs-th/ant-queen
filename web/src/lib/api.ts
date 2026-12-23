@@ -32,6 +32,7 @@ export type Principal = {
   auth_mode: "disabled" | "oidc";
 };
 export type Key = {
+  policy_name?: string;
   id: string;
   name: string;
   prefix: string;
@@ -72,6 +73,8 @@ export type Connector = {
   updated_at: string;
 };
 export type Model = {
+  free?: boolean;
+  fallbacks?: { alias: string; provider: string }[];
   provider: string;
   model: string;
   context_window_tokens?: number;

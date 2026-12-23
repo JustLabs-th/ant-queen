@@ -38,8 +38,8 @@ test("adding an engine or a node opens a dialog that Escape closes without savin
   });
   await page.goto("/admin?view=infrastructure&section=nodes");
 
-  // Add node is on the list page, beside the heading.
-  await page.getByRole("button", { name: "Add node" }).click();
+  // Add machine is on the list page, beside the heading.
+  await page.getByRole("button", { name: "Add machine" }).click();
   const node = page.getByRole("dialog", { name: "Add compute node" });
   await expect(node).toBeVisible();
   await expect(node.getByRole("button", { name: "Save node" })).toBeDisabled();

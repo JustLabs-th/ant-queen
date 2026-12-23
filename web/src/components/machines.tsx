@@ -1,56 +1,81 @@
 "use client";
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { useState } from "react";
+import { lastReading, startableService, type MachineService } from "@/lib/machines";
 import { hrefWith } from "@/lib/url-state";
-import { EngineManagementPanel } from "./engine-management";
-import { HardwareArt } from "./hardware-art";
-import { NodeEditor, RemoveNodeDialog, kindLabel, type NodeRecord } from "./node-editor";
-import { NodeCard, detectedKind, hardwareName, quickReadings, type Machine } from "./node-card";
-import { useMachines } from "./machines-data";
+import { DirectProviderSteps } from "./direct-provider-steps";
+import { IdentityReview } from "./identity-review";
+import { MachineDetail } from "./machine-detail";
+import { MachineGoalChoice, type MachineGoal } from "./machine-goal";
+import type { MachineDialog } from "./machine-next-step";
+import { startLink } from "./machine-services";
+import { MachineTable } from "./machine-table";
+import { useCapabilities, useMachines } from "./machines-data";
+import { NodeEditor, RemoveNodeDialog, type NodeRecord } from "./node-editor";
 import { PageActions } from "./page-actions";
-import { memory, type NodeSample } from "./node-telemetry";
-import { engineCacheLabel } from "./engine-capabilities";
-import { Empty, ErrorNote, PanelHeading, StatusPill, number } from "./ui";
+import { PageLink } from "./page-link";
+import { ProfileRequirements } from "./profile-requirements";
+import { Empty, ErrorNote } from "./ui";
 
 /**
- * Machines & engines. The list shows one card per machine; a card opens that machine's own page,
- * where its live readings are and where engines are added to it.
+ * Machines & engines. The list shows what each machine is doing and the next thing to do with it; a
+ * machine opens on its own page. Both only read: starting and stopping stay on the pages that own them.
  */
 export function MachinesPage({
   generation,
   owner,
   node,
+  tab,
+  onTab,
   onOpenNode,
   onCatalogChange,
 }: {
   generation: number;
   owner: boolean;
   node?: string;
+  tab?: string;
+  onTab: (id: string) => void;
   onOpenNode: (id?: string) => void;
   onCatalogChange: () => void;
 }) {
   const [revision, setRevision] = useState(0);
   const { machines, samples, records, registry, engines, telemetryError, registryError } =
     useMachines(generation, revision);
+  const { byNode: capabilities, error: capabilityError } = useCapabilities(generation, revision);
   const [editing, setEditing] = useState<NodeRecord | "new" | null>(null);
   const [removing, setRemoving] = useState<NodeRecord | null>(null);
+  const [goal, setGoal] = useState<MachineGoal>("monitor");
+  const [dialog, setDialog] = useState<{ id: MachineDialog; service?: MachineService } | null>(
+    null,
+  );
   const [notice, setNotice] = useState("");
 
+  const now = Date.now();
   const canManage = owner && !!registry?.enabled;
   const machine = node ? machines.find((m) => m.id === node) : undefined;
   const record = records.find((r) => r.id === node);
+  const canEdit = canManage && record?.source === "registry";
+  const startable = node ? startableService(capabilities[node]) : undefined;
+
+  function saved(record: NodeRecord) {
+    const added = editing === "new";
+    setEditing(null);
+    setNotice(`${record.id} saved. Live monitoring updates automatically.`);
+    setRevision((n) => n + 1);
+    if (!added || goal === "monitor") return;
+    onOpenNode(record.id);
+    if (goal === "manage") setDialog({ id: "view_profile_requirements" });
+  }
 
   const dialogs = (
     <>
       {editing && canManage && (
         <NodeEditor
           node={editing === "new" ? undefined : editing}
+          intro={
+            editing === "new" ? <MachineGoalChoice value={goal} onChange={setGoal} /> : undefined
+          }
           onClose={() => setEditing(null)}
-          onSaved={(saved) => {
-            setEditing(null);
-            setNotice(`${saved.id} saved. Live monitoring updates automatically.`);
-            setRevision((n) => n + 1);
-          }}
+          onSaved={saved}
         />
       )}
       {removing && (
@@ -65,6 +90,48 @@ export function MachinesPage({
           }}
         />
       )}
+      {dialog?.id === "view_profile_requirements" && machine && (
+        <ProfileRequirements
+          machine={machine}
+          gpus={
+            lastReading(samples.find((s) => s.id === machine.id))?.reading.gpus.flatMap(
+              (g) => g.uuid ?? [],
+            ) ?? []
+          }
+          capabilities={capabilities[machine.id]}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.id === "review_identity" && machine && (
+        <IdentityReview
+          machine={machine}
+          record={record}
+          onClose={() => setDialog(null)}
+          onCheck={
+            canEdit
+              ? () => {
+                  setDialog(null);
+                  setEditing(record);
+                }
+              : undefined
+          }
+        />
+      )}
+      {dialog?.id === "move_provider_to_pool" && dialog.service && (
+        <DirectProviderSteps service={dialog.service} onClose={() => setDialog(null)} />
+      )}
+    </>
+  );
+  const errors = (
+    <>
+      <ErrorNote error={registryError ? `Node inventory unavailable: ${registryError}` : ""} />
+      <ErrorNote
+        error={
+          capabilityError
+            ? `Queen cannot tell what it may do on these machines: ${capabilityError}`
+            : ""
+        }
+      />
     </>
   );
 
@@ -74,7 +141,7 @@ export function MachinesPage({
         <PageActions>
           <a
             className="button"
-            href={hrefWith({ node: null })}
+            href={hrefWith({ node: null, tab: null })}
             onClick={(e) => {
               e.preventDefault();
               onOpenNode(undefined);
@@ -82,15 +149,13 @@ export function MachinesPage({
           >
             All machines
           </a>
-          {canManage && record?.source === "registry" && (
-            <>
-              <button type="button" onClick={() => setEditing(record)}>
-                Edit
-              </button>
-              <button type="button" className="danger" onClick={() => setRemoving(record)}>
-                Remove
-              </button>
-            </>
+          <button type="button" onClick={() => setRevision((n) => n + 1)}>
+            Check again
+          </button>
+          {startable && (
+            <PageLink className="button primary" to={startLink(startable)}>
+              Start model
+            </PageLink>
           )}
         </PageActions>
         {notice && (
@@ -98,14 +163,22 @@ export function MachinesPage({
             {notice}
           </p>
         )}
+        {errors}
         {machine ? (
           <MachineDetail
             machine={machine}
             sample={samples.find((s) => s.id === machine.id)}
+            capabilities={capabilities[machine.id]}
             telemetryError={telemetryError}
             owner={owner}
             generation={generation}
+            now={now}
+            tab={tab}
+            onTab={onTab}
             onCatalogChange={onCatalogChange}
+            onDialog={(id, service) => setDialog({ id, service })}
+            onEdit={canEdit ? () => setEditing(record) : undefined}
+            onRemove={canEdit ? () => setRemoving(record) : undefined}
           />
         ) : registry || registryError ? (
           <section className="panel">
@@ -131,10 +204,11 @@ export function MachinesPage({
             disabled={!!registryError}
             onClick={() => {
               setNotice("");
+              setGoal("monitor");
               setEditing("new");
             }}
           >
-            Add node
+            Add machine
           </button>
         </PageActions>
       )}
@@ -143,7 +217,7 @@ export function MachinesPage({
           {notice}
         </p>
       )}
-      <ErrorNote error={registryError ? `Node inventory unavailable: ${registryError}` : ""} />
+      {errors}
       <ErrorNote error={telemetryError ? `Node telemetry unavailable: ${telemetryError}` : ""} />
       {registry && !registry.enabled && (
         <p className="hint">
@@ -157,167 +231,26 @@ export function MachinesPage({
         </p>
       )}
       {machines.length > 0 && (
-        <div className="node-grid">
-          {machines.map((m) => (
-            <NodeCard
-              key={m.id}
-              machine={m}
-              sample={samples.find((s) => s.id === m.id)}
-              engines={engines[m.id] ?? []}
-              href={hrefWith({ node: m.id })}
-              onOpen={() => onOpenNode(m.id)}
-            />
-          ))}
-        </div>
+        <MachineTable
+          now={now}
+          rows={machines.map((m) => ({
+            machine: m,
+            sample: samples.find((s) => s.id === m.id),
+            capabilities: capabilities[m.id],
+            engines: engines[m.id] ?? [],
+          }))}
+        />
       )}
       {registry && machines.length === 0 && (
         <section className="panel">
           <Empty title="No machines yet">
             {canManage
-              ? "Add the first GPU server with Add node. You can add engines to it afterwards."
+              ? "Add the first GPU server with Add machine. You can add engines to it afterwards."
               : "Nothing is being monitored. An owner can add a machine here."}
           </Empty>
         </section>
       )}
       {dialogs}
     </>
-  );
-}
-
-function MachineDetail({
-  machine,
-  sample,
-  telemetryError,
-  owner,
-  generation,
-  onCatalogChange,
-}: {
-  machine: Machine;
-  sample?: NodeSample;
-  telemetryError: string;
-  owner: boolean;
-  generation: number;
-  onCatalogChange: () => void;
-}) {
-  const kind = detectedKind(machine, sample);
-  const facts = [
-    ["Address", machine.host ? `${machine.host}:${machine.port}` : "Not registered with Queen"],
-    ["SSH user", machine.user ?? "—"],
-    ["Cluster", machine.cluster || "default"],
-    ["Managed by", machine.source === "config" ? "Controller config (read-only)" : "Node registry"],
-  ];
-  return (
-    <div className="stack-panels">
-      <section className="panel" aria-label="Machine">
-        <div className="machine-summary">
-          <div className="node-card-art large">
-            <HardwareArt kind={kind} />
-          </div>
-          <div className="machine-summary-body">
-            <header className="node-card-head">
-              <h2>{hardwareName(kind, sample)}</h2>
-              <StatusPill state={sample?.status ?? "pending"} />
-            </header>
-            <ErrorNote error={sample?.error ?? ""} />
-            <dl className="facts">
-              {facts.map(([label, value]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>{value}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </div>
-      </section>
-      <section className="panel" aria-label="Live readings">
-        <PanelHeading
-          title="Live readings"
-          description={
-            sample && sample.status !== "pending"
-              ? `Last read ${new Date(sample.observed_at).toLocaleString()}`
-              : "Waiting for the first reading."
-          }
-        />
-        <ErrorNote error={telemetryError ? `Node telemetry unavailable: ${telemetryError}` : ""} />
-        <div className="settings-body fill">
-          <dl className="facts">
-            {quickReadings(sample).map((r) => (
-              <div key={r.label}>
-                <dt>{r.label}</dt>
-                <dd className="reading">{r.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-        {sample && sample.gpus.length > 0 && (
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>GPU</th>
-                  <th>Utilization</th>
-                  <th>Temperature</th>
-                  <th>Power</th>
-                  {sample.kind === "nvidia" && <th>VRAM (used / total)</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {sample.gpus.map((gpu, i) => (
-                  <tr key={i}>
-                    <td>{gpu.name}</td>
-                    <td>{number(gpu.utilization_pct, "%")}</td>
-                    <td>{number(gpu.temperature_c, " °C")}</td>
-                    <td>{number(gpu.power_w, " W")}</td>
-                    {sample.kind === "nvidia" && (
-                      <td>{memory(gpu.memory_used_mib, gpu.memory_total_mib)}</td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {sample?.diagnostics && (
-          <div className="settings-body fill">
-            <h3>Host and network</h3>
-            <p>
-              Kernel: {sample.diagnostics.kernel || "Unknown"} · NVIDIA driver:{" "}
-              {sample.diagnostics.driver || "Unknown"} · RDMA devices:{" "}
-              {sample.diagnostics.rdma.join(", ") || "None detected"}
-            </p>
-            <ul>
-              {sample.diagnostics.interfaces.map((link) => (
-                <li key={link.name}>
-                  {link.name} · {link.state} · {number(link.speed_mbps, " Mbps")}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {sample?.engine && (
-          <div className="settings-body fill">
-            <h3>
-              {sample.engine.type ?? "vllm"} — {sample.engine.status}
-            </h3>
-            <p>
-              Running: {number(sample.engine.running_requests)} · Waiting:{" "}
-              {number(sample.engine.waiting_requests)} · {engineCacheLabel(sample.engine.type)}:{" "}
-              {number(
-                sample.engine.kv_cache_ratio == null ? null : sample.engine.kv_cache_ratio * 100,
-                "%",
-              )}{" "}
-              · Generated tokens: {number(sample.engine.generated_tokens_total)}
-            </p>
-          </div>
-        )}
-      </section>
-      <EngineManagementPanel
-        generation={generation}
-        owner={owner}
-        onCatalogChange={onCatalogChange}
-        node={machine.id}
-      />
-    </div>
   );
 }

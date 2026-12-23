@@ -19,6 +19,7 @@ import { OverviewPanel } from "./overview";
 import { PlaygroundPanel } from "./playground";
 import { PoliciesPanel } from "./policies";
 import { SettingsPanel } from "./gateway-settings";
+import { FirstSteps, type NextStep, type SetupPage } from "./first-steps";
 import { ThemePicker } from "./theme";
 import { Icon } from "./icons";
 
@@ -56,7 +57,8 @@ const pages: Record<View, { name: string; description: string }> = {
   },
   policies: {
     name: "Policies",
-    description: "Which SSO groups and service clients can call models with their own token.",
+    description:
+      "Manage model access, connectors and limits for API keys, roles and service clients.",
   },
   people: { name: "People", description: "Accounts appear here after their first SSO sign-in." },
   workers: {
@@ -104,6 +106,8 @@ const viewScoped = [
   "tab",
   "section",
   "node",
+  "q",
+  "pool",
 ];
 const clearScoped = Object.fromEntries(viewScoped.map((k) => [k, null]));
 
@@ -113,6 +117,10 @@ export function Dashboard() {
   const [error, setError] = useState(""),
     [login, setLogin] = useState(false),
     [generation, setGeneration] = useState(0);
+  const [testKey, setTestKey] = useState("");
+  useEffect(() => {
+    if (testKey) setTestKey("");
+  }, [testKey]);
   const [draft, setDraft] = useState<PlaygroundDraft | null>(null);
   const [params, setParams] = useUrlState();
   const [actionsHost, setActionsHost] = useState<HTMLElement | null>(null);
@@ -142,6 +150,15 @@ export function Dashboard() {
   const allowed = groups.flatMap((g) => (g.admin && !admin ? [] : g.views));
   const view: View = allowed.includes(params.view as View) ? (params.view as View) : "overview";
 
+  const [start, setStart] = useState<{ page: SetupPage; value?: string } | null>(null);
+  useEffect(() => {
+    if (start) setStart(null);
+  }, [start]);
+  const next: NextStep = (page, value) => {
+    setStart({ page, value });
+    if (page === "playground") setDraft(null);
+    go({ ...clearScoped, view: page });
+  };
   const sections = infrastructureSections.filter((section) => !("ownerOnly" in section) || owner);
   const infrastructureSection =
     view === "infrastructure"
@@ -356,15 +373,20 @@ export function Dashboard() {
                 Connecting to the gateway…
               </p>
             ) : view === "overview" ? (
-              <OverviewPanel
-                catalog={catalog}
-                generation={generation}
-                params={params}
-                setParams={setParams}
-                onInspectRequests={(model, key) =>
-                  go({ ...clearScoped, view: "requests", model, key })
-                }
-              />
+              <>
+                {admin && (
+                  <FirstSteps catalog={catalog} owner={owner} generation={generation} next={next} />
+                )}
+                <OverviewPanel
+                  catalog={catalog}
+                  generation={generation}
+                  params={params}
+                  setParams={setParams}
+                  onInspectRequests={(model, key) =>
+                    go({ ...clearScoped, view: "requests", model, key })
+                  }
+                />
+              </>
             ) : view === "requests" ? (
               <RequestsPanel
                 principal={me}
@@ -379,6 +401,8 @@ export function Dashboard() {
               />
             ) : view === "playground" ? (
               <PlaygroundPanel
+                onUpdated={admin ? refresh : undefined}
+                initialToken={testKey}
                 key={draft?.requestID ?? "new"}
                 catalog={catalog}
                 draft={draft}
@@ -388,17 +412,44 @@ export function Dashboard() {
                 }}
               />
             ) : view === "keys" ? (
-              <KeysPanel catalog={catalog} generation={generation} />
+              <KeysPanel
+                begin={start?.page === "keys"}
+                initialPolicy={start?.value}
+                onUpdated={refresh}
+                catalog={catalog}
+                generation={generation}
+                onTest={(token) => {
+                  setDraft(null);
+                  setTestKey(token);
+                  go({ ...clearScoped, view: "playground" });
+                }}
+              />
             ) : view === "policies" ? (
               <PoliciesPanel
+                next={next}
+                onUpdated={refresh}
+                begin={start?.page === "policies"}
+                initialAlias={start?.value}
                 catalog={catalog}
                 ssoOn={me.auth_mode === "oidc"}
                 generation={generation}
               />
             ) : view === "providers" ? (
-              <ProvidersPanel catalog={catalog} canEdit={owner} onChange={refresh} />
+              <ProvidersPanel
+                begin={start?.page === "providers"}
+                next={next}
+                catalog={catalog}
+                canEdit={owner}
+                onChange={refresh}
+              />
             ) : view === "models" ? (
-              <ModelsPanel catalog={catalog} canEdit={admin} onChange={refresh} />
+              <ModelsPanel
+                begin={start?.page === "models"}
+                next={next}
+                catalog={catalog}
+                canEdit={admin}
+                onChange={refresh}
+              />
             ) : view === "connectors" ? (
               <ConnectorsPanel canEdit={owner} generation={generation} />
             ) : view === "settings" ? (
@@ -416,7 +467,9 @@ export function Dashboard() {
                 owner={owner}
                 onCatalogChange={refresh}
                 onNavigate={(section) => go({ section, node: null, tab: null })}
-                onOpenNode={(id) => go(id ? { section: "nodes", node: id } : { node: null })}
+                onOpenNode={(id) =>
+                  go(id ? { section: "nodes", node: id, tab: null } : { node: null, tab: null })
+                }
                 onTab={(id) => go({ tab: id })}
               />
             ) : (

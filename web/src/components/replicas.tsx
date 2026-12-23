@@ -1,6 +1,8 @@
 "use client";
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { useEffect, useRef, useState } from "react";
+import { APIError, api } from "@/lib/api";
+import { newRequestKey } from "@/lib/service-operations";
+import { PageLink } from "./page-link";
 import {
   ConfirmDialog,
   Empty,
@@ -47,6 +49,8 @@ type Replica = {
   benchmark_model?: string;
   benchmarking?: boolean;
   activation_owned?: boolean;
+  last_in_pool?: boolean;
+  supervised?: boolean;
   error?: string;
 };
 type ReplicaAction = "resume" | "drain" | "start" | "stop" | "restart" | "benchmark";
@@ -69,8 +73,18 @@ type ReplicaConfirmation = {
   title: string;
   description: string;
   label: string;
+  /** What the person must accept before the action can be confirmed. */
+  accept?: string;
   run: () => Promise<void>;
 };
+
+const startDescription = (r: Replica) =>
+  `Queen runs the approved start command for ${r.id} on ${r.node}. ` +
+  (r.supervised
+    ? "Requests stay off. Queen checks the process, the model revision and the GPUs before you can resume it."
+    : r.managed_profile
+      ? "Requests stay off until you resume it. This profile has no status check, so Queen cannot tell which GPU it uses."
+      : `This is an older static replica: it takes requests from ${r.pool} as soon as the command ends, and Queen cannot tell which GPU it uses.`);
 
 export function ReplicaPanel({
   generation,
@@ -108,6 +122,9 @@ export function ReplicaPanel({
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<ReplicaConfirmation | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [accepted, setAccepted] = useState(false);
+  const [follow, setFollow] = useState("");
+  const requestKeys = useRef<Record<string, string>>({});
   useEffect(() => {
     const c = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -150,16 +167,21 @@ export function ReplicaPanel({
   };
 
   function requestAction(replica: Replica, action: ReplicaAction) {
-    if (action === "resume" || action === "start") {
+    if (action === "resume") {
       void act(replica, action);
       return;
     }
     const label = sentence(action);
+    const downtime = action === "drain" && !!replica.last_in_pool;
+    setAccepted(false);
     setConfirmation({
       title: `${label} ${replica.id}?`,
       label,
-      description: actionDescriptions[action],
-      run: () => act(replica, action),
+      description: action === "start" ? startDescription(replica) : actionDescriptions[action],
+      accept: downtime
+        ? `No other replica in ${replica.pool} can serve this model. Requests for it will fail until one is ready.`
+        : undefined,
+      run: () => act(replica, action, downtime),
     });
   }
 
@@ -176,19 +198,30 @@ export function ReplicaPanel({
     });
   }
 
-  async function act(replica: Replica, action: ReplicaAction) {
+  async function act(replica: Replica, action: ReplicaAction, acceptDowntime = false) {
     setBusy(true);
     setActionError("");
+    setFollow("");
+    const intent = `${replica.id}/${action}`;
+    const key = (requestKeys.current[intent] ??= newRequestKey());
     try {
-      await api(
+      const result = await api<{ operation_id?: string }>(
         action === "benchmark"
           ? `/infrastructure/benchmarks/${encodeURIComponent(replica.id)}`
           : `/infrastructure/replicas/${encodeURIComponent(replica.id)}/${action}`,
         {
           method: "POST",
+          ...(action !== "benchmark" && {
+            body: JSON.stringify({ key, ...(acceptDowntime && { accept_downtime: true }) }),
+          }),
         },
       );
+      delete requestKeys.current[intent];
+      if (result?.operation_id) setFollow(`${sentence(action)} of ${replica.id} was accepted.`);
     } catch (e) {
+      // A refusal settles the request. A lost connection or a gateway error does not: the command may
+      // have arrived, so a second try must be recognised as the same request.
+      if (e instanceof APIError && e.status < 500) delete requestKeys.current[intent];
       setActionError(String(e));
     } finally {
       setBusy(false);
@@ -268,6 +301,14 @@ export function ReplicaPanel({
       {notice && (
         <p role="status" className="notice">
           {notice}
+        </p>
+      )}
+      {follow && (
+        <p role="status" className="notice">
+          {follow}{" "}
+          <PageLink to={{ section: "operations", tab: "operations" }}>
+            Follow it in Operations
+          </PageLink>
         </p>
       )}
 
@@ -572,6 +613,7 @@ export function ReplicaPanel({
         <ConfirmDialog
           title={confirmation.title}
           confirmLabel={confirmation.label}
+          confirmDisabled={!!confirmation.accept && !accepted}
           onConfirm={() => {
             setConfirmation(null);
             void confirmation.run();
@@ -579,6 +621,16 @@ export function ReplicaPanel({
           onCancel={() => setConfirmation(null)}
         >
           <p>{confirmation.description}</p>
+          {confirmation.accept && (
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={accepted}
+                onChange={(e) => setAccepted(e.target.checked)}
+              />
+              {confirmation.accept}
+            </label>
+          )}
         </ConfirmDialog>
       )}
     </section>

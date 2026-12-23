@@ -97,7 +97,14 @@ type Provider struct {
 	// Set by the provider store for registered engines only.
 	Unauthenticated bool `yaml:"-" json:"-"`
 }
+type Fallback struct {
+	Alias string `yaml:"alias" json:"alias"`
+	Provider string `yaml:"provider" json:"provider"`
+}
+
 type Model struct {
+	Free bool `yaml:"free,omitempty" json:"free,omitempty"`
+	Fallbacks []Fallback `yaml:"fallbacks,omitempty" json:"fallbacks,omitempty"`
 	// Operator-declared deployment metadata, not model discovery or enforcement.
 	ContextWindowTokens int64  `yaml:"context_window_tokens,omitempty" json:"context_window_tokens,omitempty"`
 	Quantization string `yaml:"quantization,omitempty" json:"quantization,omitempty"`
@@ -362,7 +369,24 @@ func (c Config) Validate() error {
 
 // ValidateModel checks one model alias against the providers it may use, at start-up and when one is saved in
 // the Admin UI.
+func (m Model) PricingReady() bool {
+	return m.Free || m.InputUSDPerMillion > 0 || m.OutputUSDPerMillion > 0
+}
+
 func ValidateModel(name string, m Model, providers map[string]Provider) error {
+	if m.Free && (m.InputUSDPerMillion != 0 || m.OutputUSDPerMillion != 0) {
+		return fmt.Errorf("free model %s must have zero rates", name)
+	}
+	if len(m.Fallbacks) > 2 {
+		return fmt.Errorf("choose at most two fallbacks")
+	}
+	seen := map[string]bool{name: true}
+	for _, f := range m.Fallbacks {
+		if _, exists := providers[f.Provider]; !exists || f.Alias == "" || seen[f.Alias] {
+			return fmt.Errorf("invalid or duplicate fallback for %s", name)
+		}
+		seen[f.Alias] = true
+	}
 	p, ok := providers[m.Provider]
 	if !ok {
 		return fmt.Errorf("model %s references missing provider", name)

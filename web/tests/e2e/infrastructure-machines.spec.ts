@@ -97,30 +97,29 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("each machine is a card with its picture, quick readings and engines", async ({ page }) => {
+test("each machine is a row with its picture, memory and engines", async ({ page }) => {
   await page.goto("/admin?view=infrastructure&section=nodes");
-  const sparkCard = page.getByRole("link", { name: "spark-a5a3, open machine" });
-  await expect(sparkCard.getByText("DGX Spark")).toBeVisible();
-  await expect(sparkCard.getByText("79%", { exact: true })).toBeVisible();
-  await expect(sparkCard.getByText("53 °C")).toBeVisible();
-  await expect(sparkCard.getByText("spark-qwen4 · tensorfold")).toBeVisible();
+  const sparkRow = page.getByRole("row", { name: /spark-a5a3/ });
+  await expect(sparkRow.getByText("DGX Spark")).toBeVisible();
+  // Unified memory is one shared amount, never system memory plus GPU memory.
+  await expect(sparkRow.getByText("Shared 46 / 122 GiB")).toBeVisible();
+  await expect(sparkRow.getByText("spark-qwen4 · tensorfold")).toBeVisible();
   // The collector's reading wins over what was entered: "auto" became a discrete NVIDIA GPU.
-  const rtxCard = page.getByRole("link", { name: "rtx-lab, open machine" });
-  await expect(rtxCard.getByText("NVIDIA RTX PRO 6000")).toBeVisible();
-  await expect(rtxCard.getByText("No engines yet")).toBeVisible();
-  // Each card shows a picture of its hardware.
-  await expect(sparkCard.locator("img.hardware-art")).toBeVisible();
-  await expect(rtxCard.locator("img.hardware-art")).toBeVisible();
+  const rtxRow = page.getByRole("row", { name: /rtx-lab/ });
+  await expect(rtxRow.getByText("NVIDIA RTX PRO 6000")).toBeVisible();
+  await expect(rtxRow.getByText("GPU 0 · 21 / 96 GiB")).toBeVisible();
+  // Each row shows a picture of its hardware.
+  await expect(sparkRow.locator("img.hardware-art")).toBeVisible();
+  await expect(rtxRow.locator("img.hardware-art")).toBeVisible();
 });
 
-test("a card opens the machine's own page, which can be bookmarked and left again", async ({
+test("a row opens the machine's own page, which can be bookmarked and left again", async ({
   page,
 }) => {
   await page.goto("/admin?view=infrastructure&section=nodes");
   await page.getByRole("link", { name: "spark-a5a3, open machine" }).click();
   await expect(page).toHaveURL(/section=nodes&node=spark-a5a3|node=spark-a5a3/);
   await expect(page.getByRole("heading", { level: 1, name: "spark-a5a3" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Live readings" })).toBeVisible();
   // Engines are added from here, to this machine.
   await expect(
     page
@@ -128,8 +127,14 @@ test("a card opens the machine's own page, which can be bookmarked and left agai
       .getByRole("article", { name: "spark-qwen4" }),
   ).toBeVisible();
 
+  await page.getByRole("tab", { name: "GPUs & memory" }).click();
+  const readings = page.getByRole("region", { name: "Live readings" });
+  await expect(readings.getByText("79%", { exact: true }).first()).toBeVisible();
+  await expect(readings.getByText("53 °C").first()).toBeVisible();
+
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "spark-a5a3" })).toBeVisible();
+  await expect(readings).toBeVisible();
 
   await page.getByRole("link", { name: "All machines" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Machines & engines" })).toBeVisible();

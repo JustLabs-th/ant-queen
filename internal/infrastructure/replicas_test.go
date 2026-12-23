@@ -287,7 +287,9 @@ func TestReplicaCredentialsAndValidation(t *testing.T) {
 	h := Handler(New(Config{}), f, management, routing)
 	check := func(method, path, token string, want int) {
 		t.Helper()
-		req := httptest.NewRequest(method, path, strings.NewReader(`{"model":"qwen"}`))
+		body := ""
+		if strings.HasPrefix(path, "/pools/") { body = `{"model":"qwen"}` }
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)

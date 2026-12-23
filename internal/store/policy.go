@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrNoPolicy means an authenticated SSO identity matches no policy.
@@ -44,14 +46,32 @@ func (s *Store) PutPolicy(ctx context.Context, p Policy) error {
 	if p.Connectors == nil {
 		p.Connectors = []string{}
 	}
-	_, e := s.DB.Exec(ctx, `INSERT INTO policies(name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors) VALUES($1,$2,$3,$4,$5,$6)
+	tx, e := s.DB.Begin(ctx)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback(ctx)
+	_, e = tx.Exec(ctx, `INSERT INTO policies(name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors) VALUES($1,$2,$3,$4,$5,$6)
 ON CONFLICT(name) DO UPDATE SET allowed_models=EXCLUDED.allowed_models,rpm=EXCLUDED.rpm,concurrency=EXCLUDED.concurrency,monthly_budget_microusd=EXCLUDED.monthly_budget_microusd,allowed_connectors=EXCLUDED.allowed_connectors,updated_at=now()`,
 		p.Name, p.Models, p.RPM, p.Concurrency, p.Budget, p.Connectors)
-	return e
+	if e != nil {
+		return e
+	}
+	// Reserve reads the key row. Keep its limits consistent with the policy at commit.
+	_, e = tx.Exec(ctx, `UPDATE api_keys SET allowed_models=$2,rpm=$3,concurrency=$4,monthly_budget_microusd=$5,allowed_connectors=$6
+WHERE policy_name=$1 AND revoked_at IS NULL`, p.Name, p.Models, p.RPM, p.Concurrency, p.Budget, p.Connectors)
+	if e != nil {
+		return e
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) DeletePolicy(ctx context.Context, name string) error {
 	t, e := s.DB.Exec(ctx, `DELETE FROM policies WHERE name=$1`, name)
+	var pgErr *pgconn.PgError
+	if errors.As(e, &pgErr) && pgErr.Code == "23503" {
+		return ErrInUse
+	}
 	if e == nil && t.RowsAffected() == 0 {
 		return ErrNotFound
 	}

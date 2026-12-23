@@ -1,0 +1,53 @@
+#!/bin/sh
+# Starts, stops or reports one model service, and nothing else.
+#
+# Install it once and link it under a name per service and action:
+#   start-coding, stop-coding and status-coding  ->  queen-model-ctl
+# The controller runs those paths. It passes no arguments, and any that arrive are refused, so
+# the operator's links are the whole list of what Queen can do on this machine.
+set -eu
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+fail() { echo "queen-model-ctl: $1" >&2; exit 2; }
+
+[ $# -eq 0 ] || fail 'arguments are not accepted'
+name=${0##*/}
+action=${name%%-*}
+service=${name#*-}
+case $service in
+  "$name" | '' | *[!A-Za-z0-9_-]*) fail 'call it through a start-, stop- or status- link' ;;
+esac
+unit=queen-model@$service.service
+
+property() { systemctl show "$unit" --property="$1" --value; }
+
+# Every process of the unit, including children such as one worker per GPU.
+unit_processes() {
+  group=$(property ControlGroup)
+  [ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ] || return 0
+  find "/sys/fs/cgroup$group" -name cgroup.procs -exec cat {} + 2>/dev/null || true
+}
+
+status() {
+  [ "$(property LoadState)" = loaded ] || fail "$unit is not installed"
+  state=$(property ActiveState)
+  case $state in reloading | refreshing | maintenance) state=activating ;; esac
+  printf 'unit=%s\nstate=%s\npid=%s\n' "$unit" "$state" "$(property MainPID)"
+
+  # What the unit was told to load. The engine's own model ID is checked by Queen separately.
+  revision=$(sed -n 's/^MODEL_REVISION=//p' "/etc/queen/models/$service.env" 2>/dev/null | head -n 1)
+  [ -z "$revision" ] || printf 'revision=%s\n' "$revision"
+
+  # Not being able to list GPU processes must fail: an empty list would read as "free".
+  apps=$(nvidia-smi --query-compute-apps=pid,gpu_uuid --format=csv,noheader) || fail 'nvidia-smi cannot list GPU processes'
+  { unit_processes | sed 's/^/unit /'; echo "$apps" | sed 's/,//'; } | awk '
+    $1 == "unit" { mine[$2] = 1; next }
+    $1 ~ /^[0-9]+$/ && $2 != "" { print (($1 in mine) ? "gpu=" : "other_gpu=") $2 }
+  ' | sort -u
+}
+
+case $action in
+  start | stop) exec systemctl "$action" "$unit" ;;
+  status) status ;;
+  *) fail 'unknown action' ;;
+esac

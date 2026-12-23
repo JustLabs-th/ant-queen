@@ -156,7 +156,10 @@ Model config ใน YAML (`models:`) seed เฉพาะ alias ที่ยั�
 
 ![รายการ API key และฟอร์ม Create API key](docs/images/keys-create.png)
 
-- เลือกโมเดลที่ key นี้เรียกได้, requests per minute, requests at once และงบรายเดือน (USD, รีเซ็ตต้นเดือนตาม UTC) งบ `0` คือไม่จำกัด
+- ช่อง **Permissions** (มีเมื่อสร้าง policy ไว้แล้ว) เลือกได้ 2 แบบ:
+  - **Policy** ใช้ค่าจาก policy ที่เลือก และเปลี่ยนตามเมื่อแก้ policy ต้องใช้แบบนี้ถ้า key ต้องเรียก connector (ดู [Policies](#policies))
+  - **Custom permissions** กำหนดโมเดลที่ key นี้เรียกได้, requests per minute, requests at once และงบรายเดือนเอง
+- งบเป็น USD รีเซ็ตต้นเดือนตาม UTC งบ `0` คือไม่จำกัด
 - **credential แสดงครั้งเดียวตอนสร้าง/หมุน** เก็บไว้ให้ดี ระบบเก็บเฉพาะ hash ทำให้ดูย้อนหลังไม่ได้ ถ้าลืมต้อง Rotate
 - **Rotate** หมุน key (ออก credential ใหม่) ส่วน **Revoke** ยกเลิก key ทั้งสองมี dialog ยืนยันผลกระทบก่อนทำ
 
@@ -238,7 +241,13 @@ curl http://localhost:8080/v1/chat/completions \
 
 ![หน้า Policies](docs/images/policies.png)
 
-Policy ใช้กับ **token จาก SSO** (ไม่ใช่ gateway API key) กำหนดโมเดล, rate limit, งบรายคน และ connector ที่ใช้ได้ ตั้งชื่อ policy ตาม group ของ IdP หรือ `client:<client id>` สำหรับ service client ถ้าหลาย policy ตรงกันจะได้ชุดที่อนุญาตมากที่สุด ถ้าไม่มี policy ที่ตรง token จะถูกปฏิเสธ (`no_access_policy`) โดย gateway API key ไม่ได้รับผลกระทบ
+Policy คือชุดของโมเดล, requests per minute, requests at once, งบรายเดือน และ connector ที่ใช้ได้ นำไปใช้ได้ 3 ทาง:
+
+- **คนที่ล็อกอินผ่าน SSO** ได้ policy ผ่าน role ของตน (ดู [Settings → Roles](#settings)) ชื่อ policy จึงไม่ต้องตรงกับ group ของ IdP
+- **Service client** ใช้ policy ชื่อ `client:<client id>`
+- **Gateway API key** เลือก policy ได้หนึ่งชุดตอนสร้าง เมื่อแก้ policy ค่าของ key เปลี่ยนตามทันที แต่ละ key มีงบแยกของตัวเอง ส่วน key ที่กำหนด limit เองไม่ผูกกับ policy และใช้ connector ไม่ได้
+
+คนที่ได้หลาย policy จะได้ชุดที่อนุญาตมากที่สุดรวมกัน ถ้า token จาก SSO ไม่มี policy เลยจะถูกปฏิเสธ (`no_access_policy`) ส่วน policy ที่ยังมี API key ใช้งานอยู่จะลบไม่ได้ ต้องเปลี่ยนไปใช้ key ใหม่แล้ว revoke key เดิมก่อน
 
 ### Audit log
 
@@ -302,7 +311,7 @@ auth:
 สิทธิ์ที่ config ให้ยังตามค่า config ต่อไปตราบที่ไม่มีใครแก้ด้วยมือ: ลบ subject ออกจาก `admin_subjects` หรือ `owner_subjects` แล้วสิทธิ์นั้นจะถูกถอนเมื่อคนนั้นเข้าสู่ระบบครั้งถัดไป (หรือเรียกด้วย bearer token) และเพิ่ม subject เข้าไปก็จะยกสิทธิ์ให้ ส่วนสิทธิ์ที่ Owner แก้ในหน้า People จะไม่ถูก config เขียนทับ เว้นแต่ตั้ง `*_groups` ซึ่งทำให้ IdP เป็นผู้กำหนดสิทธิ์ทุกครั้งที่ login (ดูหมายเหตุใน [docs/keycloak.md](docs/keycloak.md))
 
 - โหมด `disabled` ใช้ actor `anonymous` ที่มีสิทธิ์ Admin และอ่าน payload ได้ ไม่ต้องสร้าง user/session
-- `/v1/*` รับ gateway API key เสมอ และเมื่อเปิด `oidc` ยังรับ access token จาก IdP ได้ด้วย ตาม policy ของ group (ดู [Keycloak setup](docs/keycloak.md) และ [docs/sso-setup.md](docs/sso-setup.md))
+- `/v1/*` รับ gateway API key เสมอ และเมื่อเปิด `oidc` ยังรับ access token จาก IdP ได้ด้วย คนได้สิทธิ์ตาม policy ของ role ที่ group ของเขา map ไว้หรือที่ให้ด้วยมือ ส่วน service client ใช้ policy `client:<client id>` (ดู [Keycloak setup](docs/keycloak.md) และ [docs/sso-setup.md](docs/sso-setup.md))
 - OIDC ใช้ authorization code + PKCE + state + nonce, session อายุ 8 ชั่วโมง และ HttpOnly/SameSite cookie (Secure เมื่อ public URL เป็น HTTPS) Logout ลบ local session ไม่ได้ logout จาก IdP ทั้งองค์กร
 - เครื่องมืออย่าง ant-drones ล็อกอินผ่าน Queen ด้วย device code ได้ ดู [docs/login-broker.md](docs/login-broker.md)
 
@@ -539,6 +548,7 @@ go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
 | ขอบเขตและความเข้ากันได้ของ API | [docs/compatibility.md](docs/compatibility.md), [api/openapi.yaml](api/openapi.yaml) |
 | Responses API สำหรับ Codex | [docs/responses-api.md](docs/responses-api.md) |
 | SSO / Keycloak / ล็อกอินผ่าน Queen | [docs/sso-setup.md](docs/sso-setup.md), [docs/keycloak.md](docs/keycloak.md), [docs/login-broker.md](docs/login-broker.md) |
+| เชื่อม MCP server ของระบบภายนอก (ส่งให้ผู้พัฒนาฝั่งนั้น) | [docs/connect-mcp-server.md](docs/connect-mcp-server.md) |
 | นโยบาย Codex และการ deploy ให้เครื่อง | [docs/codex-policy.md](docs/codex-policy.md), [docs/codex-deployment.md](docs/codex-deployment.md) |
 | Workers และ Jobs | [docs/worker-link.md](docs/worker-link.md), [docs/worker-codex.md](docs/worker-codex.md), [docs/worker-jobs.md](docs/worker-jobs.md), [docs/worker-roles.md](docs/worker-roles.md), [docs/workers-in-drones.md](docs/workers-in-drones.md) |
 | Infrastructure (GPU, replica, autoscaling) | [docs/infrastructure.md](docs/infrastructure.md), [docs/ui-infrastructure-code-map.md](docs/ui-infrastructure-code-map.md) |

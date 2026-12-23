@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -219,39 +218,15 @@ func (f *Fleet) configurationInventoryValid(s ConfigurationSnapshot) bool {
 }
 
 func readConfigurationFile(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil { return nil, err }
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("configuration journal must be a private regular file")
-	}
-	file, err := os.Open(path)
-	if err != nil { return nil, err }
-	defer file.Close()
-	b, err := io.ReadAll(io.LimitReader(file, configurationFileLimit+1))
-	if err != nil || len(b) > configurationFileLimit {
-		return nil, errors.New("configuration journal exceeds bounds or cannot be read")
-	}
-	return b, nil
+	return readPrivateFile(path, "configuration journal", configurationFileLimit)
 }
 
 // Both history and current effective settings are in one atomic rename. No
 // separate writes of the legacy routing registry are made after opt-in.
 func writeConfigurationFile(path string, journal configurationJournal) ([32]byte, error) {
-	dirInfo,err:=os.Lstat(filepath.Dir(path))
-	if err!=nil || !dirInfo.IsDir() || dirInfo.Mode().Perm()&0077!=0 {return [32]byte{},errors.New("configuration journal directory must be private")}
 	b, err := json.Marshal(journal)
 	if err != nil || len(b) > configurationFileLimit { return [32]byte{}, errors.New("configuration journal too large") }
-	file, err := os.CreateTemp(filepath.Dir(path), ".queen-config-*")
-	if err != nil { return [32]byte{}, err }
-	defer os.Remove(file.Name())
-	_, err = file.Write(b)
-	if err == nil { err = file.Sync() }
-	closeErr := file.Close()
-	if err != nil || closeErr != nil { return [32]byte{}, errors.New("configuration journal write failed") }
-	if err := os.Rename(file.Name(), path); err != nil { return [32]byte{}, err }
-	// A rename has already committed. Directory sync is best effort; do not
-	// report a failed mutation after publishing the durable-file replacement.
-	if dir, err := os.Open(filepath.Dir(path)); err == nil { _ = dir.Sync(); _ = dir.Close() }
+	if err := writePrivateFile(path, "configuration journal", b); err != nil { return [32]byte{}, err }
 	return sha256.Sum256(b), nil
 }
 
@@ -267,10 +242,7 @@ func (f *Fleet) publishConfiguration(journal *configurationJournal, hash [32]byt
 
 func (f *Fleet) initConfiguration(c Config) error {
 	if f.configurationPath == "" { return nil }
-	dir, err := os.Lstat(filepath.Dir(f.configurationPath))
-	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0077 != 0 {
-		return errors.New("configuration journal directory must exist and be private (0700)")
-	}
+	if err := requirePrivateDirectory(f.configurationPath, "configuration journal"); err != nil { return err }
 	definitions := map[string]string{}
 	defaults := map[string]RoutingPolicy{}
 	for _, r := range f.replicas {

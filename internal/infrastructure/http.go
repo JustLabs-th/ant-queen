@@ -4,9 +4,21 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"ant-queen/internal/infrastructure/engines"
 )
+
+// ActorHeader names the console user behind a request, for the operation journal. The
+// gateway sets it from its own session; it grants nothing.
+const ActorHeader = "X-Queen-Actor"
+
+func actor(r *http.Request) string {
+	if id := r.Header.Get(ActorHeader); reportToken.MatchString(id) {
+		return id
+	}
+	return ""
+}
 
 // Handler exposes distinct management and inference credentials. No management
 // credential is accepted for inference, and vice versa.
@@ -39,6 +51,9 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 	}))
 	mux.HandleFunc("GET /nodes", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, c.Snapshot())
+	}))
+	mux.HandleFunc("GET /capabilities", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, Capabilities(c, f, time.Now().UTC()))
 	}))
 	mux.HandleFunc("GET /node-registry", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, c.Registry.View())
@@ -207,6 +222,7 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 	mux.HandleFunc("POST /activation/{id}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
 		var req ActivationRequest
 		if DecodeNodeJSON(http.MaxBytesReader(w,r.Body,8192),&req)!=nil {http.Error(w,"invalid activation request",400);return}
+		req.Actor=actor(r)
 		target,status,err:=f.ActivationAction(r.PathValue("id"),r.PathValue("action"),req)
 		if err!=nil {http.Error(w,err.Error(),status);return}
 		writeJSON(w,target)
@@ -215,14 +231,29 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 		writeJSON(w, f.Views())
 	}))
 	mux.HandleFunc("POST /replicas/{id}/{action}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
-		status, err := f.Action(r.PathValue("id"), r.PathValue("action"))
+		var request ReplicaRequest
+		if r.ContentLength != 0 && !read(w, r, &request) { return }
+		request.Actor = actor(r)
+		operation, status, err := f.Request(r.PathValue("id"), r.PathValue("action"), request)
 		if err != nil {
 			http.Error(w, err.Error(), status)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted": true})
+		_ = json.NewEncoder(w).Encode(ReplicaResponse{Accepted: true, OperationID: operation})
+	}))
+	mux.HandleFunc("GET /operations/{id}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		op, ok := f.Operation(r.PathValue("id"))
+		if !ok { http.Error(w, "operation not found", 404); return }
+		writeJSON(w, op)
+	}))
+	mux.HandleFunc("POST /operations/{id}/{action}", authorize(managementToken, func(w http.ResponseWriter, r *http.Request) {
+		status, err := f.SettleOperation(r.PathValue("id"), r.PathValue("action"))
+		if err != nil { http.Error(w, err.Error(), status); return }
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(ReplicaResponse{Accepted: true, OperationID: r.PathValue("id")})
 	}))
 	mux.HandleFunc("GET /maintenance",authorize(managementToken,func(w http.ResponseWriter,_ *http.Request) {
 		writeJSON(w,f.MaintenanceView())
@@ -238,7 +269,7 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 	mux.HandleFunc("POST /maintenance/{id}/steps/{replica}/{action}",authorize(managementToken,func(w http.ResponseWriter,r *http.Request) {
 		if r.ContentLength!=0 || len(r.TransferEncoding)!=0 {http.Error(w,"maintenance step must have no body",400);return}
 		if f==nil {http.Error(w,"maintenance disabled",409);return}
-		status,err:=f.MaintenanceAction(r.PathValue("id"),r.PathValue("replica"),r.PathValue("action"))
+		status,err:=f.MaintenanceAction(r.PathValue("id"),r.PathValue("replica"),r.PathValue("action"),actor(r))
 		if err!=nil {http.Error(w,err.Error(),status);return}
 		w.Header().Set("Content-Type","application/json");w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]bool{"accepted":true})

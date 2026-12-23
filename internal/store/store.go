@@ -47,6 +47,7 @@ func ID() string           { return rand.Text() }
 func Hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 type Key struct {
+	PolicyName string `json:"policy_name,omitempty"`
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Prefix      string   `json:"prefix"`
@@ -64,11 +65,11 @@ type Key struct {
 	Worker string `json:"-"`
 }
 
-const keyColumns = `id,name,prefix,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors,revoked_at,created_at`
+const keyColumns = `id,name,prefix,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors,revoked_at,created_at,COALESCE(policy_name,'')`
 
 func scanKey(row pgx.Row) (Key, error) {
 	var k Key
-	e := row.Scan(&k.ID, &k.Name, &k.Prefix, &k.Owner, &k.Models, &k.RPM, &k.Concurrency, &k.Budget, &k.Connectors, &k.RevokedAt, &k.CreatedAt)
+	e := row.Scan(&k.ID, &k.Name, &k.Prefix, &k.Owner, &k.Models, &k.RPM, &k.Concurrency, &k.Budget, &k.Connectors, &k.RevokedAt, &k.CreatedAt, &k.PolicyName)
 	return k, e
 }
 func (s *Store) FindKey(ctx context.Context, token string) (Key, error) {
@@ -92,6 +93,19 @@ func (s *Store) CreateKey(ctx context.Context, k Key) (Key, string, error) {
 	token := "gw_" + ID() + ID()
 	k.ID = ID()
 	k.Prefix = token[:12]
+	if k.PolicyName != "" {
+		// Serialize creation with policy updates, including changes to the budget.
+		key, err := scanKey(s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,owner_user_id,policy_name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors)
+SELECT $1,$2,$3,$4,$5,name,allowed_models,rpm,concurrency,monthly_budget_microusd,allowed_connectors
+FROM policies WHERE name=$6 FOR SHARE RETURNING `+keyColumns, k.ID, k.Name, k.Prefix, Hash(token), k.Owner, k.PolicyName))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Key{}, "", ErrNoPolicy
+		}
+		if err != nil {
+			return Key{}, "", err
+		}
+		return key, token, nil
+	}
 	e := s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING created_at`, k.ID, k.Name, k.Prefix, Hash(token), k.Owner, k.Models, k.RPM, k.Concurrency, k.Budget).Scan(&k.CreatedAt)
 	return k, token, e
 }
@@ -114,7 +128,7 @@ func (s *Store) Keys(ctx context.Context, includeRemoved bool) ([]Key, error) {
 	return out, rows.Err()
 }
 func (s *Store) Revoke(ctx context.Context, id string) error {
-	tag, e := s.DB.Exec(ctx, `UPDATE api_keys SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL`, id)
+	tag, e := s.DB.Exec(ctx, `UPDATE api_keys SET revoked_at=now(),policy_name=NULL WHERE id=$1 AND revoked_at IS NULL`, id)
 	if e == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
@@ -189,6 +203,12 @@ func (r *Request) By(k Key) {
 }
 
 func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) error {
+	return s.StartRecording(ctx, &r, body, days)
+}
+
+// StartRecording returns the immutable capture mode on the request so the
+// gateway can append events without looking it up in a separate transaction.
+func (s *Store) StartRecording(ctx context.Context, r *Request, body []byte, days int) error {
 	if r.Operation == "" {
 		r.Operation = "chat.completion"
 	}
@@ -197,12 +217,11 @@ func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) err
 		return e
 	}
 	defer tx.Rollback(ctx)
-	var encrypted bool
-	e = tx.QueryRow(ctx, `INSERT INTO requests(id,key_id,owner_user_id,worker_id,model,provider,stream,expires_at,operation,encrypted) VALUES($1,$2,$3,$9,$4,$5,$6,now()+make_interval(days=>`+retentionDaysSQL("$7")+`),$8,`+captureEncryptedSQL+`) RETURNING encrypted`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation, r.Worker).Scan(&encrypted)
+	e = tx.QueryRow(ctx, `INSERT INTO requests(id,key_id,owner_user_id,worker_id,model,provider,stream,expires_at,operation,encrypted) VALUES($1,$2,$3,$9,$4,$5,$6,now()+make_interval(days=>`+retentionDaysSQL("$7")+`),$8,`+captureEncryptedSQL+`) RETURNING encrypted`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation, r.Worker).Scan(&r.Encrypted)
 	if e != nil {
 		return e
 	}
-	sealed, e := s.sealIf(body, r.ID, encrypted)
+	sealed, e := s.sealIf(body, r.ID, r.Encrypted)
 	if e != nil {
 		return e
 	}
@@ -275,10 +294,10 @@ func (s *Store) CaptureEvents(ctx context.Context, requestID, attemptID string, 
 		}
 		stages[i], payloads[i] = v.Stage, sealed
 	}
-	tag, e := s.DB.Exec(ctx, `WITH r AS (UPDATE requests SET last_activity_at=now() WHERE id=$1 AND `+capturable+` RETURNING id)
+	tag, e := s.DB.Exec(ctx, `WITH r AS (UPDATE requests SET last_activity_at=now() WHERE id=$1 AND `+capturable+` AND encrypted=$5 RETURNING id)
 INSERT INTO capture_events(request_id,attempt_id,stage,payload)
 SELECT r.id, $2, e.stage, e.payload FROM r, unnest($3::text[], $4::bytea[]) WITH ORDINALITY AS e(stage, payload, n) ORDER BY e.n`,
-		requestID, aid, stages, payloads)
+		requestID, aid, stages, payloads, encrypted)
 	if e != nil {
 		return e
 	}
@@ -308,13 +327,11 @@ func (s *Store) Reserve(ctx context.Context, rid, key string, amount int64) erro
 	if e != nil {
 		return e
 	}
+	// The upsert holds the row lock until commit. Read the balances directly
+	// from its RETURNING clause instead of locking the same row a second time.
 	var period time.Time
-	e = tx.QueryRow(ctx, `INSERT INTO budget_periods(key_id,period) VALUES($1,date_trunc('month',now() AT TIME ZONE 'UTC')::date) ON CONFLICT(key_id,period) DO UPDATE SET key_id=EXCLUDED.key_id RETURNING period`, key).Scan(&period)
-	if e != nil {
-		return e
-	}
 	var spent, reserved int64
-	e = tx.QueryRow(ctx, `SELECT spent_microusd,reserved_microusd FROM budget_periods WHERE key_id=$1 AND period=$2 FOR UPDATE`, key, period).Scan(&spent, &reserved)
+	e = tx.QueryRow(ctx, `INSERT INTO budget_periods(key_id,period) VALUES($1,date_trunc('month',now() AT TIME ZONE 'UTC')::date) ON CONFLICT(key_id,period) DO UPDATE SET key_id=EXCLUDED.key_id RETURNING period,spent_microusd,reserved_microusd`, key).Scan(&period, &spent, &reserved)
 	if e != nil {
 		return e
 	}
@@ -366,7 +383,7 @@ func (s *Store) Finish(ctx context.Context, r Request) error {
 	if e != nil {
 		return e
 	}
-	_, e = tx.Exec(ctx, `UPDATE requests SET state=$2,http_status=$3,input_tokens=$4,output_tokens=$5,cost_microusd=$6,usage_status=$7,error_code=$8,finished_at=now(),first_output_at=$9 WHERE id=$1`, r.ID, r.State, r.Status, r.Input, r.Output, r.Cost, r.UsageStatus, r.Error, r.FirstOutputAt)
+	_, e = tx.Exec(ctx, `UPDATE requests SET state=$2,http_status=$3,input_tokens=$4,output_tokens=$5,cost_microusd=$6,usage_status=$7,error_code=$8,finished_at=now(),first_output_at=$9,provider=$10 WHERE id=$1`, r.ID, r.State, r.Status, r.Input, r.Output, r.Cost, r.UsageStatus, r.Error, r.FirstOutputAt, r.Provider)
 	if e != nil {
 		return e
 	}

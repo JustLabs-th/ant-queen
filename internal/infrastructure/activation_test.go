@@ -176,3 +176,22 @@ func TestActivationPrepareDoesNotStopExternalEngine(t *testing.T) {
 	activationCall(t,f,engine.URL,"cancel",id,200)
 	if f.Views()[0].State!="drained" {t.Fatal("cancel changed routing")}
 }
+
+func TestActivationNeedsAReadableMachine(t *testing.T) {
+	f:=activationFleet(t,"http://127.0.0.1:1",true)
+	f.run=func(context.Context,Node,string) error {return nil}
+	status:="stale"
+	f.readMachine=func(string) Sample {return Sample{Status:status}}
+	target:=f.ActivationView().Targets[0]
+	if target.CanStart || target.Reason=="" || !target.CanPrepare {t.Fatalf("start on an old reading: %+v",target)}
+	activationCall(t,f,"http://127.0.0.1:1","start","",409)
+	status="online"
+	run:=activationCall(t,f,"http://127.0.0.1:1","start","",200).Run.ID
+	if v:=waitActivation(t,f,"awaiting_verification");!v.CanRollback {t.Fatalf("%+v",v)}
+	status="offline"
+	// Rolling back would stop the engine over SSH; giving the run up needs no command.
+	v:=f.ActivationView().Targets[0]
+	if v.CanRollback || !v.CanCancel {t.Fatalf("%+v",v)}
+	activationCall(t,f,"http://127.0.0.1:1","rollback",run,409)
+	if v=f.ActivationView().Targets[0];v.Run.State!="awaiting_verification" {t.Fatalf("refused rollback changed the run: %+v",v)}
+}

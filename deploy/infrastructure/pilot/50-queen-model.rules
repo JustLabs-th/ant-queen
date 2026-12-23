@@ -1,0 +1,13 @@
+// Lets the controller's SSH account start and stop the queen-model@ units. It cannot enable,
+// edit, mask or reload them, and has no other systemd permission.
+polkit.addRule(function (action, subject) {
+  if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "queen-infra") {
+    return polkit.Result.NOT_HANDLED;
+  }
+  var unit = action.lookup("unit") || "";
+  var verb = action.lookup("verb");
+  if (/^queen-model@[A-Za-z0-9_-]+\.service$/.test(unit) && (verb === "start" || verb === "stop")) {
+    return polkit.Result.YES;
+  }
+  return polkit.Result.NOT_HANDLED;
+});

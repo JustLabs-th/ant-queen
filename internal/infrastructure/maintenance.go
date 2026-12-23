@@ -51,6 +51,7 @@ type MaintenanceStep struct {
 
 type MaintenanceRun struct {
 	ID string `json:"id"`
+	Actor string `json:"-"`
 	Plan MaintenancePlan `json:"plan"`
 	State string `json:"state"`
 	CreatedAt time.Time `json:"created_at"`
@@ -205,7 +206,7 @@ func sameMaintenanceModels(a,b []string) bool {
 	return true
 }
 
-func (f *Fleet) MaintenanceAction(id,replicaID,action string) (int,error) {
+func (f *Fleet) MaintenanceAction(id,replicaID,action,actor string) (int,error) {
 	if !ValidIncidentID(id) || !nodeID.MatchString(replicaID) || (action!="drain" && action!="restart") {
 		return 400,errors.New("invalid maintenance step")
 	}
@@ -217,6 +218,7 @@ func (f *Fleet) MaintenanceAction(id,replicaID,action string) (int,error) {
 	run:=f.currentMaintenance()
 	if run==nil || run.ID!=id {return 404,errors.New("maintenance window not found")}
 	if run.Current>=len(run.Steps) || run.Steps[run.Current].Replica!=replicaID {return 409,errors.New("not the current maintenance step")}
+	run.Actor=actor
 	step:=&run.Steps[run.Current]
 	r:=f.findMaintenanceReplica(replicaID)
 	if r==nil {return 409,errors.New("replica is no longer registered")}
@@ -228,7 +230,7 @@ func (f *Fleet) MaintenanceAction(id,replicaID,action string) (int,error) {
 		step.ModelCount=len(step.models)
 		// A failed/cancelled workflow must still require fresh health for manual resume.
 		r.requireReady=true
-		if status,err:=f.actionLocked(r,"drain");err!=nil {return status,err}
+		if status,err:=f.actionLocked(r,"drain",OperationOrigin{Actor:run.Actor,Source:"maintenance"});err!=nil {return status,err}
 		step.State,step.StartedAt="draining",&now
 		run.State,run.Message="draining","waiting for all Queen admissions and fresh engine idle"
 		go f.waitMaintenanceDrain(run,r,now.Add(time.Duration(run.Plan.DrainTimeoutSeconds)*time.Second))
@@ -242,7 +244,7 @@ func (f *Fleet) MaintenanceAction(id,replicaID,action string) (int,error) {
 		if reason:=f.maintenanceAlternates(r,step.models,now);reason!="" {return 409,errors.New(reason)}
 		step.State,run.State="restarting","restarting"
 		run.Message="running operator-configured stop/start after fresh idle checks"
-		status,err:=f.actionLocked(r,"restart")
+		status,err:=f.actionLocked(r,"restart",OperationOrigin{Actor:run.Actor,Source:"maintenance"})
 		if err!=nil {
 			step.State,run.State="awaiting_restart","awaiting_restart"
 			return status,err
@@ -320,7 +322,7 @@ func (f *Fleet) waitMaintenanceDrain(run *MaintenanceRun,r *replica,deadline tim
 func (f *Fleet) maintenanceResumeReady(r *replica,models []string,now time.Time) bool {
 	v:=r.view
 	if !r.visible() || v.State!="drained" || v.InFlight!=0 || f.cordoned[v.Node] ||
-		!ready(v,now) || !v.Metrics.Idle() || !sameMaintenanceModels(models,v.Models) {return false}
+		!ready(v,now) || !v.Metrics.Idle() || !sameMaintenanceModels(models,v.Models) || r.evidenceBlock(now).blocked() {return false}
 	p:=f.policy(v.Pool)
 	if p.MaxWaiting>0 && (!validGauge(v.Metrics.Waiting,false) || *v.Metrics.Waiting>=float64(p.MaxWaiting)) {return false}
 	if p.MaxKVRatio>0 && (!validGauge(v.Metrics.KVCache,true) || *v.Metrics.KVCache>=p.MaxKVRatio) {return false}
@@ -368,7 +370,7 @@ func (f *Fleet) waitMaintenanceRestart(run *MaintenanceRun,r *replica) {
 				lastGood=r.view.ObservedAt
 				good++
 				if good>=2 {
-					if _,err:=f.actionLocked(r,"resume");err!=nil {
+					if _,err:=f.actionLocked(r,"resume",OperationOrigin{Actor:run.Actor,Source:"maintenance"});err!=nil {
 						finishMaintenance(run,"failed","verified but resume refused; inspect replica",now)
 					} else {
 						step.State,step.Message,step.FinishedAt="completed","fresh readiness passed; resumed",&now

@@ -118,6 +118,10 @@ type OperationsView struct {
 	HistoryStorageError string `json:"history_storage_error,omitempty"`
 	Incidents []Incident `json:"incidents"`
 	Pools []PoolOperations `json:"pools"`
+	// Starts, stops and restarts, newest first. They do not depend on analytics.
+	ServiceOperations []Operation `json:"service_operations"`
+	JournalPersistent bool `json:"journal_persistent"`
+	JournalError string `json:"journal_error,omitempty"`
 	Active int `json:"active"`
 	Unacknowledged int `json:"unacknowledged"`
 	Critical int `json:"critical"`
@@ -197,6 +201,8 @@ func (a *Analytics) OperationsView(f *Fleet) OperationsView {
 	}
 	a.mu.Unlock()
 	if v.Enabled {v.Pools=f.poolOperations(now)}
+	v.ServiceOperations=f.Operations()
+	v.JournalPersistent,v.JournalError=f.journalStatus()
 	return v
 }
 
