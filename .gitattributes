@@ -1,0 +1,2 @@
+# Installed on Linux machines: a CRLF checkout on Windows would not run there.
+/deploy/infrastructure/pilot/** text eol=lf
