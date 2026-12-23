@@ -44,7 +44,7 @@ func withGatewayEvidence(view infrastructure.CapabilitiesView, registered []stor
 // pool, or "" when there is none.
 func directProvider(target *url.URL, providers map[string]config.Provider) string {
 	for _, name := range slices.Sorted(maps.Keys(providers)) {
-		if u, err := url.Parse(providers[name].BaseURL); err == nil && sameDeploymentOrigin(target, u) {
+		if u, err := url.Parse(providers[name].BaseURL); err == nil && infrastructure.SameEndpoint(target, u) {
 			return name
 		}
 	}

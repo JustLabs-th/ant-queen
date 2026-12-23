@@ -186,7 +186,7 @@ func checkDirectEngineOrigin(w http.ResponseWriter, r *http.Request, target *url
 	}
 	conflicts := func(origin string) bool {
 		u, err := infrastructure.Origin(origin)
-		return err != nil || sameDeploymentOrigin(target, u)
+		return err != nil || infrastructure.SameEndpoint(target, u)
 	}
 	for _, p := range profiles.Profiles {
 		if conflicts(p.Origin) {

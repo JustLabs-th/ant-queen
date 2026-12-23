@@ -42,14 +42,8 @@ type modelCenterView struct {
 // Identify only the existing controller's exact pool provider contract.
 // Browser input is never used to construct an upstream destination.
 func managedPoolRoute(controller *url.URL,p config.Provider) (string,bool) {
-	u,err:=url.Parse(p.BaseURL)
-	if controller==nil || err!=nil || u.Hostname()=="" || !sameDeploymentOrigin(controller,u) ||
-		u.Scheme!=controller.Scheme || u.User!=nil || u.RawPath!="" || u.RawQuery!="" || u.ForceQuery || u.Fragment!="" || p.Type!="openai" {
-		return "",false
-	}
-	parts:=strings.Split(strings.TrimSuffix(u.Path,"/"),"/")
-	if len(parts)!=4 || parts[0]!="" || parts[1]!="pools" || parts[3]!="v1" || !infrastructureID.MatchString(parts[2]) {return "",false}
-	return parts[2],true
+	if p.Type!="openai" {return "",false}
+	return infrastructure.PoolRoute(controller,p.BaseURL)
 }
 func configuredRoutingKey() (string,bool) {
 	key:=os.Getenv("QUEEN_INFRASTRUCTURE_ROUTING_TOKEN")
@@ -80,7 +74,7 @@ func modelCenterCatalog(inventory infrastructure.ModelInventory,controller *url.
 		if pool,ok:=managedPoolRoute(controller,p);ok {
 			x.Kind,x.Pool="pool",pool
 			x.Importable=inventory.Available && pools[pool].Registered>0 && x.Configured && keyOK && (source!="config" || p.APIKey==key) && engine==""
-		} else if u,err:=url.Parse(p.BaseURL);controller!=nil && err==nil && u.Hostname()!="" && sameDeploymentOrigin(controller,u) {
+		} else if u,err:=url.Parse(p.BaseURL);controller!=nil && err==nil && u.Hostname()!="" && infrastructure.SameEndpoint(controller,u) {
 			x.Kind="invalid_pool"
 		} else if engine!="" {
 			x.Kind="registered_engine"
