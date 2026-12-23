@@ -2,7 +2,7 @@
 # Runs check-prerequisites.sh against stand-in commands. It proves what the script reports,
 # not that any real machine works. Run as an ordinary user in a disposable environment.
 set -u
-script=$(cd "$(dirname "$0")" && pwd)/check-prerequisites.sh
+script=$(cd "$(dirname "$0")/.." && pwd)/check-prerequisites.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/model"

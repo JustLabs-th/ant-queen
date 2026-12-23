@@ -1,0 +1,5 @@
+unit=queen-model@coding.service
+state=active
+pid=4242
+revision=replace-with-approved-revision
+gpu=GPU-00000000-0000-0000-0000-000000000000

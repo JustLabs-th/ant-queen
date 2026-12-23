@@ -1,0 +1,31 @@
+# One model service per instance: queen-model@coding.service reads /etc/queen/models/coding.env.
+# Template to review for the site, not a tested configuration for any engine or GPU.
+[Unit]
+Description=Model service %i (managed through Ant Queen)
+After=network-online.target
+Wants=network-online.target
+# Give up after repeated crashes, so that Queen sees "failed" and not an endless start.
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+# exec: "started" means that the program was executed, not that the model is loaded. Queen
+# waits for the engine separately.
+Type=exec
+EnvironmentFile=/etc/queen/models/%i.env
+# The operator's launcher runs the engine in the foreground and execs it, so that every
+# process stays in this unit's control group. Without that, stop and the GPU check miss it.
+ExecStart=/opt/queen/models/%i/run
+User=queen-model
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=queen-model-%i
+
+# No [Install] section on purpose: the service starts when Queen or the operator starts it,
+# not when the machine boots.
