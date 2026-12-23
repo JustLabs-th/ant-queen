@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { api, type CaptureEvent, type RequestDetail } from "@/lib/api";
+import { api, type CaptureEvent, type RequestDetail, type ServedBy } from "@/lib/api";
 import { formatDateTime, formatNumber, formatTime, milliseconds, money } from "@/lib/format";
 import { capturedConversation, pretty, textOf, type PlaygroundDraft } from "@/lib/inference";
 import { Conversation } from "./conversation";
@@ -255,6 +255,7 @@ export function RequestInspector({
                         </dd>
                         <dt>Started</dt>
                         <dd>{formatDateTime(a.started_at)}</dd>
+                        {a.served_by && <ServedByFacts served={a.served_by} />}
                       </dl>
                       <small className="mono">{a.id}</small>
                     </li>
@@ -271,6 +272,25 @@ export function RequestInspector({
         </>
       )}
     </aside>
+  );
+}
+
+function ServedByFacts({ served }: { served: ServedBy }) {
+  return (
+    <>
+      <dt>Replica</dt>
+      <dd>
+        {served.replica} in pool {served.pool}
+      </dd>
+      <dt>Machine</dt>
+      <dd>{served.node}</dd>
+      <dt>Started by</dt>
+      <dd className={served.operation && "mono"}>
+        {served.operation ?? "Not known to be a Queen command"}
+      </dd>
+      <dt>GPUs</dt>
+      <dd>{served.devices?.join(", ") ?? "Not proven for this request"}</dd>
+    </>
   );
 }
 

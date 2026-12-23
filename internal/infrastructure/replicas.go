@@ -429,6 +429,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 	up := req.Clone(ctx)
 	up.Body = io.NopCloser(bytes.NewReader(body))
 	up.ContentLength = int64(len(body))
+	f.servedBy(r, started).writeTo(w.Header())
 	proxy := &httputil.ReverseProxy{
 		Transport: f.transport,
 		FlushInterval: -1,
@@ -444,6 +445,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
+			removeServedBy(res.Header)
 			recordOutcome(res.StatusCode,false)
 			if res.StatusCode>=200 && res.StatusCode<300 { f.recordHeaderLatency(r,epoch,in.Model,stream,time.Since(started),time.Now()) }
 			if res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504 {

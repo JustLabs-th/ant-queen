@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -67,6 +68,9 @@ type Gateway struct {
 	Quota        *quota.Limiter
 	// Sessions resolves worker session tokens; nil without the worker link.
 	Sessions SessionKeys
+	// PoolController is the infrastructure controller whose managed pools may say which replica answered; nil
+	// without one.
+	PoolController *url.URL
 	// Connector (MCP) state: the cached tool lists and the SSRF-checked HTTP client.
 	mcpTools      toolCache
 	oauthMeta     oauthMetaCache
@@ -468,6 +472,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		upstreamStatus = resp.StatusCode
+		g.recordServedBy(ctx, aid, p, resp.Header)
 		meta, _ := json.Marshal(map[string]any{"status": resp.StatusCode, "content_type": resp.Header.Get("Content-Type"), "request_id": resp.Header.Get("X-Request-ID")})
 		if e = capture(aid, "upstream_response_metadata", meta); e != nil {
 			resp.Body.Close()

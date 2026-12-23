@@ -316,6 +316,12 @@ func (s *Store) FinishAttempt(ctx context.Context, id, state string, status int)
 	_, e := s.DB.Exec(ctx, `UPDATE request_attempts SET state=$2,http_status=$3,finished_at=now() WHERE id=$1`, id, state, status)
 	return e
 }
+
+// AttemptServedBy keeps where a managed pool ran the attempt, as JSON for the console.
+func (s *Store) AttemptServedBy(ctx context.Context, id string, servedBy []byte) error {
+	_, e := s.DB.Exec(ctx, `UPDATE request_attempts SET served_by=$2 WHERE id=$1`, id, servedBy)
+	return e
+}
 func (s *Store) Reserve(ctx context.Context, rid, key string, amount int64) error {
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
