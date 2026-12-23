@@ -1,3 +1,5 @@
+import type { Model } from "./api";
+
 /** Plain-language names for what the controller can say about an alias's mapping. */
 export const statusLabels: Record<string, string> = {
   eligible: "Ready",
@@ -44,3 +46,15 @@ export function aliasesFor(
     .filter((a) => a.model.provider === provider && a.model.model === model)
     .map((a) => a.name);
 }
+
+export type InventoryProvider = {
+  name: string;
+  kind: "pool" | "registered_engine" | "external" | "invalid_pool";
+  pool?: string;
+  engine?: string;
+  node?: string;
+  source: string;
+  configured: boolean;
+  importable: boolean;
+};
+export type InventoryAlias = { name: string; model: Model; status: string; pool?: string };
