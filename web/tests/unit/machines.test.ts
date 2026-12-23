@@ -127,6 +127,11 @@ test("the operator request carries the tested port and marks what only the opera
   assert.equal(request.nodes[0].ssh_port, 2222);
   assert.equal(request.deployment_profiles[0].node, "gpu-lab");
   assert.match(request.deployment_profiles[0].start_script, /^<.*>$/);
+  assert.deepEqual(request.deployment_profiles[0].devices, ["<GPU UUID>"]);
+  assert.deepEqual(
+    JSON.parse(profileRequest({ ...machine, gpus: ["GPU-a"] })).deployment_profiles[0].devices,
+    ["GPU-a"],
+  );
   assert.equal(JSON.parse(profileRequest({ ...machine, port: 22 })).nodes[0].ssh_port, undefined);
 });
 

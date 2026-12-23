@@ -6,7 +6,10 @@ import {
   type MachineCapabilities,
   type MachineService,
 } from "@/lib/machines";
+import { asSentence } from "@/lib/service-operations";
 import type { ParamPatch } from "@/lib/url-state";
+import { MachineNextStep, type MachineDialog } from "./machine-next-step";
+import { OperationState } from "./service-operations";
 import { PageLink } from "./page-link";
 import { Empty, ErrorNote, PanelHeading, StatusPill, sentence } from "./ui";
 
@@ -21,25 +24,19 @@ export const ServiceStatus = ({ status }: { status: string }) => (
   <StatusPill state={status === "running" ? "completed" : status} label={sentence(status)} />
 );
 
-/** Where a refusal is resolved. Reasons without a page of their own only show their message. */
-const nextLinks: Record<string, { label: string; to: ParamPatch }> = {
-  register_profile: { label: "Register profile", to: { section: "replicas", tab: "replicas" } },
-  drain_first: { label: "Open replicas", to: { section: "replicas", tab: "replicas" } },
-  open_operations: { label: "Open maintenance", to: { section: "operations", tab: "maintenance" } },
-  open_deployments: { label: "Open activation", to: { section: "placement", tab: "activate" } },
-  check_metrics: { label: "Check metrics", to: { section: "replicas", tab: "replicas" } },
-};
-
 /** The services of one machine: what each is doing, whether it gets requests, and what is possible. */
 export function MachineServices({
   capabilities,
-  onRequirements,
+  onDialog,
 }: {
   capabilities?: MachineCapabilities;
-  onRequirements: () => void;
+  onDialog: (dialog: MachineDialog, service?: MachineService) => void;
 }) {
   const services = capabilities?.services ?? [];
-  const running = services.some((s) => s.source === "fleet" && s.status === "running");
+  const now = Date.now();
+  const unproven = services.some(
+    (s) => s.source === "fleet" && s.status === "running" && !s.supervised,
+  );
   return (
     <section className="panel" aria-label="Services">
       <PanelHeading
@@ -53,7 +50,7 @@ export function MachineServices({
       ) : services.length === 0 ? (
         <Empty title="No service assigned">
           <p>{capabilities.actions.start?.message}</p>
-          <button type="button" onClick={onRequirements}>
+          <button type="button" onClick={() => onDialog("view_profile_requirements")}>
             View requirements
           </button>
         </Empty>
@@ -75,29 +72,52 @@ export function MachineServices({
                   <strong>{s.id}</strong>
                   <small>{s.pool ? `Pool ${s.pool}` : "Not in a pool"}</small>
                   {s.models.length > 0 && <small>{s.models.join(", ")}</small>}
-                  <ErrorNote error={s.error ?? ""} />
+                  {/* The last command, shown beside it, already says this. */}
+                  <ErrorNote error={s.error === s.operation?.message ? "" : (s.error ?? "")} />
                 </td>
                 <td data-label="Engine">
                   {s.engine} <ServiceStatus status={s.status} />
+                  {s.supervised && s.status !== "stopped" && (
+                    <small>
+                      {s.placement === "verified"
+                        ? "Runs the approved model on the approved GPUs"
+                        : asSentence(s.placement ?? "Placement unverified")}
+                    </small>
+                  )}
+                  {s.operation && (
+                    <div className="last-command">
+                      <small>Last command: {s.operation.action}</small>
+                      <OperationState operation={s.operation} now={now} />
+                    </div>
+                  )}
                 </td>
                 <td data-label="Traffic">
                   {trafficLabel(s.traffic)}
                   {s.in_flight > 0 && <small>{s.in_flight} in progress</small>}
                 </td>
                 <td data-label="Start">
-                  <ActionState service={s} action="start" onRequirements={onRequirements} />
+                  <ActionState
+                    service={s}
+                    action="start"
+                    onDialog={(dialog) => onDialog(dialog, s)}
+                  />
                 </td>
                 <td data-label="Stop">
-                  <ActionState service={s} action="stop" onRequirements={onRequirements} />
+                  <ActionState
+                    service={s}
+                    action="stop"
+                    onDialog={(dialog) => onDialog(dialog, s)}
+                  />
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
-      {running && (
+      {unproven && (
         <p className="hint panel-note">
-          Placement unverified: Queen has not confirmed which GPU a running service uses.
+          Placement unverified: a service without a status check runs here, so Queen cannot confirm
+          which GPU it uses.
         </p>
       )}
     </section>
@@ -107,11 +127,11 @@ export function MachineServices({
 function ActionState({
   service,
   action,
-  onRequirements,
+  onDialog,
 }: {
   service: MachineService;
   action: "start" | "stop";
-  onRequirements: () => void;
+  onDialog: (dialog: MachineDialog) => void;
 }) {
   const capability = service.actions[action];
   if (!capability) return <>Unknown</>;
@@ -130,20 +150,10 @@ function ActionState({
         {sentence(action)}
       </PageLink>
     );
-  const next = capability.next ? nextLinks[capability.next] : undefined;
   return (
     <>
       <span>{capability.message}</span>
-      {capability.next === "view_profile_requirements" && (
-        <button type="button" className="text-link" onClick={onRequirements}>
-          View requirements
-        </button>
-      )}
-      {next && (
-        <PageLink className="text-link" to={{ ...next.to, node: null }}>
-          {next.label}
-        </PageLink>
-      )}
+      <MachineNextStep next={capability.next} onDialog={onDialog} />
     </>
   );
 }
@@ -156,7 +166,13 @@ const checkTone = {
 };
 
 /** Every prerequisite with its own result, so a good connection is not read as ready to run. */
-export function MachineChecks({ capabilities }: { capabilities?: MachineCapabilities }) {
+export function MachineChecks({
+  capabilities,
+  onDialog,
+}: {
+  capabilities?: MachineCapabilities;
+  onDialog: (dialog: MachineDialog) => void;
+}) {
   if (!capabilities) return null;
   return (
     <section className="panel" aria-label="Checks">
@@ -169,7 +185,10 @@ export function MachineChecks({ capabilities }: { capabilities?: MachineCapabili
           <li key={c.id}>
             <StatusPill state={checkTone[c.status]} label={sentence(c.status)} />
             <strong>{checkLabel[c.id] ?? c.id}</strong>
-            <span>{c.detail}</span>
+            <span>
+              {c.detail}
+              <MachineNextStep next={c.next} onDialog={onDialog} />
+            </span>
           </li>
         ))}
       </ul>

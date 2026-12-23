@@ -1,9 +1,12 @@
 "use client";
 import { useState } from "react";
-import { startableService } from "@/lib/machines";
+import { lastReading, startableService, type MachineService } from "@/lib/machines";
 import { hrefWith } from "@/lib/url-state";
+import { DirectProviderSteps } from "./direct-provider-steps";
+import { IdentityReview } from "./identity-review";
 import { MachineDetail } from "./machine-detail";
 import { MachineGoalChoice, type MachineGoal } from "./machine-goal";
+import type { MachineDialog } from "./machine-next-step";
 import { startLink } from "./machine-services";
 import { MachineTable } from "./machine-table";
 import { useCapabilities, useMachines } from "./machines-data";
@@ -41,7 +44,9 @@ export function MachinesPage({
   const [editing, setEditing] = useState<NodeRecord | "new" | null>(null);
   const [removing, setRemoving] = useState<NodeRecord | null>(null);
   const [goal, setGoal] = useState<MachineGoal>("monitor");
-  const [showRequirements, setShowRequirements] = useState(false);
+  const [dialog, setDialog] = useState<{ id: MachineDialog; service?: MachineService } | null>(
+    null,
+  );
   const [notice, setNotice] = useState("");
 
   const now = Date.now();
@@ -58,7 +63,7 @@ export function MachinesPage({
     setRevision((n) => n + 1);
     if (!added || goal === "monitor") return;
     onOpenNode(record.id);
-    setShowRequirements(goal === "manage");
+    if (goal === "manage") setDialog({ id: "view_profile_requirements" });
   }
 
   const dialogs = (
@@ -85,12 +90,35 @@ export function MachinesPage({
           }}
         />
       )}
-      {showRequirements && machine && (
+      {dialog?.id === "view_profile_requirements" && machine && (
         <ProfileRequirements
           machine={machine}
+          gpus={
+            lastReading(samples.find((s) => s.id === machine.id))?.reading.gpus.flatMap(
+              (g) => g.uuid ?? [],
+            ) ?? []
+          }
           capabilities={capabilities[machine.id]}
-          onClose={() => setShowRequirements(false)}
+          onClose={() => setDialog(null)}
         />
+      )}
+      {dialog?.id === "review_identity" && machine && (
+        <IdentityReview
+          machine={machine}
+          record={record}
+          onClose={() => setDialog(null)}
+          onCheck={
+            canEdit
+              ? () => {
+                  setDialog(null);
+                  setEditing(record);
+                }
+              : undefined
+          }
+        />
+      )}
+      {dialog?.id === "move_provider_to_pool" && dialog.service && (
+        <DirectProviderSteps service={dialog.service} onClose={() => setDialog(null)} />
       )}
     </>
   );
@@ -148,7 +176,7 @@ export function MachinesPage({
             tab={tab}
             onTab={onTab}
             onCatalogChange={onCatalogChange}
-            onRequirements={() => setShowRequirements(true)}
+            onDialog={(id, service) => setDialog({ id, service })}
             onEdit={canEdit ? () => setEditing(record) : undefined}
             onRemove={canEdit ? () => setRemoving(record) : undefined}
           />

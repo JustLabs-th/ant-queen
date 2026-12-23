@@ -1,6 +1,8 @@
 // What the Machines pages show, worked out from the controller's readings and capabilities.
 // Plain functions of values: anything that was not observed stays unknown, never zero or green.
 
+import type { ServiceOperation } from "./service-operations.ts";
+
 export type ActionCapability = {
   allowed: boolean;
   reason?: string;
@@ -22,12 +24,17 @@ export type MachineService = {
   idle_known: boolean;
   observed_at?: string;
   error?: string;
+  supervised?: boolean;
+  placement?: string;
+  devices?: string[];
+  operation?: ServiceOperation;
   actions: Record<string, ActionCapability>;
 };
 export type MachineCheck = {
   id: string;
   status: "passed" | "failed" | "unknown" | "not_checked";
   detail: string;
+  next?: string;
 };
 export type MachineCapabilities = {
   node_id: string;
@@ -182,6 +189,8 @@ export function profileRequest(machine: {
   host?: string;
   port?: number;
   user?: string;
+  /** UUIDs read from the machine; the operator keeps the ones this service may use. */
+  gpus?: string[];
 }) {
   const port = machine.port && machine.port !== 22 ? { ssh_port: machine.port } : {};
   return JSON.stringify(
@@ -196,6 +205,7 @@ export function profileRequest(machine: {
         },
       ],
       analytics: { benchmark: true },
+      operation_journal_path: "<private file on the controller>",
       deployment_registry_path: "<private file on the controller>",
       deployment_profiles: [
         {
@@ -207,6 +217,9 @@ export function profileRequest(machine: {
           benchmark_model: "<exact model ID>",
           start_script: "<approved start wrapper on the machine>",
           stop_script: "<approved stop wrapper on the machine>",
+          status_script: "<approved status wrapper on the machine>",
+          devices: machine.gpus?.length ? machine.gpus : ["<GPU UUID>"],
+          model_revision: "<approved revision>",
         },
       ],
     },

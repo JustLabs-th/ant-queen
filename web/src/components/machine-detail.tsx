@@ -5,12 +5,14 @@ import {
   seenText,
   shortUUID,
   type MachineCapabilities,
+  type MachineService,
 } from "@/lib/machines";
 import { CopyButton } from "./copy-button";
 import { engineCacheLabel } from "./engine-capabilities";
 import { EngineManagementPanel } from "./engine-management";
 import { HardwareArt } from "./hardware-art";
 import { AnalyticsPanel } from "./infrastructure-analytics";
+import { MachineNextStep, type MachineDialog } from "./machine-next-step";
 import { MachineChecks, MachineServices, MachineStatus } from "./machine-services";
 import { detectedKind, hardwareName, quickReadings, type Machine } from "./node-card";
 import { memory, type NodeSample } from "./node-telemetry";
@@ -29,7 +31,7 @@ export function MachineDetail({
   tab,
   onTab,
   onCatalogChange,
-  onRequirements,
+  onDialog,
   onEdit,
   onRemove,
 }: {
@@ -43,13 +45,17 @@ export function MachineDetail({
   tab?: string;
   onTab: (id: string) => void;
   onCatalogChange: () => void;
-  onRequirements: () => void;
+  onDialog: (dialog: MachineDialog, service?: MachineService) => void;
   /** Absent when this machine cannot be changed here. */
   onEdit?: () => void;
   onRemove?: () => void;
 }) {
   const kind = detectedKind(machine, sample);
   const start = capabilities?.actions.start;
+  const connection = capabilities?.checks.find((c) => c.id === "ssh");
+  // The connection's own message already covers a refusal that has the same way out.
+  const showReason = start && !start.allowed && !(start.next && start.next === connection?.next);
+  const refusing = capabilities?.services.find((s) => s.actions.start?.reason === start?.reason);
   return (
     <div className="stack-panels">
       <section className="panel" aria-label="Machine">
@@ -66,15 +72,15 @@ export function MachineDetail({
               </span>
             </header>
             <ErrorNote error={sample?.error ?? ""} />
+            <MachineNextStep next={connection?.next} onDialog={onDialog} />
             <MachineStatus connection={sample?.status ?? "pending"} capabilities={capabilities} />
-            {start && !start.allowed && (
+            {showReason && (
               <div className="machine-reason">
                 <p>{start.message}</p>
-                {start.next === "view_profile_requirements" && (
-                  <button type="button" onClick={onRequirements}>
-                    View requirements
-                  </button>
-                )}
+                <MachineNextStep
+                  next={start.next}
+                  onDialog={(dialog) => onDialog(dialog, refusing)}
+                />
               </div>
             )}
           </div>
@@ -90,8 +96,8 @@ export function MachineDetail({
             label: "Services",
             content: (
               <>
-                <MachineServices capabilities={capabilities} onRequirements={onRequirements} />
-                <MachineChecks capabilities={capabilities} />
+                <MachineServices capabilities={capabilities} onDialog={onDialog} />
+                <MachineChecks capabilities={capabilities} onDialog={onDialog} />
                 <EngineManagementPanel
                   generation={generation}
                   owner={owner}

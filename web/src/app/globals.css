@@ -1759,6 +1759,9 @@ svg.hardware-art {
 .service-line + .service-line {
   margin-top: var(--space-1);
 }
+.last-command {
+  margin-top: var(--space-2);
+}
 .machine-reason {
   display: flex;
   flex-wrap: wrap;

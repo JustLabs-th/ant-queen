@@ -7,14 +7,16 @@ import { Modal } from "./ui";
 /** What is missing before Queen may start a service here, and the request to give the operator. */
 export function ProfileRequirements({
   machine,
+  gpus,
   capabilities,
   onClose,
 }: {
   machine: Machine;
+  gpus: string[];
   capabilities?: MachineCapabilities;
   onClose: () => void;
 }) {
-  const request = profileRequest(machine);
+  const request = profileRequest({ ...machine, gpus });
   const open = capabilities?.checks.filter((c) => c.status !== "passed") ?? [];
   return (
     <Modal
@@ -52,8 +54,8 @@ export function ProfileRequirements({
           </li>
         )}
         <li>
-          Fill in the values in angle brackets, merge this into the controller configuration and
-          restart the controller.
+          Fill in the values in angle brackets, keep only the GPUs this service may use, merge this
+          into the controller configuration and restart the controller.
         </li>
       </ol>
       <pre className="mono request-text" tabIndex={0} aria-label="Controller configuration request">

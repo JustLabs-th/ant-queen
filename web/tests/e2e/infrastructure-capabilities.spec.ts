@@ -64,6 +64,11 @@ const external = refused(
   "Queen can call this engine, but did not start it and cannot stop it",
   "view_profile_requirements",
 );
+const directProvider = refused(
+  "direct_provider",
+  "provider legacy calls this engine directly; move it to the pool first",
+  "move_provider_to_pool",
+);
 const service = (id: string, patch: object) => ({
   id,
   source: "fleet",
@@ -148,7 +153,8 @@ const capabilities = [
   ),
 ];
 
-async function mock(page: Page, state = { controllerDown: false }) {
+type State = { controllerDown?: boolean; nodes?: unknown[]; source?: string };
+async function mock(page: Page, state: State = {}) {
   const writes: string[] = [];
   await page.route("**/admin/api/infrastructure/**", async (route) => {
     const request = route.request();
@@ -161,7 +167,7 @@ async function mock(page: Page, state = { controllerDown: false }) {
         await route.fulfill({ status: 502, body: "infrastructure controller unavailable" });
         return;
       }
-      result = { enabled: true, nodes: capabilities };
+      result = { enabled: true, nodes: state.nodes ?? capabilities };
     } else if (path === "node-registry")
       result = {
         enabled: true,
@@ -171,7 +177,8 @@ async function mock(page: Page, state = { controllerDown: false }) {
           port: 2222,
           user: "queen-infra",
           kind: s.kind,
-          source: s.id === "watch-only" ? "registry" : "config",
+          source: state.source ?? (s.id === "watch-only" ? "registry" : "config"),
+          fingerprint: "SHA256:trusted-until-now",
           revision: "a".repeat(32),
         })),
       };
@@ -230,6 +237,7 @@ test("a monitor-only machine explains what is missing and gives the operator a r
   await expect(dialog.getByLabel("Controller configuration request")).toContainText(
     '"ssh_port": 2222',
   );
+  await expect(dialog.getByLabel("Controller configuration request")).toContainText(uuid);
   await expect(dialog).toContainText("Remove watch-only from this page first");
   expect(writes).toEqual([]);
 });
@@ -255,6 +263,67 @@ test("a managed machine shows each service with its own reasons and never starts
   await page.goto(`${list}&node=gpu-lab&tab=gpus`);
   await expect(page.locator(`code[title="${uuid}"]`)).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy the full UUID of GPU 0" })).toBeVisible();
+});
+
+const changedIdentity = [
+  {
+    ...node("gone-dark", "monitor", [], every(missing)),
+    checks: [
+      {
+        id: "ssh",
+        status: "failed",
+        detail: "SSH host fingerprint mismatch; verify the host before reconnecting",
+        next: "review_identity",
+      },
+    ],
+  },
+];
+
+test("a changed identity is reviewed and never accepted by itself", async ({ page }) => {
+  const writes = await mock(page, { nodes: changedIdentity, source: "registry" });
+  await page.goto(`${list}&node=gone-dark`);
+  await page.getByRole("button", { name: "Review identity" }).first().click();
+  const review = page.getByRole("dialog", { name: "Review the identity of gone-dark" });
+  await expect(review).toContainText("SHA256:trusted-until-now");
+  await expect(review).toContainText("not over this connection");
+  await review.getByRole("button", { name: "Check the new identity" }).click();
+  // The existing check asks for the fingerprint again; the old one does not count as confirmed.
+  const edit = page.getByRole("dialog", { name: "Edit node" });
+  await expect(edit.getByRole("button", { name: "Discover host fingerprint" })).toBeVisible();
+  await expect(edit.getByRole("button", { name: "Save node" })).toBeDisabled();
+  expect(writes).toEqual([]);
+});
+
+test("a machine from the controller configuration sends its identity to the operator", async ({
+  page,
+}) => {
+  await mock(page, { nodes: changedIdentity, source: "config" });
+  await page.goto(`${list}&node=gone-dark`);
+  await page.getByRole("button", { name: "Review identity" }).first().click();
+  const review = page.getByRole("dialog", { name: "Review the identity of gone-dark" });
+  await expect(review).toContainText("known_hosts");
+  await expect(review.getByRole("button", { name: "Check the new identity" })).toHaveCount(0);
+});
+
+test("a direct provider explains the order in which to move it to the pool", async ({ page }) => {
+  const actions = { ...every({ allowed: true }), start: directProvider, stop: directProvider };
+  const writes = await mock(page, {
+    nodes: [node("gpu-lab", "managed", [service("coding-small", { actions })], actions)],
+  });
+  await page.goto(`${list}&node=gpu-lab`);
+  // From the summary at the top, which speaks for the service that refuses.
+  await page
+    .getByRole("region", { name: "Machine", exact: true })
+    .getByRole("button", { name: "Move provider to pool" })
+    .click();
+  const steps = page.getByRole("dialog", { name: /coding-small through its pool/ });
+  await expect(steps).toContainText("provider legacy calls this engine directly");
+  await expect(steps).toContainText("Create a provider for pool coding");
+  await steps.getByRole("link", { name: "Open models" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Models" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { level: 1, name: "gpu-lab" })).toBeVisible();
+  expect(writes).toEqual([]);
 });
 
 test("Back returns to the same machine and the same filters", async ({ page }) => {

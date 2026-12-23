@@ -18,6 +18,7 @@ import { WarmStandbyPanel } from "./warm-standby";
 import { WorkloadSchedulingPanel } from "./workload-scheduling";
 import { ClusterPanel } from "./cluster-panel";
 import { ReplicaPanel } from "./replicas";
+import { ServiceOperationsPanel } from "./service-operations";
 import { AnalyticsPanel } from "./infrastructure-analytics";
 
 export const infrastructureGroups = [
@@ -185,8 +186,13 @@ export function InfrastructurePanel({
             {
               id: "operations",
               label: "Operations",
-              hint: "Incidents and routing health. Read-only: nothing restarts or drains by itself.",
-              content: <OperationsPanel {...props} />,
+              hint: "Commands sent to machines, incidents and routing health. Nothing restarts or drains by itself.",
+              content: (
+                <>
+                  <ServiceOperationsPanel {...props} />
+                  <OperationsPanel {...props} />
+                </>
+              ),
             },
             {
               id: "maintenance",
