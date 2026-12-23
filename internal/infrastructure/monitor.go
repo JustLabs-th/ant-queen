@@ -50,6 +50,7 @@ type Config struct {
 	Analytics *AnalyticsConfig `json:"analytics,omitempty"`
 	ClusterManagement *ClusterConfig `json:"cluster_management,omitempty"`
 	NodeRegistryPath string `json:"node_registry_path,omitempty"`
+	OperationJournalPath string `json:"operation_journal_path,omitempty"`
 	NodeRegistryCIDRs []string `json:"node_registry_cidrs,omitempty"`
 }
 
@@ -104,7 +105,8 @@ func LoadConfig(path string) (Config, error) {
 	if err := validateScheduling(c); err != nil { return c, err }
  if err := validateRoutingSettings(c); err != nil { return c, err }
 	if err := validateConfigurationPath(c); err != nil { return c, err }
-	if abs,err:=filepath.Abs(path); err==nil && (c.DeploymentRegistryPath==abs || c.RoutingPolicyPath==abs || c.ConfigurationManagementPath==abs) { return c,errors.New("registry must not overwrite config") }
+	if err := validateOperationJournal(c); err != nil { return c, err }
+	if abs,err:=filepath.Abs(path); err==nil && (c.DeploymentRegistryPath==abs || c.RoutingPolicyPath==abs || c.ConfigurationManagementPath==abs || c.OperationJournalPath==abs) { return c,errors.New("registry must not overwrite config") }
 	if err := c.Analytics.defaults(); err != nil { return c, err }
 	return c, nil
 }
@@ -314,6 +316,12 @@ func New(c Config) *Collector {
 		s.samples = append(s.samples, Sample{ID:n.ID, Kind:n.Kind, Status:"pending", GPUs:[]GPU{}})
 	}
 	return s
+}
+
+// reading is the current sample of one machine; an unknown machine was never read.
+func (c *Collector) reading(id string) Sample {
+	for _, s := range c.Snapshot().Nodes { if s.ID == id { return s } }
+	return Sample{ID:id, Status:"pending"}
 }
 
 func (c *Collector) Snapshot() Snapshot {

@@ -99,7 +99,7 @@ func (f *Fleet) qualifiedResumeLocked(s *schedulingPool,report *QualificationRun
  if !ok||ev.revision!=s.revision||ev.referenceStamp!=reference.stamp||ev.signature!=reference.signature||!now.Before(ev.checkedAt.Add(qualificationTTL))||!f.qualificationRunCurrentLocked(report,r.view.ID,ev.stamp,now)||f.qualificationEvidenceReasonLocked(report.Pool,s,ref,now)!=""{return false}
  view:=*r;view.view.State="active"
  if f.replicaRoutingReason(&view,now)!=""||f.schedulerPressureReason(r,s,now)!=""||f.poolAtCapacity(report.Pool){return false}
- if _,err:=f.actionLocked(r,"resume");err!=nil{return false}
+ if _,err:=f.actionLocked(r,"resume",OperationOrigin{Source:"qualification"});err!=nil{return false}
  ev.stamp=qualificationIdentity(r)
  s.qualificationEvidence[r.view.ID]=ev
  for i:=range report.Results{if report.Results[i].Replica==r.view.ID{report.Results[i].stamp=ev.stamp}}

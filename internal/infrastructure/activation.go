@@ -21,7 +21,9 @@ type ActivationDraft struct {
 type ActivationRequest struct {
 	Draft ActivationDraft `json:"draft"`
 	ExpectedOrigin string `json:"expected_origin"`
+	Actor string `json:"-"`
 }
+func (r ActivationRequest) origin() OperationOrigin {return OperationOrigin{Actor:r.Actor,Source:"activation"}}
 type ActivationRun struct {
 	ID string `json:"id"`
 	Model string `json:"model"`
@@ -114,6 +116,7 @@ func (f *Fleet) activationResumeReason(r *replica,now time.Time) string {
 		!activationExactModel(v.Models,run.Model) || !v.Metrics.Idle() {
 		return "fresh exact single-model discovery and idle engine required"
 	}
+	if block:=r.evidenceBlock(now);block.blocked() {return block.message}
 	// Test existing routing policy on a local copy; do not mutate admissions.
 	candidate:=*r
 	candidate.view.State="active"
@@ -131,6 +134,7 @@ func (f *Fleet) activationTargetLocked(r *replica,now time.Time) ActivationTarge
 	t.Reason=f.activationBaseReason(r)
 	base:=t.Reason==""
 	owned:=activationOwned(r)
+	machine:=f.machineBlock(v.Node)
 	if r.activation!=nil {
 		copy:=*r.activation
 		if copy.State=="routing_draining" && v.State=="drained" {copy.State,copy.Message="routing_drained","routing drained; no process stop was performed"}
@@ -139,7 +143,8 @@ func (f *Fleet) activationTargetLocked(r *replica,now time.Time) ActivationTarge
 	if !owned {
 		t.CanPrepare=base && v.State=="drained"
 		t.CanStart=base && (v.State=="stopped" || (v.State=="drained" && !t.Ready)) && v.CanStart && v.CanStop
-		if base && !t.CanPrepare && !t.CanStart && v.State!="active" {t.Reason="profile must be drained, or stopped with operator start and stop scripts"}
+		if t.CanStart && machine.blocked() {t.CanStart,t.Reason=false,machine.message}
+		if t.Reason=="" && !t.CanPrepare && !t.CanStart && v.State!="active" {t.Reason="profile must be drained, or stopped with operator start and stop scripts"}
 	}
 	if run:=r.activation;run!=nil {
 		idleState:=!changingLifecycle(v.State) && v.State!="draining" && v.InFlight==0 && !v.Benchmarking
@@ -149,10 +154,10 @@ func (f *Fleet) activationTargetLocked(r *replica,now time.Time) ActivationTarge
 			t.CanActivate=f.activationResumeReason(r,now)==""
 			if t.Reason=="" && run.State=="verified" && !t.CanActivate {t.Reason=f.activationResumeReason(r,now)}
 			t.CanCancel=idleState
-			t.CanRollback=base && idleState && run.StartedByWizard && v.State=="drained" && v.CanStop
+			t.CanRollback=base && idleState && run.StartedByWizard && v.State=="drained" && v.CanStop && !machine.blocked()
 		case "start_failed","rollback_failed":
 			t.CanCancel=idleState
-			t.CanRollback=base && idleState && run.StartedByWizard && v.State=="drained" && v.CanStop
+			t.CanRollback=base && idleState && run.StartedByWizard && v.State=="drained" && v.CanStop && !machine.blocked()
 		case "activated":
 			// After production admission has opened, rollback only drains;
 			// an engine stop is a separate explicitly authorized operation.
@@ -194,7 +199,7 @@ func (f *Fleet) ActivationAction(id,action string,req ActivationRequest)(Activat
 		r.requireReady=true
 		if action=="start" {
 			run.State,run.Message,run.StartedByWizard="starting","running operator start script; traffic stays disabled",true
-			if _,err:=f.actionLocked(r,"start");err!=nil {r.activation=nil;return t,409,err}
+			if _,err:=f.actionLocked(r,"start",req.origin());err!=nil {r.activation=nil;return t,409,err}
 		}
 	case "verify":
 		if !t.CanVerify {return t,409,errors.New("verification blocked; check drained state, pool capacity and maintenance")}
@@ -209,17 +214,17 @@ func (f *Fleet) ActivationAction(id,action string,req ActivationRequest)(Activat
 		go f.verifyActivation(r,run,r.epoch)
 	case "activate":
 		if why:=f.activationResumeReason(r,now);why!="" {return t,409,errors.New(why)}
-		if status,err:=f.actionLocked(r,"resume");err!=nil {return t,status,err}
+		if status,err:=f.actionLocked(r,"resume",req.origin());err!=nil {return t,status,err}
 		run.State,run.Message="activated","verified replica admitted under existing pool policy"
 	case "rollback":
 		if !t.CanRollback {return t,409,errors.New("rollback blocked; inspect lifecycle and maintenance")}
 		if run.State=="activated" {
-			if status,err:=f.actionLocked(r,"drain");err!=nil {return t,status,err}
+			if status,err:=f.actionLocked(r,"drain",req.origin());err!=nil {return t,status,err}
 			run.State,run.Message="routing_draining","draining routing; existing requests may finish, engine remains running"
 			if v.State=="drained" {run.State,run.Message="routing_drained","routing drained; engine remains running"}
 		} else {
 			run.State,run.Message="rolling_back","safe stop requested using existing fresh idle checks; routing remains drained"
-			if status,err:=f.actionLocked(r,"stop");err!=nil {run.State,run.Message="rollback_failed","stop could not be started; replica remains drained";return t,status,err}
+			if status,err:=f.actionLocked(r,"stop",req.origin());err!=nil {run.State,run.Message="rollback_failed","stop could not be started; replica remains drained";return t,status,err}
 		}
 	case "cancel":
 		if !t.CanCancel {return t,409,errors.New("wait for in-progress action before cancelling")}

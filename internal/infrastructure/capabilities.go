@@ -46,6 +46,11 @@ type ServiceCapability struct {
 	IdleKnown  bool                        `json:"idle_known"`
 	ObservedAt *time.Time                  `json:"observed_at,omitempty"`
 	Error      string                      `json:"error,omitempty"`
+	Supervised bool                        `json:"supervised"`
+	Placement  string                      `json:"placement,omitempty"` // for a supervised service: "verified" or why not
+	Devices    []string                    `json:"devices,omitempty"`
+	Report     *ServiceReport              `json:"report,omitempty"`
+	Operation  *Operation                  `json:"operation,omitempty"` // the latest command
 	Actions    map[string]ActionCapability `json:"actions"`
 }
 
@@ -55,6 +60,7 @@ type CapabilityCheck struct {
 	ID     string `json:"id"`
 	Status string `json:"status"` // passed, failed, unknown or not_checked
 	Detail string `json:"detail"`
+	Next   string `json:"next,omitempty"`
 }
 
 type NodeCapabilities struct {
@@ -91,6 +97,10 @@ var nextStep = map[string]string{
 	"maintenance_active":   "open_operations",
 	"workflow_owned":       "open_deployments",
 	"direct_provider":      "move_provider_to_pool",
+	"operation_unknown":    "open_service_operations",
+	"operation_running":    "open_service_operations",
+	"last_replica":         "review_capacity",
+	"device_busy":          "choose_another_profile",
 }
 
 func refuse(b actionBlock) ActionCapability {
@@ -98,30 +108,6 @@ func refuse(b actionBlock) ActionCapability {
 		return ActionCapability{Allowed: true}
 	}
 	return ActionCapability{Reason: b.code, Message: b.message, Next: nextStep[b.code]}
-}
-
-// machineBlock is why no remote command should be offered on this machine: the last
-// reading is missing, failed or too old to act on.
-func machineBlock(s Sample) actionBlock {
-	if s.reached() {
-		return actionBlock{}
-	}
-	switch s.Status {
-	case "stale":
-		return actionBlock{"machine_stale", "the last reading is too old to act on; check the connection first"}
-	case "offline":
-		if s.Error == errSSHIdentity.Error() {
-			return actionBlock{"identity_changed", "the machine's SSH identity changed; confirm it with its administrator before connecting again"}
-		}
-		return actionBlock{"machine_unreachable", "Queen cannot reach this machine over SSH"}
-	}
-	return actionBlock{"machine_unread", "Queen has not read this machine yet"}
-}
-
-// needsMachine is true for actions that run a command on the machine; drain and resume
-// only change what Queen sends to it.
-func needsMachine(action string) bool {
-	return action == "start" || action == "stop" || action == "restart"
 }
 
 func serviceStatus(state string, isReady bool) string {
@@ -163,6 +149,9 @@ func (f *Fleet) serviceBlock(r *replica, action string, now time.Time) actionBlo
 	if block := f.transitionBlock(r, action, now); block.blocked() {
 		return block
 	}
+	if action == "drain" && f.lastInPool(r, now) {
+		return lastReplicaBlock
+	}
 	if action != "stop" && action != "restart" {
 		return actionBlock{}
 	}
@@ -173,6 +162,36 @@ func (f *Fleet) serviceBlock(r *replica, action string, now time.Time) actionBlo
 		return actionBlock{"engine_busy", "the engine is still working on requests"}
 	}
 	return actionBlock{}
+}
+
+// describeSupervision adds the evidence from the machine and the latest command. Caller
+// holds f.mu.
+func (f *Fleet) describeSupervision(r *replica, s *ServiceCapability, now time.Time) {
+	if op := f.operations.find(func(o *Operation) bool { return o.Replica == r.spec.ID }); op != nil {
+		latest := op.published()
+		s.Operation = &latest
+	}
+	s.Supervised, s.Devices = r.spec.supervised(), r.spec.Devices
+	if !s.Supervised {
+		return
+	}
+	s.Placement = "verified"
+	if block := r.evidenceBlock(now); block.blocked() {
+		s.Placement = block.message
+	}
+	if r.service != nil {
+		report := *r.service
+		s.Report = &report
+		// The machine knows about a process whose engine does not answer yet.
+		if freshAt(report.ObservedAt, now, serviceReportFreshness) && s.Status == "unknown" {
+			switch {
+			case report.running():
+				s.Status = "loading"
+			case report.stopped():
+				s.Status = "stopped"
+			}
+		}
+	}
 }
 
 // servicesByNode describes every replica and approved profile, including profiles that
@@ -194,6 +213,7 @@ func (f *Fleet) servicesByNode(now time.Time) map[string][]ServiceCapability {
 			Models: append([]string{}, v.Models...), InFlight: v.InFlight,
 			IdleKnown: fresh && v.Metrics.IdleKnown(), Error: v.Error, Actions: map[string]ActionCapability{},
 		}
+		f.describeSupervision(r, &s, now)
 		if !v.ObservedAt.IsZero() {
 			at := v.ObservedAt
 			s.ObservedAt = &at
@@ -229,20 +249,11 @@ func describeNode(sample Sample, revision string, services []ServiceCapability, 
 	if hasEngine {
 		n.Mode = ModeExternal
 	}
-	unreachable := machineBlock(sample)
 	for i := range n.Services {
 		if n.Services[i].Managed {
 			n.Mode = ModeManaged
 		} else if n.Mode == ModeMonitor {
 			n.Mode = ModeExternal
-		}
-		if !unreachable.blocked() {
-			continue
-		}
-		for _, action := range serviceActions {
-			if needsMachine(action) {
-				n.Services[i].Actions[action] = refuse(unreachable)
-			}
 		}
 	}
 	n.Actions = nodeActions(n.Mode, n.Services)
@@ -283,7 +294,7 @@ func nodeActions(mode string, services []ServiceCapability) map[string]ActionCap
 }
 
 func nodeChecks(sample Sample, services []ServiceCapability) []CapabilityCheck {
-	unreachable := machineBlock(sample)
+	unreachable := unreadableMachine(sample)
 	reached := !unreachable.blocked()
 	check := func(id, status, detail string) CapabilityCheck {
 		return CapabilityCheck{ID: id, Status: status, Detail: detail}
@@ -295,6 +306,7 @@ func nodeChecks(sample Sample, services []ServiceCapability) []CapabilityCheck {
 		if sample.Status == "offline" {
 			ssh = check("ssh", "failed", sample.Error)
 		}
+		ssh.Next = nextStep[unreachable.code]
 	}
 	gpu := check("gpu", "unknown", "No current reading")
 	if reached {

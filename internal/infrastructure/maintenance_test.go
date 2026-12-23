@@ -34,7 +34,7 @@ func createMaintenance(t *testing.T,f *Fleet,ids ...string) MaintenanceRun {
 }
 func maintenanceAction(t *testing.T,f *Fleet,id,replica,action string,want int) {
 	t.Helper()
-	status,err:=f.MaintenanceAction(id,replica,action)
+	status,err:=f.MaintenanceAction(id,replica,action,"owner")
 	if status!=want || (want<400 && err!=nil) || (want>=400 && err==nil) {t.Fatalf("%s %s = %d %v want %d",replica,action,status,err,want)}
 }
 func waitMaintenance(t *testing.T,f *Fleet,state string,poll bool) MaintenanceRun {

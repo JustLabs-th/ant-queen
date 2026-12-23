@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"ant-queen/internal/identity"
 	"ant-queen/internal/infrastructure"
 	"ant-queen/internal/infrastructure/engines"
 )
@@ -86,6 +87,11 @@ func (a *Admin) infrastructureAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid replica action", http.StatusBadRequest)
 		return
 	}
+	var request infrastructure.ReplicaRequest
+	if r.ContentLength != 0 && infrastructure.DecodeNodeJSON(http.MaxBytesReader(w, r.Body, 4096), &request) != nil {
+		http.Error(w, "invalid replica request", http.StatusBadRequest)
+		return
+	}
 	if !a.audit(w, r, "infrastructure."+action, id) {
 		return
 	}
@@ -95,7 +101,12 @@ func (a *Admin) infrastructureAction(w http.ResponseWriter, r *http.Request) {
 	if action=="start" || action=="stop" || action=="restart" {
 		if !a.checkReplicaLifecycle(w,r,id) { return }
 	}
-	infrastructureControlProxy(w, r, "/replicas/"+id+"/"+action)
+	body, err := json.Marshal(request)
+	if err != nil {
+		http.Error(w, "invalid replica request", http.StatusBadRequest)
+		return
+	}
+	infrastructureProxy(w, r, "/replicas/"+id+"/"+action, bytes.NewReader(body), 5*time.Second)
 }
 
 func infrastructureControlProxy(w http.ResponseWriter, r *http.Request, route string) {
@@ -117,6 +128,8 @@ func infrastructureProxy(w http.ResponseWriter, r *http.Request, route string, b
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	if body != nil { req.Header.Set("Content-Type","application/json") }
+	// From the gateway's own session, never from a browser header.
+	if actor := identity.From(r.Context()).ID; actor != "" { req.Header.Set(infrastructure.ActorHeader, actor) }
 	res, err := infrastructure.Client(timeout).Do(req)
 	if err != nil {
 		http.Error(w, "infrastructure collector unavailable", http.StatusBadGateway)

@@ -40,8 +40,6 @@ func checkStatus(n NodeCapabilities, id string) string {
 
 func TestDescribeNodeModesAndReasons(t *testing.T) {
 	now := time.Now().UTC()
-	changed := readSample("gpu", "offline", now)
-	changed.Error = errSSHIdentity.Error()
 	for name, test := range map[string]struct {
 		sample    Sample
 		services  []ServiceCapability
@@ -53,10 +51,6 @@ func TestDescribeNodeModesAndReasons(t *testing.T) {
 		"monitor only": {readSample("gpu", "online", now), nil, false, ModeMonitor, "profile_missing", "view_profile_requirements"},
 		"external":     {readSample("gpu", "online", now), nil, true, ModeExternal, "external_engine", "view_profile_requirements"},
 		"managed":      {readSample("gpu", "online", now), []ServiceCapability{managedService(allowAll())}, false, ModeManaged, "", ""},
-		"stale":        {readSample("gpu", "stale", now), []ServiceCapability{managedService(allowAll())}, false, ModeManaged, "machine_stale", "diagnose"},
-		"disconnected": {readSample("gpu", "offline", now), []ServiceCapability{managedService(allowAll())}, false, ModeManaged, "machine_unreachable", "diagnose"},
-		"identity":     {changed, []ServiceCapability{managedService(allowAll())}, false, ModeManaged, "identity_changed", "review_identity"},
-		"never read":   {Sample{ID: "gpu", Status: "pending"}, []ServiceCapability{managedService(allowAll())}, false, ModeManaged, "machine_unread", "wait"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := describeNode(test.sample, "r1", test.services, test.hasEngine, now)
@@ -69,10 +63,12 @@ func TestDescribeNodeModesAndReasons(t *testing.T) {
 			}
 		})
 	}
-	// Losing SSH does not take away the ability to stop sending requests.
-	n := describeNode(readSample("gpu", "offline", now), "", []ServiceCapability{managedService(allowAll())}, false, now)
-	if !n.Services[0].Actions["drain"].Allowed || n.Services[0].Actions["stop"].Allowed {
-		t.Fatalf("offline machine: %+v", n.Services[0].Actions)
+	changed := readSample("gpu", "offline", now)
+	changed.Error = errSSHIdentity.Error()
+	// A monitor-only machine has no action to refuse, so the check itself leads to the fix.
+	n := describeNode(changed, "", nil, false, now)
+	if checkStatus(n, "ssh") != "failed" || n.Checks[0].Next != "review_identity" {
+		t.Fatalf("a changed identity must lead to its review: %+v", n.Checks[0])
 	}
 	if n.ObservedAt != nil {
 		t.Fatal("a failed attempt was reported as a reading")
@@ -120,6 +116,59 @@ func TestDirectProviderBlocksLifecycleOnly(t *testing.T) {
 	}
 }
 
+// Every way to run a command on a machine must refuse while its last reading is missing,
+// failed or old, and what only changes routing must keep working.
+func TestUnreadableMachineRefusesCommands(t *testing.T) {
+	engine := testEngine(t, "model", nil, func() string { return "vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n" })
+	identity := Sample{Status: "offline", Error: errSSHIdentity.Error()}
+	for reason, sample := range map[string]Sample{
+		"":                    {Status: "online"},
+		"machine_stale":       {Status: "stale"},
+		"machine_unreachable": {Status: "offline", Error: "timed out"},
+		"identity_changed":    identity,
+		"machine_unread":      {Status: "pending"},
+	} {
+		for _, action := range serviceActions {
+			f := testFleet(t, engine.URL)
+			f.run = func(context.Context, Node, string) error { return nil }
+			f.readMachine = func(string) Sample { return sample }
+			want := reason
+			if !needsMachine(action) {
+				want = ""
+			}
+			if got := f.servicesByNode(time.Now())["r0"][0].Actions[action]; got.Reason != want || got.Allowed != (want == "") {
+				t.Errorf("%s with %q: offered %+v", action, reason, got)
+			}
+			status, err := f.Action("r0", action)
+			if (err != nil) != (want != "") || (want != "" && status != 409) {
+				t.Errorf("%s with %q: %d %v", action, reason, status, err)
+			}
+			if state := f.Views()[0].State; want != "" && state != "drained" {
+				t.Errorf("a refused %s left the replica %s", action, state)
+			}
+		}
+	}
+}
+
+func TestFleetJudgesByTheCollectorsReading(t *testing.T) {
+	engine := testEngine(t, "model", nil, nil)
+	f := testFleet(t, engine.URL)
+	f.run = func(context.Context, Node, string) error { return nil }
+	c := New(Config{Nodes: []Node{{ID: "r0"}}})
+	f.ReadMachinesFrom(c)
+	if _, err := f.Action("r0", "start"); err == nil {
+		t.Fatal("started on a machine that was never read")
+	}
+	c.samples[0].Status, c.samples[0].ObservedAt = "online", time.Now().Add(-2*sampleStaleAfter)
+	if _, err := f.Action("r0", "start"); err == nil {
+		t.Fatal("started on an old reading")
+	}
+	c.samples[0].ObservedAt = time.Now()
+	if _, err := f.Action("r0", "start"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The console must never be told that something is allowed which Action would refuse.
 func TestCapabilitiesAgreeWithActionGuard(t *testing.T) {
 	metrics := "vllm:num_requests_running 0\nvllm:num_requests_waiting 0\n"
@@ -137,7 +186,7 @@ func TestCapabilitiesAgreeWithActionGuard(t *testing.T) {
 			if !got.Allowed && err != nil && got.Message != err.Error() {
 				t.Errorf("%s from %s: console says %q, controller says %q", action, state, got.Message, err)
 			}
-			if !got.Allowed && err == nil && got.Reason != "idle_unknown" && got.Reason != "engine_busy" {
+			if !got.Allowed && err == nil && got.Reason != "idle_unknown" && got.Reason != "engine_busy" && got.Reason != "last_replica" {
 				t.Errorf("%s from %s refused as %s, but the controller accepts it", action, state, got.Reason)
 			}
 		}

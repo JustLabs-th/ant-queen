@@ -201,7 +201,7 @@ func (f *Fleet) rollbackRolloutLocked(run *RolloutRun,reason string,now time.Tim
 	r:=f.rolloutReplica(run)
 	if r==nil {return}
 	// Stop new admissions atomically, never cancel or stop the engine.
-	if r.view.State=="active" {_,_=f.actionLocked(r,"drain")}
+	if r.view.State=="active" {_,_=f.actionLocked(r,"drain",OperationOrigin{Source:"rollout"})}
 	if r.activation!=nil {
 		if r.view.State=="draining" {r.activation.State="routing_draining"} else {r.activation.State="routing_drained"}
 		r.activation.Message="canary rollback: routing disabled; existing inference may finish"
@@ -261,7 +261,7 @@ func (f *Fleet) RolloutAction(id,action string,req RolloutRequest)(RolloutTarget
    run.Stage.Percent=0
    run.Message="candidate drained while waiting for compatibility qualification"
   }else{
-   if status,err:=f.actionLocked(r,"resume");err!=nil {return RolloutTarget{},status,err}
+   if status,err:=f.actionLocked(r,"resume",OperationOrigin{Source:"rollout"});err!=nil {return RolloutTarget{},status,err}
    r.activation.State,r.activation.Message="activated","routing controlled by canary rollout"
   }
 		if f.rollouts==nil {f.rollouts=map[string]*RolloutRun{}}
