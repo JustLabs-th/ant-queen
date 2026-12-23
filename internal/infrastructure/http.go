@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"ant-queen/internal/infrastructure/engines"
 )
@@ -39,6 +40,9 @@ func Handler(c *Collector, f *Fleet, managementToken, routingToken string, analy
 	}))
 	mux.HandleFunc("GET /nodes", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, c.Snapshot())
+	}))
+	mux.HandleFunc("GET /capabilities", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, Capabilities(c, f, time.Now().UTC()))
 	}))
 	mux.HandleFunc("GET /node-registry", authorize(managementToken, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, c.Registry.View())

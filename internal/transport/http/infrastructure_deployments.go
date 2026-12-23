@@ -51,10 +51,7 @@ func (a *Admin) exclusiveFleetOrigin(w http.ResponseWriter,r *http.Request,origi
 	if err!=nil { http.Error(w,"invalid replica origin",409);return false }
 	providers,_,err:=a.providerMap(r.Context())
 	if err!=nil { http.Error(w,"provider catalog unavailable",503);return false }
-	for _,p:=range providers {
-		u,err:=url.Parse(p.BaseURL)
-		if err==nil && sameDeploymentOrigin(target,u) { http.Error(w,"direct Queen provider uses this engine; migrate it to a pool before lifecycle management",409);return false }
-	}
+	if directProvider(target,providers)!="" { http.Error(w,"direct Queen provider uses this engine; migrate it to a pool before lifecycle management",409);return false }
 	return true
 }
 func sameDeploymentOrigin(a,b *url.URL) bool {

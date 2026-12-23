@@ -30,6 +30,7 @@ type Node struct {
 	Kind string `json:"kind"` // gb10 (unified memory) or nvidia (discrete GPU)
 	Host string `json:"host"`
 	User string `json:"user"`
+	SSHPort int `json:"ssh_port,omitempty"` // 22 when omitted
 	EngineURL string `json:"engine_url,omitempty"` // server origin, without /v1
 	EngineType string `json:"engine,omitempty"`
 	APIKeyEnv string `json:"api_key_env,omitempty"`
@@ -87,6 +88,7 @@ func LoadConfig(path string) (Config, error) {
 			!sshUser.MatchString(n.User) || (n.Kind != "gb10" && n.Kind != "nvidia") {
 			return c, fmt.Errorf("invalid or duplicate node: %q", n.ID)
 		}
+		if n.SSHPort < 0 || n.SSHPort > 65535 { return c, fmt.Errorf("invalid ssh_port for node %s", n.ID) }
 		seen[n.ID] = true
 		if !engines.Valid(n.EngineType) || (n.APIKeyEnv != "" && (!envName.MatchString(n.APIKeyEnv) || os.Getenv(n.APIKeyEnv) == "")) {
 			return c, fmt.Errorf("invalid engine or missing credential for node %s", n.ID)
@@ -109,6 +111,11 @@ func LoadConfig(path string) (Config, error) {
 
 type GPU struct {
 	Name string `json:"name"`
+	// Identity of the physical device. The index can differ inside a container, so
+	// only the UUID may be used to say which device a service runs on.
+	Index *int `json:"index,omitempty"`
+	UUID string `json:"uuid,omitempty"`
+	PCIBusID string `json:"pci_bus_id,omitempty"`
 	Utilization *float64 `json:"utilization_pct"`
 	Temperature *float64 `json:"temperature_c"`
 	Power *float64 `json:"power_w"`
@@ -139,6 +146,24 @@ type Sample struct {
 	MemoryUsed *float64 `json:"memory_used_mib"`
 	GPUs []GPU `json:"gpus"`
 	Engine *Engine `json:"engine,omitempty"`
+	// The last reading that worked, kept while the machine cannot be read. It is separate
+	// from the current values so that history and placement never count it as current.
+	Last *Sample `json:"last,omitempty"`
+}
+
+// reached reports whether this sample came from the machine, complete or not.
+func (s Sample) reached() bool { return s.Status == "online" || s.Status == "degraded" }
+
+// withLastReading carries the last working reading into a failed one.
+func (s Sample) withLastReading(previous Sample) Sample {
+	if s.reached() { return s }
+	if previous.reached() {
+		previous.Last = nil
+		s.Last = &previous
+		return s
+	}
+	s.Last = previous.Last
+	return s
 }
 
 type Snapshot struct {
@@ -156,8 +181,18 @@ head -n 1 /proc/stat
 echo MEMORY
 grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
 echo GPU
-nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,power.draw,memory.total,memory.used --format=csv,noheader,nounits 2>/dev/null || true
+nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,power.draw,memory.total,memory.used,index,uuid,pci.bus_id --format=csv,noheader,nounits 2>/dev/null || true
 `
+
+var gpuUUID = regexp.MustCompile(`^(GPU|MIG)-[A-Za-z0-9/-]{1,120}$`)
+var pciBusID = regexp.MustCompile(`^[0-9A-Fa-f]{4,8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]$`)
+
+// identify keeps only well-formed values: "[N/A]" is an unknown identity, not a name.
+func (g *GPU) identify(index, uuid, bus string) {
+	if i, err := strconv.Atoi(strings.TrimSpace(index)); err == nil && i >= 0 { g.Index = &i }
+	if uuid = strings.TrimSpace(uuid); gpuUUID.MatchString(uuid) { g.UUID = uuid }
+	if bus = strings.TrimSpace(bus); pciBusID.MatchString(bus) { g.PCIBusID = bus }
+}
 
 func number(s string) *float64 {
 	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
@@ -207,11 +242,12 @@ func ParseSample(n Node, output string, at time.Time) Sample {
 		case "GPU":
 			if line == "" { continue }
 			record, err := csv.NewReader(strings.NewReader(line)).Read()
-			if err != nil || len(record) != 6 { continue }
+			if err != nil || len(record) < 6 { continue }
 			g := GPU{Name:strings.TrimSpace(record[0]), Utilization:number(record[1]), Temperature:number(record[2]), Power:number(record[3])}
 			if n.Kind == "nvidia" {
 				g.MemoryTotal, g.MemoryUsed = number(record[4]), number(record[5])
 			}
+			if len(record) == 9 { g.identify(record[6], record[7], record[8]) }
 			s.GPUs = append(s.GPUs, g)
 		}
 	}
@@ -312,9 +348,7 @@ func (c *Collector) collect(ctx context.Context, n Node) Sample {
 	// Never use sudo or pass browser input into the remote command. Strictly verify the host key.
 	script := sampleScript
 	if c.Config.ClusterManagement != nil && c.Config.ClusterManagement.Diagnostics { script += diagnosticsScript }
-	cmd := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-		"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile="+c.Config.KnownHosts, "-o", "ConnectTimeout=4",
-		"-i", c.Config.SSHKey, "-l", n.User, "--", n.Host, script)
+	cmd := exec.CommandContext(ctx, "ssh", nodeConnection(c.Config, n).args(script)...)
 	var out, stderr boundOutput
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err == nil { s = ParseSample(n, out.String(), time.Now().UTC()); if s.Status == "degraded" { s.Error = "SSH connected, but CPU, memory or GPU readings are incomplete" } } else { s.Error = sshFailure(ctx, stderr.String()).Error() }
@@ -341,7 +375,7 @@ func (c *Collector) Run(ctx context.Context) {
 				s := c.collect(ctx, n)
 				<-limit
 				c.mu.Lock()
-				c.samples[i] = s
+				c.samples[i] = s.withLastReading(c.samples[i])
 				c.mu.Unlock()
 				select {
 				case <-ctx.Done(): return

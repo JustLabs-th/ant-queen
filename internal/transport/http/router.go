@@ -180,6 +180,8 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 			r.Get("/workers", a.Workers)
 			r.Get("/infrastructure/nodes", infrastructureHandler())
 			r.Get("/infrastructure/node-registry", infrastructureNodeRegistry)
+			r.Get("/infrastructure/capabilities", a.infrastructureCapabilities)
+			r.Get("/infrastructure/nodes/{id}/capabilities", a.infrastructureNodeCapabilities)
 			r.Get("/infrastructure/topology", infrastructureTopology)
 			r.Get("/infrastructure/replicas", infrastructureReplicas())
 			r.Get("/infrastructure/activation", infrastructureActivation)

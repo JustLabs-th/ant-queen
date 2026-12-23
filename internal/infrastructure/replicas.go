@@ -202,10 +202,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		run: func(ctx context.Context, n Node, script string) error {
 			// The remote path is validated at startup. No shell arguments, sudo, or
 			// user-provided command fragments are accepted.
-			cmd := exec.CommandContext(ctx, "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-				"-o", "IdentitiesOnly=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile="+c.KnownHosts, "-o", "ConnectTimeout=4",
-				"-i", c.SSHKey, "-l", n.User, "--", n.Host, script)
-			return cmd.Run()
+			return exec.CommandContext(ctx, "ssh", nodeConnection(c, n).args(script)...).Run()
 		},
 	}
 	nodes := map[string]Node{}

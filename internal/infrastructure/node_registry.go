@@ -211,10 +211,8 @@ func (r *NodeRegistry) probeNode(ctx context.Context,n storedNode) (Sample,error
 	if err!=nil || closeErr!=nil { return Sample{},errors.New("cannot prepare SSH host pin") }
 	script:=sampleScript
 	if r.config.ClusterManagement!=nil && r.config.ClusterManagement.Diagnostics { script+=diagnosticsScript }
-	cmd:=exec.CommandContext(ctx,"ssh","-F","/dev/null","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
-		"-o","IdentitiesOnly=yes","-o","UserKnownHostsFile="+f.Name(),"-o","GlobalKnownHostsFile=/dev/null",
-		"-o","HostKeyAlgorithms=ssh-ed25519","-o","ConnectTimeout=4","-o","ForwardAgent=no","-o","ClearAllForwardings=yes",
-		"-p",strconv.Itoa(d.Port),"-i",r.config.SSHKey,"-l",d.User,"--",d.Host,script)
+	connection:=sshConnection{host:d.Host,port:d.Port,user:d.User,key:r.config.SSHKey,knownHosts:f.Name()}
+	cmd:=exec.CommandContext(ctx,"ssh",append([]string{"-o","HostKeyAlgorithms=ssh-ed25519"},connection.args(script)...)...)
 	var out,stderr boundOutput
 	cmd.Stdout,cmd.Stderr=&out,&stderr
 	if err:=cmd.Run();err!=nil { return Sample{},sshFailure(ctx,stderr.String()) }
@@ -236,11 +234,13 @@ func parseManagedSample(d NodeDraft, output string, at time.Time) (Sample,error)
 	return s,nil
 }
 
+var errSSHIdentity = errors.New("SSH host fingerprint mismatch; verify the host before reconnecting")
+
 func sshFailure(ctx context.Context,stderr string) error {
 	switch {
 	case ctx.Err()!=nil: return errors.New("SSH connection or telemetry timed out")
 	case strings.Contains(stderr,"Host key verification failed") || strings.Contains(stderr,"REMOTE HOST IDENTIFICATION HAS CHANGED"):
-		return errors.New("SSH host fingerprint mismatch; verify the host before reconnecting")
+		return errSSHIdentity
 	case strings.Contains(stderr,"Permission denied"): return errors.New("SSH authentication failed; check user and authorized_keys")
 	case strings.Contains(stderr,"Connection refused"): return errors.New("SSH connection refused; check port and sshd")
 	case strings.Contains(stderr,"No route to host") || strings.Contains(stderr,"Network is unreachable"):
@@ -280,7 +280,7 @@ func (r *NodeRegistry) test(ctx context.Context,d NodeDraft) (NodeConnection,sto
 // Caller holds r.mu. Config-owned nodes are immutable and reserve their IDs.
 func (r *NodeRegistry) conflict(d NodeDraft,replace bool) error {
 	for _,n:=range r.config.Nodes {
-		if n.ID==d.ID || (n.Host==d.Host && d.Port==22) { return errors.New("node ID or address belongs to operator config") }
+		if n.ID==d.ID || (n.Host==d.Host && n.sshPort()==d.Port) { return errors.New("node ID or address belongs to operator config") }
 	}
 	for id,n:=range r.nodes {
 		if id==d.ID {
@@ -355,7 +355,7 @@ func (r *NodeRegistry) View() NodeRegistryView {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _,n:=range r.config.Nodes {
-		v.Nodes=append(v.Nodes,NodeRecord{NodeDraft:NodeDraft{ID:n.ID,Host:n.Host,Port:22,User:n.User,Kind:n.Kind,Cluster:n.Cluster},Source:"config"})
+		v.Nodes=append(v.Nodes,NodeRecord{NodeDraft:NodeDraft{ID:n.ID,Host:n.Host,Port:n.sshPort(),User:n.User,Kind:n.Kind,Cluster:n.Cluster},Source:"config"})
 	}
 	for _,n:=range r.nodes { v.Nodes=append(v.Nodes,NodeRecord{NodeDraft:n.spec.NodeDraft,Source:"registry"}) }
 	sort.Slice(v.Nodes,func(i,j int)bool{return v.Nodes[i].ID<v.Nodes[j].ID})
@@ -398,7 +398,7 @@ func (r *NodeRegistry) Run(ctx context.Context,limit chan struct{}) {
 					<-limit
 					if err!=nil { s=pendingNode(n.spec.NodeDraft); s.Status="offline";s.ObservedAt=time.Now().UTC();s.Error=err.Error() }
 					r.mu.Lock()
-					if r.nodes[n.spec.ID]==n && pctx.Err()==nil {n.sample=s}
+					if r.nodes[n.spec.ID]==n && pctx.Err()==nil {n.sample=s.withLastReading(n.sample)}
 					r.mu.Unlock()
 					select {case <-pctx.Done():return;case <-time.After(registryPollInterval):}
 				}
