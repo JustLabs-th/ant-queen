@@ -30,8 +30,20 @@ from groups exactly as for the UI.
 ## 3b. Calling `/v1` with a Keycloak token
 
 `/v1/chat/completions` and `/v1/models` accept `Authorization: Bearer <access token>` as well as `gw_...` API keys.
-Access is **deny by default**: the caller's groups (plus `client:<azp>` for service clients) are matched against
-**policies**; no match → `403 no_access_policy`.
+Access is **deny by default**: a caller with no **policy** gets `403 no_access_policy`. Where the policy comes from:
+
+| Caller | Gets the policies of |
+|---|---|
+| A person | Their **roles**: the ones their Keycloak groups map to and the ones given to them by hand; with neither, the default role if an Owner chose one |
+| A service client | The policy named `client:<azp>` |
+
+A group name alone gives nothing, even when a policy has the same name. To give a Keycloak group access to models:
+
+1. Create a policy (an Admin, on **Policies** or with the API below).
+2. Under **Settings → Roles**, tick the policy in a role, then map the group to that role under "Who gets which role"
+   (an Owner; a service token acts as Admin and cannot do this). Write the group as in the token; a leading `/` is ignored.
+
+Installs from before roles existed were converted by the upgrade: each policy became a role bound to its groups.
 
 ```sh
 # create/replace a policy (Admin: a service token or an admin session)
@@ -41,14 +53,14 @@ curl     $QUEEN/admin/api/policies -H "Authorization: Bearer $SVC_TOKEN"        
 curl -X DELETE "$QUEEN/admin/api/policies?name=llm-users" -H "Authorization: Bearer $SVC_TOKEN"
 ```
 
-- Several matching policies merge most-permissively: union of models, highest rpm/concurrency, and unlimited
-  budget (`0`) if any matched policy is unlimited.
+- Several policies merge most-permissively: union of models and connectors, highest rpm/concurrency, and the highest
+  budget, or unlimited (`0`) if any of them is unlimited.
 - Each identity (user `sub`, or service client) gets its own accounting key (`prefix` = `sso`, visible in
-  `/admin/api/keys`). Budget and usage are per identity, not shared by group. The key's limits are refreshed from the
-  policy on every request, so policy edits apply immediately.
-- Revoke that key (`DELETE /admin/api/keys/{id}`) to block one identity; its token alone is no longer enough.
+  `/admin/api/keys`). Budget and usage are per identity, not shared by group. What a Keycloak token
+  resolves to is reused for up to a minute, so an edit to a policy, role or group mapping applies within a minute.
+- Revoke that key (`DELETE /admin/api/keys/{id}`) to block one identity at once; its token alone is no longer enough.
 - The identity key has an unknowable token hash and cannot be used as an API key.
-- Policy names are group names as in the token (a leading `/` is ignored). Admins can also manage policies on the **Policies** page of the Admin UI.
+- A policy that an active `gw_...` API key uses cannot be deleted (409): replace and revoke the key first.
 
 ## 4. Gateway config
 
@@ -66,13 +78,14 @@ auth:
   service_clients: ["ai-service"]
 ```
 
-Roles:
+Console access:
 
-| Role | Can do |
+| Access | Can do |
 |---|---|
 | Owner | Everything an Admin can, plus add, edit and delete providers (upstream API keys) and change people's roles and payload access |
 | Admin | Manage API keys, model aliases and policies; read the audit log and the people list |
-| Viewer | See traffic and settings |
+| Viewer | See traffic, providers, models and connectors |
+| None | Nothing in the console; the person can still sign in to apps and call `/v1` as their roles allow |
 
 Without `owner_groups` or `owner_subjects`, `admin_groups` and `admin_subjects` grant Owner, as they did before the
 roles were split. Upgrading turns every stored Admin into an Owner, so nobody loses access.
@@ -81,30 +94,31 @@ These config lists are a way in that no role can take away. The Admin UI no long
 console is decided by roles (Settings, Roles; see `worker-roles.md`), which add to what the config gives.
 
 When `owner_groups`, `admin_groups` or `payload_groups` is set, or a group is mapped to a role with console access, Keycloak is authoritative: roles are rewritten on every login
-(a user removed from the group becomes Viewer at next login, and immediately on back-channel logout).
-Without them, `owner_subjects`, `admin_subjects` and `payload_subjects` set the starting role, and the Users page can
+(a user removed from the group loses that access at next login; a back-channel logout ends their sessions at once).
+Without them, `owner_subjects`, `admin_subjects` and `payload_subjects` set the starting role, and the People page can
 change it. The gateway remembers what the config granted each person at their last sign-in. A role that still equals it
-follows the config: remove someone from `admin_subjects` and they become Viewer at their next sign-in (or SSO bearer
-call), add them and they are raised. A role an Owner changed on the Users page differs from what the config granted and is
+follows the config: remove someone from `admin_subjects` and they drop to what their roles give, or to no access, at their
+next sign-in (or SSO bearer call); add them and they are raised. A role an Owner changed on the People page differs from what the config granted and is
 left alone, so removing a subject from the config does not take away a role someone gave them by hand: lower it on the
-Users page. People who signed in before this was recorded are treated as changed by hand until their next sign-in.
+People page. People who signed in before this was recorded are treated as changed by hand until their next sign-in.
 Browser sessions already open keep working until they end (8 hours) or the person signs in again, as the role is read per
 request but is only recomputed at sign-in.
 
-### Changing the mapping in the Admin UI
+### Changing this in the Admin UI
 
-An Owner can add Owner, Admin and payload groups (or roles) and service clients on the **Settings** page, without a
-restart. Entries there **add to** the config file; they never remove or override it, so the config (above all
-`owner_subjects`) stays a way back in if a UI change locks people out. Each save is written to the audit log with the
-new list. A change applies at each person's next sign-in, and to SSO bearer tokens within about 5 seconds (settings are
-cached briefly). Any group set in the UI also makes Keycloak authoritative, as described above. `groups_claim`,
-`service_audience` and `device_client_id` stay config-only: a wrong value would stop every sign-in.
+An Owner can change these under **Settings** without a restart, and each save is written to the audit log:
 
-## Using roles instead of groups
+- **Roles**: which group gets which role, and what a role gives. Roles **add to** the config lists above and never remove
+  what those give, so the config (above all `owner_subjects`) stays a way back in if a change locks people out. Console
+  access is worked out again at each person's next sign-in.
+- **Single sign-on**: service clients, which add to `auth.service_clients`, and the connection itself (issuer, client,
+  audience, groups claim), where a saved value replaces the config file's. See `sso-setup.md`.
+
+## Using Keycloak roles instead of groups
 
 `groups_claim` may be a dotted path into the token. Set it to `realm_access.roles` to use realm roles (for example roles
 granted to a Keycloak group), or `resource_access.<client>.roles` for client roles. The values then play the part of
-"groups" everywhere: `admin_groups`, `payload_groups` and the names mapped to roles are role names. No extra mapper is needed; the
+"groups" everywhere: `owner_groups`, `admin_groups`, `payload_groups` and the names mapped to queen's roles are then Keycloak role names. No extra mapper is needed; the
 standard `roles` client scope puts `realm_access` in the token.
 
 ## Verified e-mail addresses

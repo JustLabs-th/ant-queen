@@ -26,6 +26,9 @@ test("Playground, inspector, timing, replay and analytics", async ({ page, reque
     await expect(page.locator(".playground-output .message-text")).toContainText("Hello OpenAI");
     await expect(page.locator(".playground-output .pill")).toHaveText("Completed");
     await expect(page.locator(".usage-note")).toContainText("reported");
+    await expect(page.locator(".playground-output .playground-route")).toContainText(
+      "openai / mock-openai",
+    );
     await page.getByText("cURL command", { exact: true }).click();
     const curl = await page.locator(".curl-example pre").innerText();
     expect(curl).toContain("$GATEWAY_API_KEY");
@@ -140,5 +143,88 @@ test("Inspector shows function arguments, tool results, and nonstream conversati
     await request
       .delete(`/admin/api/keys/${key.id}`, { headers: { "X-Gateway-Admin": "1" } })
       .catch(() => {});
+  }
+});
+
+test("compare two models without silently sending a second request", async ({ page, request }) => {
+  const headers = { "X-Gateway-Admin": "1" };
+  const res = await request.post("/admin/api/keys", {
+    headers,
+    data: { name: "compare", allowed_models: ["fast", "quality"], rpm: 20, concurrency: 2 },
+  });
+  const { key, token } = await res.json();
+  try {
+    await page.goto("/admin?view=playground");
+    await page.getByLabel("Gateway API key", { exact: true }).fill(token);
+    await page.getByLabel("User message").fill("Hello");
+    const run = page.getByRole("button", { name: "Run request" });
+    await run.click();
+    await page.getByRole("button", { name: "Pin for comparison" }).click();
+    await page.getByLabel("Model alias").selectOption("quality");
+    await expect(page.getByLabel("Pinned result")).toContainText("Hello OpenAI");
+    await run.click();
+    await expect(page.locator(".playground-output")).toContainText("Hello Claude");
+    await expect(page.getByLabel("Pinned result")).toContainText("Hello OpenAI");
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBeTruthy();
+  } finally {
+    await request.delete("/admin/api/keys/" + key.id, { headers });
+  }
+});
+
+test("budget checks and in-place pricing recovery preserve the prompt and key", async ({
+  page,
+  request,
+}) => {
+  const headers = { "X-Gateway-Admin": "1" };
+  const alias = "legacy-" + Date.now();
+  const path = "/admin/api/models/" + alias;
+  const model = {
+    provider: "openai",
+    model: "mock-openai",
+    max_input_tokens: 10000,
+    max_output_tokens: 1000,
+    input_usd_per_million: 0,
+    output_usd_per_million: 0,
+  };
+  expect((await request.put(path, { headers, data: model })).ok()).toBeTruthy();
+  const res = await request.post("/admin/api/keys", {
+    headers,
+    data: {
+      name: alias,
+      allowed_models: [alias],
+      rpm: 20,
+      concurrency: 2,
+      monthly_budget_microusd: 5000000,
+    },
+  });
+  const { key, token } = await res.json();
+  try {
+    await page.goto("/admin?view=playground");
+    const input = page.getByLabel("Gateway API key", { exact: true });
+    await input.fill(token);
+    await page.getByLabel("Model alias").selectOption(alias);
+    const prompt = page.getByLabel("User message");
+    await prompt.fill("original");
+    await page.getByRole("button", { name: "Check access" }).click();
+    const run = page.getByRole("button", { name: "Run request" });
+    await expect(page.getByRole("button", { name: "Fix pricing" })).toBeVisible();
+    await expect(run).toBeDisabled();
+    await page.getByRole("button", { name: "Fix pricing" }).click();
+    await page
+      .getByRole("dialog")
+      .getByLabel(/Free model/)
+      .check();
+    await page.getByRole("button", { name: "Save pricing" }).click();
+    await expect(run).toBeEnabled();
+    await expect(input).toHaveValue(token);
+    await expect(prompt).toHaveValue("original");
+    await run.click();
+    await expect(page.locator(".playground-output")).toContainText("Hello OpenAI");
+  } finally {
+    await request.delete("/admin/api/keys/" + key.id, { headers });
+    await request.delete(path, { headers });
   }
 });

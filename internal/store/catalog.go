@@ -57,7 +57,8 @@ func (s *Store) SetModel(ctx context.Context, name string, m config.Model) error
 // answers.
 func (s *Store) DeleteModel(ctx context.Context, name string) error {
 	var used bool
-	if e := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM policies WHERE $1 = ANY(allowed_models))`, name).Scan(&used); e != nil {
+	if e := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM policies WHERE $1 = ANY(allowed_models))
+		OR EXISTS(SELECT 1 FROM model_aliases, jsonb_array_elements(config->'fallbacks') f WHERE f->>'alias'=$1)`, name).Scan(&used); e != nil {
 		return e
 	}
 	if used {

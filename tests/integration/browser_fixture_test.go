@@ -22,7 +22,23 @@ func TestBrowserFixture(t *testing.T) {
 	if stop == "" {
 		t.Skip("browser fixture is opt-in")
 	}
-	f := newFixture(t, func(c *config.Config) { c.PublicURL = "http://127.0.0.1:18080"; c.WebURL = "http://127.0.0.1:13000" })
+	empty := os.Getenv("QUEEN_EMPTY_CATALOG") == "1"
+	f := newFixture(t, func(c *config.Config) {
+		c.PublicURL = "http://127.0.0.1:18080"
+		c.WebURL = "http://127.0.0.1:13000"
+		if empty {
+			c.Models = map[string]config.Model{}
+			c.Providers = map[string]config.Provider{}
+		}
+	})
+	if empty {
+		if err := f.rt.Store.Revoke(t.Context(), f.key.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.rt.Store.RemoveKey(t.Context(), f.key.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.server.Close()
 	listener, e := net.Listen("tcp", "127.0.0.1:18080")
 	if e != nil {

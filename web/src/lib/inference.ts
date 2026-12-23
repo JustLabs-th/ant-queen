@@ -151,11 +151,14 @@ export async function consumeCompletion(
   if (!response.ok) {
     const text = await response.text();
     const parsed = parseJSON(text);
-    throw new Error(
+    const error = new Error(
       object(parsed) && object(parsed.error) && typeof parsed.error.message === "string"
         ? parsed.error.message
         : `HTTP ${response.status}: ${text.slice(0, 300)}`,
     );
+    if (object(parsed) && object(parsed.error) && typeof parsed.error.code === "string")
+      error.name = parsed.error.code;
+    throw error;
   }
   let state = emptyCompletion();
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {

@@ -159,8 +159,19 @@ func (s *Stream) Chunk(data []byte) []Event {
 	return out
 }
 
-// Finish closes what is open and completes the response. It is called at `[DONE]`, or when the chat stream ends
-// without one.
+// Interrupt is used when the transport ended without a terminal event.
+func (s *Stream) Interrupt() []Event {
+	if s.done {
+		return nil
+	}
+	s.done = true
+	return []Event{event("response.failed", map[string]any{"response": map[string]any{
+		"id": s.id, "status": "failed",
+		"error": map[string]string{"code": "response_interrupted", "message": "Upstream stream ended before completion."},
+	}})}
+}
+
+// Finish closes the response at `[DONE]`.
 func (s *Stream) Finish() []Event {
 	if s.done {
 		return nil

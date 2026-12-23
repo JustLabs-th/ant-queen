@@ -63,15 +63,7 @@ func (f *Files) Put(ctx context.Context, k string, b []byte) error {
 	if e = tmp.Close(); e != nil {
 		return e
 	}
-	if e = os.Rename(tmp.Name(), p); e != nil {
-		return e
-	}
-	d, e := os.Open(f.Dir)
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	return d.Sync()
+	return publishArchive(tmp.Name(), p)
 }
 func (f *Files) Ready(context.Context) error {
 	info, e := os.Stat(f.Dir)

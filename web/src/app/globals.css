@@ -2664,6 +2664,33 @@ dialog.modal::backdrop {
 }
 
 /* Playground */
+.playground-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.playground-access small {
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
+}
+.playground-route {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.playground-route ol {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  line-height: 1.7;
+}
+.playground-route small {
+  display: block;
+  margin-top: 6px;
+}
+
 .playground {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -3006,4 +3033,93 @@ dialog.modal::backdrop {
   margin-top: 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+
+.change-impact {
+  padding: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  max-height: 38vh;
+  overflow-y: auto;
+}
+.change-impact dl,
+.change-impact p {
+  margin: 8px 0 0;
+}
+.change-impact dl > div {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.change-impact dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.change-impact dd {
+  margin: 0;
+}
+
+.first-steps {
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.first-steps ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 0;
+  margin: 14px 0;
+  list-style: none;
+}
+.first-steps li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.first-steps li[aria-current] {
+  color: inherit;
+  font-weight: 600;
+}
+.first-steps li span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+}
+.setup-details {
+  padding: 10px 0;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+}
+.setup-details > summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.setup-details[open] > summary {
+  margin-bottom: 12px;
+}
+.playground-fields > label.stream-toggle {
+  flex-direction: row;
+  align-items: center;
+}
+.playground-fields > label.stream-toggle input {
+  width: 16px;
+  flex: none;
+}
+.playground-output {
+  scroll-margin-top: 110px;
+}
+@media (max-width: 760px) {
+  .first-steps ol {
+    flex-direction: column;
+  }
+  .playground-fields {
+    gap: 10px;
+  }
 }

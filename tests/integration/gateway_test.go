@@ -32,7 +32,7 @@ import (
 )
 
 type fixture struct {
-	t      *testing.T
+	t      testing.TB
 	rt     *app.Runtime
 	c      config.Config
 	server *httptest.Server
@@ -52,7 +52,7 @@ type fixture struct {
 	jobs *jobs.Runner
 }
 
-func newFixture(t *testing.T, adjust func(*config.Config)) *fixture {
+func newFixture(t testing.TB, adjust func(*config.Config)) *fixture {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -176,6 +176,10 @@ func (f *fixture) upstream(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
+		if f.mode.Load().(string) == "burst" {
+			_, _ = io.WriteString(w, burstStream)
+			return
+		}
 		_, _ = io.WriteString(w, "data: {\"id\":\"chat_test\",\"model\":\"mock-openai\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello OpenAI\"}}]}\n\n")
 		w.(http.Flusher).Flush()
 		if f.mode.Load().(string) == "cancel" {
@@ -396,6 +400,35 @@ func TestAtomicBudgetAndSettlement(t *testing.T) {
 		t.Fatal("budget race", admitted.Load())
 	}
 }
+func TestCrossProviderFallback(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		f := newFixture(t, func(c *config.Config) {
+			m := c.Models["fast"]
+			m.Fallbacks = []config.Fallback{{Alias: "quality", Provider: "anthropic"}}
+			c.Models["fast"] = m
+			q := c.Models["quality"]
+			q.InputUSDPerMillion = 4
+			c.Models["quality"] = q
+		})
+		f.mode.Store("retry")
+		status, b, h := f.call("POST", "/v1/chat/completions", f.token, chat("fast", stream), false)
+		if status != 200 || !strings.Contains(string(b), "Hello Claude") || !strings.Contains(string(b), `"model":"fast"`) {
+			t.Fatalf("%d %s", status, b)
+		}
+		r := f.waitRequest(h.Get("X-Request-ID"), "completed")
+		// Primary 503 reserves 10000 + 100*2, then Claude reports 8*4 + 3*2.
+		if r.Cost != 10238 {
+			t.Fatalf("unexpected fallback cost %d", r.Cost)
+		}
+		if err := f.rt.Store.DeleteModel(t.Context(), "quality"); err != store.ErrInUse {
+			t.Fatalf("expected fallback deletion to be blocked, got %v", err)
+		}
+		if f.calls.Load() != 2 || r.Provider != "anthropic" || r.UsageStatus != "partially_estimated" {
+			t.Fatalf("fallback not recorded %+v", r)
+		}
+	}
+}
+
 func TestRetryIncompleteAndCancellation(t *testing.T) {
 	t.Run("retry", func(t *testing.T) {
 		f := newFixture(t, func(c *config.Config) { c.MaxRetries = 1 })

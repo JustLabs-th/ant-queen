@@ -58,11 +58,13 @@ func authFailure(e error) (int, string, string) {
 }
 
 type Gateway struct {
-	Tokens TokenKeys
-	TTFT   prometheus.Histogram
-	Config config.Config
-	Store  *store.Store
-	Quota  *quota.Limiter
+	Tokens       TokenKeys
+	TTFT         prometheus.Histogram
+	firstContent prometheus.Histogram
+	captureBatch prometheus.Histogram
+	Config       config.Config
+	Store        *store.Store
+	Quota        *quota.Limiter
 	// Sessions resolves worker session tokens; nil without the worker link.
 	Sessions SessionKeys
 	// Connector (MCP) state: the cached tool lists and the SSRF-checked HTTP client.
@@ -90,7 +92,9 @@ func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Regi
 	g.Requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "gateway_requests_total", Help: "Inference requests by outcome."}, []string{"state"})
 	g.Latency = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_request_duration_seconds", Help: "Total inference request duration.", Buckets: []float64{.1, .5, 1, 5, 15, 60, 180, 600}})
 	g.TTFT = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_time_to_first_write_seconds", Help: "Time to first successful streamed write (includes role/metadata events).", Buckets: []float64{.1, .5, 1, 2, 5, 15, 60}})
-	reg.MustRegister(g.Requests, g.Latency, g.TTFT)
+	g.firstContent = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_time_to_first_output_seconds", Help: "Time to first flushed chat content or tool delta, excluding metadata.", Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 2, 5, 15, 60}})
+	g.captureBatch = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_stream_capture_frames", Help: "Upstream frames per successful stream capture statement.", Buckets: []float64{1, 2, 4, 8, maxBatchFrames}})
+	reg.MustRegister(g.Requests, g.Latency, g.TTFT, g.firstContent, g.captureBatch)
 	return g
 }
 
@@ -160,6 +164,9 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 					// gateway instead of repeating the numbers in their own settings.
 					m := models[n]
 					entry := map[string]any{"id": n, "object": "model", "owned_by": "gateway", "context_window": m.MaxInputTokens, "max_output_tokens": m.MaxOutputTokens}
+					if k.Budget > 0 && !m.PricingReady() {
+						entry["pricing_required"] = true
+					}
 					// Capabilities and client defaults, only when the alias states them.
 					for k, v := range map[string]*bool{"images": m.Images, "pdf": m.PDF, "thinking": m.Thinking} {
 						if v != nil {
@@ -289,7 +296,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	if keyErr != nil {
 		kept = nil
 	}
-	if e := g.Store.Start(ctx, record, kept, g.Config.Capture.RetentionDays); e != nil {
+	if e := g.Store.StartRecording(ctx, &record, kept, g.Config.Capture.RetentionDays); e != nil {
 		writeError(w, 503, "capture_unavailable", "Request logging is unavailable")
 		return
 	}
@@ -303,11 +310,14 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		g.Requests.WithLabelValues(record.State).Inc()
 		g.Latency.Observe(time.Since(started).Seconds())
 	}()
+	capture := func(attempt, stage string, payload []byte) error {
+		return g.Store.CaptureEvents(ctx, rid, attempt, record.Encrypted, store.CaptureEvent{Stage: stage, Payload: payload})
+	}
 	fail := func(status int, code, message string) {
 		record.Status = status
 		record.Error = code
 		b := errorBody(code, message)
-		if e := g.Store.Capture(ctx, rid, "", "client_response", b); e != nil {
+		if e := capture("", "client_response", b); e != nil {
 			record.State = "capture_failed"
 			writeError(w, 503, "capture_unavailable", "Response logging is unavailable")
 			return
@@ -317,7 +327,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(b)
 	}
 	meta, _ := json.Marshal(map[string]string{"method": r.Method, "path": r.URL.Path})
-	if e := g.Store.Capture(ctx, rid, "", "client_request_metadata", meta); e != nil {
+	if e := capture("", "client_request_metadata", meta); e != nil {
 		record.State = "capture_failed"
 		record.Status = 503
 		writeError(w, 503, "capture_unavailable", "Request logging is unavailable")
@@ -385,11 +395,15 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	unit := Cost(model, model.MaxInputTokens, request.MaxTokens)
-	if k.Budget > 0 && unit == 0 {
+	if k.Budget > 0 && !model.PricingReady() {
 		fail(400, "pricing_required", "Configure model pricing before using a budget-limited key")
 		return
 	}
-	reserve := unit * int64(g.Config.MaxRetries+1)
+	routes := g.planRoutes(ctx, request, k, route{model, p, body, unit})
+	var reserve int64
+	for _, target := range routes {
+		reserve += target.unit
+	}
 	if e = g.Store.Reserve(ctx, rid, k.ID, reserve); e != nil {
 		if errors.Is(e, store.ErrBudget) {
 			fail(402, "budget_exceeded", "Monthly budget cannot cover request reservation")
@@ -403,13 +417,28 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	var resp *http.Response
 	var aid string
 	uncertainCost := int64(0)
-	for attempt := 0; attempt <= g.Config.MaxRetries; attempt++ {
+	// Early failures after creating an attempt must not leave it running.
+	var pending bool
+	var upstreamStatus int
+	defer func() {
+		if pending {
+			finalCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if err := g.Store.FinishAttempt(finalCtx, aid, record.State, upstreamStatus); err != nil {
+				slog.Error("attempt finalization failed", "request_id", rid)
+			}
+		}
+	}()
+	for attempt, target := range routes {
+		model, p, body, unit = target.model, target.provider, target.body, target.unit
+		record.Provider = model.Provider
 		aid, e = g.Store.Attempt(ctx, rid, model.Provider, model.Model, attempt+1)
 		if e != nil {
 			fail(503, "capture_unavailable", "Attempt logging is unavailable")
 			return
 		}
-		if e = g.Store.Capture(ctx, rid, aid, "upstream_request", body); e != nil {
+		pending, upstreamStatus = true, 0
+		if e = capture(aid, "upstream_request", body); e != nil {
 			fail(503, "capture_unavailable", "Attempt logging is unavailable")
 			return
 		}
@@ -433,13 +462,14 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		resp, e = g.Client.Do(req)
 		if e != nil {
 			attemptCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = g.Store.FinishAttempt(attemptCtx, aid, "transport_error", 0)
+			pending = g.Store.FinishAttempt(attemptCtx, aid, "transport_error", 0) != nil
 			stop()
 			fail(502, "upstream_unavailable", "Provider request failed")
 			return
 		}
+		upstreamStatus = resp.StatusCode
 		meta, _ := json.Marshal(map[string]any{"status": resp.StatusCode, "content_type": resp.Header.Get("Content-Type"), "request_id": resp.Header.Get("X-Request-ID")})
-		if e = g.Store.Capture(ctx, rid, aid, "upstream_response_metadata", meta); e != nil {
+		if e = capture(aid, "upstream_response_metadata", meta); e != nil {
 			resp.Body.Close()
 			fail(503, "capture_unavailable", "Response logging is unavailable")
 			return
@@ -449,7 +479,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		// Bound and capture provider errors without forwarding their body to the caller.
-		n, copyErr := io.Copy(&captureWriter{ctx: ctx, g: g, rid: rid, aid: aid, stage: "upstream_response"}, io.LimitReader(resp.Body, 32<<20+1))
+		n, copyErr := io.Copy(&captureWriter{capture: capture, aid: aid}, io.LimitReader(resp.Body, 32<<20+1))
 		e = copyErr
 		if e == nil && n > 32<<20 {
 			e = errors.New("upstream error body exceeds limit")
@@ -457,7 +487,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		resp.Body.Close()
 		if e != nil {
 			attemptCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = g.Store.FinishAttempt(attemptCtx, aid, "capture_or_read_failed", resp.StatusCode)
+			pending = g.Store.FinishAttempt(attemptCtx, aid, "capture_or_read_failed", resp.StatusCode) != nil
 			stop()
 			fail(502, "upstream_read_failed", "Provider response could not be captured")
 			return
@@ -466,10 +496,11 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			fail(503, "capture_unavailable", "Attempt finalization is unavailable")
 			return
 		}
+		pending = false
 		if resp.StatusCode >= 500 {
 			uncertainCost += unit
 		}
-		if !retryable || attempt == g.Config.MaxRetries {
+		if !retryable || attempt == len(routes)-1 {
 			record.Cost = uncertainCost
 			record.UsageStatus = "provider_rejected"
 			if uncertainCost > 0 {
@@ -493,15 +524,10 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			fail(502, "invalid_upstream_response", "Provider did not return an event stream")
 			return
 		}
-		encrypted, modeErr := g.Store.CaptureMode(ctx, rid)
-		if modeErr != nil {
-			fail(503, "capture_unavailable", "Response logging is unavailable")
-			return
-		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Accel-Buffering", "no")
-		record.Status = 200
 		firstWrite := true
+		aliasJSON, _ := json.Marshal(request.Model)
 		converter := provider.AnthropicStream{Model: request.Model, IncludeUsage: request.StreamOptions != nil && request.StreamOptions.IncludeUsage}
 		// convert turns one upstream frame into what the client is sent (nothing for some frames), noting usage
 		// and the end of the stream on the way.
@@ -530,13 +556,15 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			if _, ok := v["error"]; ok {
 				return nil, errors.New("upstream SSE error")
 			}
-			if parsed := provider.ParseUsage(data, "openai"); parsed.Known {
-				u = parsed
+			if _, ok := v["usage"]; ok {
+				if parsed := provider.ParseUsage(data, "openai"); parsed.Known {
+					u = parsed
+				}
 			}
 			if _, ok := v["model"]; !ok {
 				return frame, nil
 			}
-			v["model"], _ = json.Marshal(request.Model)
+			v["model"] = aliasJSON
 			normalized, err := json.Marshal(v)
 			if err != nil {
 				return nil, err
@@ -544,33 +572,36 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			return append(append([]byte("data: "), normalized...), []byte("\n\n")...), nil
 		}
 		streamReader := &io.LimitedReader{R: resp.Body, N: 32<<20 + 1}
-		e = provider.ReadSSE(streamReader, func(frame []byte) error {
-			out, convertErr := convert(frame)
-			// The frame and what the client is sent are kept together, in one round trip, before the client
-			// sees anything; a frame that cannot be converted is still kept.
-			events := []store.CaptureEvent{{Stage: "upstream_response_event", Payload: frame}}
-			if convertErr == nil && len(out) > 0 {
-				events = append(events, store.CaptureEvent{Stage: "client_response_event", Payload: out})
+		rc := http.NewResponseController(w)
+		e = captureStream(streamReader, convert, func(events []store.CaptureEvent, frames int) error {
+			if err := g.Store.CaptureEvents(ctx, rid, aid, record.Encrypted, events...); err != nil {
+				return err
 			}
-			if e := g.Store.CaptureEvents(ctx, rid, aid, encrypted, events...); e != nil {
-				return e
+			g.captureBatch.Observe(float64(frames))
+			return nil
+		}, func(out []byte) error {
+			_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			record.Status = http.StatusOK
+			n, err := w.Write(out)
+			if err != nil {
+				return err
 			}
-			if convertErr != nil || len(out) == 0 {
-				return convertErr
-			}
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
-			if _, e := w.Write(out); e != nil {
-				return e
-			}
-			if record.FirstOutputAt == nil && provider.HasOutput(provider.SSEData(out)) {
-				now := time.Now()
-				record.FirstOutputAt = &now
+			if n != len(out) {
+				return io.ErrShortWrite
 			}
 			if firstWrite {
 				g.TTFT.Observe(time.Since(started).Seconds())
 				firstWrite = false
 			}
-			return http.NewResponseController(w).Flush()
+			if err := rc.Flush(); err != nil {
+				return err
+			}
+			if record.FirstOutputAt == nil && provider.HasOutput(provider.SSEData(out)) {
+				now := time.Now()
+				record.FirstOutputAt = &now
+				g.firstContent.Observe(now.Sub(started).Seconds())
+			}
+			return nil
 		})
 		if e == nil && streamReader.N == 0 {
 			e = errors.New("upstream stream exceeds 32 MiB limit")
@@ -581,7 +612,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var b []byte
 		// Journal the raw upstream in chunks before assembling the bounded compatibility response.
-		b, e = io.ReadAll(io.LimitReader(io.TeeReader(resp.Body, &captureWriter{ctx: ctx, g: g, rid: rid, aid: aid, stage: "upstream_response"}), 32<<20+1))
+		b, e = io.ReadAll(io.LimitReader(io.TeeReader(resp.Body, &captureWriter{capture: capture, aid: aid}), 32<<20+1))
 		if e == nil && len(b) > 32<<20 {
 			e = errors.New("upstream response exceeds 32 MiB limit")
 		}
@@ -600,7 +631,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if e == nil {
-			e = g.Store.Capture(ctx, rid, aid, "client_response", b)
+			e = capture(aid, "client_response", b)
 		}
 		if e == nil {
 			record.Status = 200
@@ -612,7 +643,13 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		record.State = "incomplete"
 		record.Error = "response_interrupted"
 		record.UsageStatus = "unknown"
-		if !request.Stream && record.Status == 0 {
+		if errors.Is(e, errCaptureStream) {
+			record.Error = "capture_unavailable"
+			if record.Status == 0 {
+				record.Status = http.StatusServiceUnavailable
+				writeError(w, record.Status, record.Error, "Stream logging is unavailable")
+			}
+		} else if record.Status == 0 {
 			fail(502, "response_interrupted", "Provider response could not be completed")
 		}
 	} else {
@@ -627,21 +664,15 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	finishCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-	defer stop()
-	if err := g.Store.FinishAttempt(finishCtx, aid, record.State, resp.StatusCode); err != nil {
-		slog.Error("attempt finalization failed", "request_id", rid)
-	}
 }
 
 type captureWriter struct {
-	ctx             context.Context
-	g               *Gateway
-	rid, aid, stage string
+	capture func(string, string, []byte) error
+	aid     string
 }
 
 func (w *captureWriter) Write(b []byte) (int, error) {
-	if e := w.g.Store.Capture(w.ctx, w.rid, w.aid, w.stage, b); e != nil {
+	if e := w.capture(w.aid, "upstream_response", b); e != nil {
 		return 0, e
 	}
 	return len(b), nil

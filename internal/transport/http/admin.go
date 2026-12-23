@@ -68,6 +68,7 @@ func (a *Admin) Keys(w http.ResponseWriter, r *http.Request) {
 }
 func (a *Admin) CreateKey(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		PolicyName  string   `json:"policy_name"`
 		Name        string   `json:"name"`
 		Models      []string `json:"allowed_models"`
 		RPM         int      `json:"rpm"`
@@ -77,7 +78,11 @@ func (a *Admin) CreateKey(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Name == "" || len(in.Name) > 120 || len(in.Models) == 0 || in.RPM < 1 || in.RPM > 100000 || in.Concurrency < 1 || in.Concurrency > 10000 || in.Budget < 0 {
+	if in.PolicyName != "" && (in.Models != nil || in.RPM != 0 || in.Concurrency != 0 || in.Budget != 0) {
+		http.Error(w, "Choose a policy or custom limits, not both.", 400)
+		return
+	}
+	if in.Name == "" || len(in.Name) > 120 || (in.PolicyName == "" && (len(in.Models) == 0 || in.RPM < 1 || in.RPM > 100000 || in.Concurrency < 1 || in.Concurrency > 10000 || in.Budget < 0)) {
 		http.Error(w, "invalid key settings", 400)
 		return
 	}
@@ -95,7 +100,11 @@ func (a *Admin) CreateKey(w http.ResponseWriter, r *http.Request) {
 	if !a.audit(w, r, "key.create_attempt", in.Name) {
 		return
 	}
-	k, token, e := a.Store.CreateKey(r.Context(), store.Key{Name: in.Name, Models: in.Models, RPM: in.RPM, Concurrency: in.Concurrency, Budget: in.Budget, Owner: owner})
+	k, token, e := a.Store.CreateKey(r.Context(), store.Key{PolicyName: in.PolicyName, Name: in.Name, Models: in.Models, RPM: in.RPM, Concurrency: in.Concurrency, Budget: in.Budget, Owner: owner})
+	if errors.Is(e, store.ErrNoPolicy) {
+		http.Error(w, "Policy no longer exists. Refresh and choose another.", 409)
+		return
+	}
 	if e != nil {
 		http.Error(w, "key creation failed", 503)
 		return
@@ -118,29 +127,8 @@ func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	in.Name = strings.TrimPrefix(strings.TrimSpace(in.Name), "/")
-	if in.Name == "" || len(in.Name) > 200 || len(in.Models) == 0 || in.RPM < 1 || in.RPM > 100000 || in.Concurrency < 1 || in.Concurrency > 10000 || in.Budget < 0 {
-		http.Error(w, "invalid policy settings", 400)
+	if !a.validatePolicy(w, r, &in) {
 		return
-	}
-	for _, m := range in.Models {
-		if _, e := a.Store.Model(r.Context(), m); e != nil {
-			http.Error(w, "unknown model alias", 400)
-			return
-		}
-	}
-	if len(in.Connectors) > 100 {
-		http.Error(w, "too many connectors", 400)
-		return
-	}
-	for _, c := range in.Connectors {
-		if slices.Contains(gateway.BuiltinConnectors, c) {
-			continue // provided by the gateway itself; it works once the configuration enables it
-		}
-		if _, e := a.Store.Connector(r.Context(), c); e != nil {
-			http.Error(w, "unknown connector", 400)
-			return
-		}
 	}
 	if !a.audit(w, r, "policy.put", in.Name) {
 		return
@@ -151,6 +139,66 @@ func (a *Admin) PutPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, in)
 }
+
+func (a *Admin) validatePolicy(w http.ResponseWriter, r *http.Request, in *store.Policy) bool {
+	in.Name = strings.TrimPrefix(strings.TrimSpace(in.Name), "/")
+	if in.Name == "" || len(in.Name) > 200 || len(in.Models) == 0 || in.RPM < 1 || in.RPM > 100000 || in.Concurrency < 1 || in.Concurrency > 10000 || in.Budget < 0 {
+		http.Error(w, "invalid policy settings", 400)
+		return false
+	}
+	for _, m := range in.Models {
+		if _, e := a.Store.Model(r.Context(), m); e != nil {
+			http.Error(w, "unknown model alias", 400)
+			return false
+		}
+	}
+	if len(in.Connectors) > 100 {
+		http.Error(w, "too many connectors", 400)
+		return false
+	}
+	for _, c := range in.Connectors {
+		if slices.Contains(gateway.BuiltinConnectors, c) {
+			continue // provided by the gateway itself; it works once the configuration enables it
+		}
+		if _, e := a.Store.Connector(r.Context(), c); e != nil {
+			http.Error(w, "unknown connector", 400)
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Admin) PreviewPolicy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Draft store.Policy `json:"draft"`
+		Include []string `json:"include"`
+	}
+	if !decode(w, r, &in) || !a.validatePolicy(w, r, &in.Draft) {
+		return
+	}
+	all, err := a.Store.Policies(r.Context())
+	if err != nil {
+		http.Error(w, "Policies unavailable.", 503)
+		return
+	}
+	sources := []store.Policy{in.Draft}
+	for _, p := range all {
+		if p.Name != in.Draft.Name && slices.Contains(in.Include, p.Name) {
+			sources = append(sources, p)
+		}
+	}
+	if len(sources) != len(in.Include)+1 {
+		http.Error(w, "Policy selection changed. Refresh and try again.", 409)
+		return
+	}
+	effective, err := store.MergePolicies(sources)
+	if err != nil {
+		http.Error(w, "Could not combine policies.", 400)
+		return
+	}
+	respond(w, map[string]any{"effective": effective, "sources": sources})
+}
+
 func (a *Admin) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Query().Get("name"), "/")
 	if name == "" {
@@ -161,6 +209,8 @@ func (a *Admin) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch e := a.Store.DeletePolicy(r.Context(), name); {
+	case errors.Is(e, store.ErrInUse):
+		http.Error(w, "This policy is linked to active API keys. Replace and revoke those keys first.", 409)
 	case errors.Is(e, store.ErrNotFound):
 		http.NotFound(w, r)
 	case e != nil:
@@ -492,6 +542,13 @@ func (a *Admin) PutModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid model configuration", 400)
 		return
 	}
+	for _, f := range m.Fallbacks {
+		target, err := a.Store.Model(r.Context(), f.Alias)
+		if err != nil || target.Provider != f.Provider {
+			http.Error(w, "Fallback unavailable or provider changed. Refresh and select it again.", 409)
+			return
+		}
+	}
 	if !a.audit(w, r, "model.update_attempt", name) {
 		return
 	}
@@ -516,7 +573,7 @@ func (a *Admin) DeleteModel(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(e, store.ErrNotFound):
 		http.NotFound(w, r)
 	case errors.Is(e, store.ErrInUse):
-		http.Error(w, "a policy still lists this alias; remove it from the policy first", 409)
+		http.Error(w, "Remove this alias from policies and fallback lists before deleting it.", 409)
 	case e != nil:
 		http.Error(w, "model delete failed", 503)
 	default:

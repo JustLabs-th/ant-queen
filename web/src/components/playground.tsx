@@ -17,6 +17,7 @@ function withText(content: ChatMessage["content"], text: string): ChatMessage["c
   if (!Array.isArray(content)) return text;
   return [{ type: "text", text }, ...content.filter((p) => p.type !== "text")];
 }
+import { PricingWarning } from "./pricing";
 import { Conversation } from "./conversation";
 import { StatusPill } from "./ui";
 function initialRequest(catalog: Catalog): ChatRequest {
@@ -33,15 +34,94 @@ function initialRequest(catalog: Catalog): ChatRequest {
 }
 export function PlaygroundPanel({
   catalog,
+  initialToken,
+  onUpdated,
   draft,
   onInspect,
 }: {
   catalog: Catalog;
+  initialToken: string;
+  onUpdated?: () => void;
   draft: PlaygroundDraft | null;
   onInspect: (id: string) => void;
 }) {
   const [body, setBody] = useState<ChatRequest>(() => draft?.body ?? initialRequest(catalog));
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(initialToken);
+  const [unpriced, setUnpriced] = useState<string[]>([]);
+  const pricePanel = useRef<HTMLDivElement>(null);
+  const outputPanel = useRef<HTMLElement>(null);
+  function revealResult() {
+    if (window.matchMedia("(max-width: 760px)").matches)
+      outputPanel.current?.scrollIntoView({ block: "start" });
+  }
+  const [allowed, setAllowed] = useState<string[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [accessError, setAccessError] = useState("");
+  const accessController = useRef<AbortController | null>(null);
+  const selected = catalog.models[body.model];
+  const needsPricing = unpriced.includes(body.model);
+  const blocked = allowed !== null && !allowed.includes(body.model);
+  const choices = allowed ?? Object.keys(catalog.models);
+
+  function selectModel(model: string) {
+    const m = catalog.models[model];
+    patch({
+      model,
+      max_tokens: Math.min(body.max_tokens ?? 256, m?.max_output_tokens ?? 1000000),
+      temperature: Math.min(
+        body.temperature ?? 0.7,
+        catalog.providers[m?.provider]?.type === "anthropic" ? 1 : 2,
+      ),
+    });
+  }
+
+  async function checkAccess() {
+    const c = new AbortController();
+    accessController.current = c;
+    setChecking(true);
+    setAccessError("");
+    setAllowed(null);
+    try {
+      const response = await fetch("/v1/models", {
+        headers: { Authorization: "Bearer " + token.trim() },
+        signal: c.signal,
+        cache: "no-store",
+        redirect: "error",
+      });
+      if (!response.ok) {
+        if ([401, 403].includes(response.status)) setAllowed([]);
+        setAccessError(
+          [401, 403].includes(response.status)
+            ? "Key rejected. Check that it is active and copied in full."
+            : "Unable to list models (HTTP " + response.status + "). Try again.",
+        );
+        return;
+      }
+      const { data } = (await response.json()) as {
+        data: { id: string; pricing_required?: boolean }[];
+      };
+      setUnpriced(data.filter((m) => m.pricing_required).map((m) => m.id));
+      const names = data.map((m) => m.id);
+      setAllowed(names);
+      // Never silently reroute a replay or a prepared prompt.
+      if (names.length && !names.includes(body.model) && !draft && !user && !json)
+        selectModel(names[0]);
+    } catch {
+      if (!c.signal.aborted)
+        setAccessError("Could not check access. Verify the gateway connection.");
+    } finally {
+      if (!c.signal.aborted) setChecking(false);
+    }
+  }
+  const [sent, setSent] = useState<ChatRequest | null>(null);
+  const [pinned, setPinned] = useState<{
+    request: ChatRequest;
+    answer: ChatMessage;
+    elapsed: number | null;
+    first: number | null;
+    id: string;
+    detail: RequestDetail | null;
+  } | null>(null);
   const [result, setResult] = useState<Completion>(emptyCompletion);
   const [status, setStatus] = useState<"idle" | "running" | "completed" | "error" | "cancelled">(
     "idle",
@@ -60,6 +140,7 @@ export function PlaygroundPanel({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      accessController.current?.abort();
       controller.current?.abort();
       settlementController.current?.abort();
     };
@@ -103,6 +184,7 @@ export function PlaygroundPanel({
         const v = await api<RequestDetail>(`/requests/${id}`, { signal: c.signal });
         if (c.signal.aborted) return;
         setRecord(v);
+        setPinned((previous) => (previous?.id === id ? { ...previous, detail: v } : previous));
         if (v.request.finished_at) return;
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, 200);
@@ -127,7 +209,7 @@ export function PlaygroundPanel({
   }
   async function run(e: React.FormEvent) {
     e.preventDefault();
-    if (running) return;
+    if (running || checking || blocked || needsPricing || json) return;
     settlementController.current?.abort();
     setError("");
     setRecord(null);
@@ -144,6 +226,7 @@ export function PlaygroundPanel({
     try {
       const validated = chatRequest(JSON.stringify(body));
       if (!validated) throw new Error("Enter a valid model and conversation");
+      setSent(validated);
       const payload = {
         ...validated,
         ...(validated.stream ? { stream_options: { include_usage: true } } : {}),
@@ -162,6 +245,7 @@ export function PlaygroundPanel({
         setResult(v);
         if (!first && (v.content || v.tools.length)) {
           first = true;
+          revealResult();
           setFirstOutput(performance.now() - started);
         }
       });
@@ -174,7 +258,21 @@ export function PlaygroundPanel({
         );
       } else {
         setStatus("error");
-        setError(String(e));
+        const issue = e instanceof Error ? e : new Error(String(e));
+        const help: Record<string, string> = {
+          pricing_required: "Set model pricing above, then run again.",
+          model_not_allowed: "Check access and choose an alias available to this key.",
+          budget_exceeded:
+            "The remaining budget cannot cover the reservation. Reduce max output tokens or choose a lower-cost model.",
+          rate_limit: "Wait for other requests to finish or retry in a minute.",
+          provider_unconfigured: "Ask the provider owner to configure a credential in Providers.",
+          upstream_error:
+            "Check the actual route below and open the request to review the upstream response.",
+        };
+        if (issue.name === "pricing_required") setUnpriced((previous) => [...previous, body.model]);
+        setError(Object.hasOwn(help, issue.name) ? help[issue.name] : issue.message);
+        if (issue.name !== "pricing_required") revealResult();
+        else requestAnimationFrame(() => pricePanel.current?.scrollIntoView({ block: "center" }));
       }
     } finally {
       setDuration(performance.now() - started);
@@ -213,7 +311,7 @@ export function PlaygroundPanel({
           </div>
         ) : null}
         <form onSubmit={run}>
-          <fieldset disabled={running} className="playground-fields">
+          <fieldset disabled={running || checking} className="playground-fields">
             <label>
               Gateway API key
               <input
@@ -221,7 +319,12 @@ export function PlaygroundPanel({
                 aria-label="Gateway API key"
                 aria-describedby="playground-key-help"
                 value={token}
-                onChange={(e) => setToken(e.target.value)}
+                onChange={(e) => {
+                  setToken(e.target.value);
+                  setUnpriced([]);
+                  setAllowed(null);
+                  setAccessError("");
+                }}
                 placeholder="gw_live_…"
                 name="gateway-key"
                 spellCheck={false}
@@ -232,18 +335,35 @@ export function PlaygroundPanel({
                 Kept on this page only. It isn’t saved or included in the copied cURL command.
               </small>
             </label>
+            <div className="playground-access">
+              <button type="button" disabled={!token.trim()} onClick={checkAccess}>
+                {checking ? "Checking..." : allowed ? "Refresh access" : "Check access"}
+              </button>
+              <small role="status">
+                {accessError ||
+                  (allowed === null
+                    ? "Lists models without sending your message."
+                    : allowed.length === 0
+                      ? "No models available. Check the assigned policy."
+                      : (needsPricing ? "Pricing needed" : "Access verified") +
+                        " · " +
+                        allowed.length +
+                        " available · " +
+                        allowed.join(", "))}
+              </small>
+            </div>
             <div className="form-pair">
               <label>
                 Model alias
-                <select
-                  value={body.model}
-                  onChange={(e) => patch({ model: e.target.value })}
-                  required
-                >
-                  {!catalog.models[body.model] && body.model ? (
+                <select value={body.model} onChange={(e) => selectModel(e.target.value)} required>
+                  {blocked ? (
+                    <option disabled value={body.model}>
+                      {body.model} (no access)
+                    </option>
+                  ) : !choices.includes(body.model) && body.model ? (
                     <option value={body.model}>{body.model} (not in catalog)</option>
                   ) : null}
-                  {Object.keys(catalog.models).map((n) => (
+                  {choices.map((n) => (
                     <option key={n}>{n}</option>
                   ))}
                 </select>
@@ -260,40 +380,104 @@ export function PlaygroundPanel({
                 />
               </label>
             </div>
-            <div className="form-pair">
-              <label>
-                Temperature
-                <input
-                  type="number"
-                  min="0"
-                  max={
-                    catalog.providers[catalog.models[body.model]?.provider]?.type === "anthropic"
-                      ? "1"
-                      : "2"
+            {needsPricing && (
+              <div ref={pricePanel}>
+                <PricingWarning
+                  names={[body.model]}
+                  catalog={catalog}
+                  onUpdated={
+                    onUpdated
+                      ? () => {
+                          onUpdated();
+                          setUnpriced((old) => old.filter((n) => n !== body.model));
+                          setError("");
+                          setStatus("idle");
+                          void checkAccess();
+                        }
+                      : undefined
                   }
-                  step="0.1"
-                  value={body.temperature ?? 0.7}
-                  onChange={(e) => patch({ temperature: Number(e.target.value) })}
                 />
-              </label>
-              <label className="checkbox stream-toggle">
-                <input
-                  type="checkbox"
-                  checked={body.stream ?? false}
-                  onChange={(e) => patch({ stream: e.target.checked })}
-                />
-                Stream response
-              </label>
-            </div>
-            <label>
-              System instructions
-              <textarea
-                rows={3}
-                value={system}
-                onChange={(e) => setSystem(e.target.value)}
-                placeholder="Optional system instructions"
+              </div>
+            )}
+            {blocked && <small role="alert">Choose an available alias or change the key.</small>}
+            {selected && (
+              <div className="playground-route">
+                <strong>Configured route</strong>
+                <ol>
+                  <li>
+                    {selected.provider} / {selected.model}
+                  </li>
+                  {selected.fallbacks?.map((f) => {
+                    const m = catalog.models[f.alias];
+                    const reason =
+                      !m || m.provider !== f.provider
+                        ? "mapping changed"
+                        : allowed && !allowed.includes(f.alias)
+                          ? "no access"
+                          : (body.max_tokens ?? 256) > m.max_output_tokens
+                            ? "output limit exceeded"
+                            : unpriced.includes(f.alias)
+                              ? "missing price"
+                              : "";
+                    return (
+                      <li key={f.alias}>
+                        {f.alias} · {f.provider}
+                        {reason ? (
+                          <strong className="warn-text"> · skipped ({reason})</strong>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ol>
+                {!!selected.fallbacks?.length && (
+                  <small>
+                    Eligible backups may receive the full conversation. The gateway checks limits
+                    and compatibility at run time.
+                  </small>
+                )}
+              </div>
+            )}
+            <label className="checkbox stream-toggle">
+              <input
+                type="checkbox"
+                checked={body.stream ?? false}
+                onChange={(e) => patch({ stream: e.target.checked })}
               />
+              Stream response
             </label>
+            <details className="setup-details">
+              <summary>Temperature and system instructions</summary>
+              <div className="stack">
+                {" "}
+                <div className="form-pair">
+                  <label>
+                    Temperature
+                    <input
+                      type="number"
+                      min="0"
+                      max={
+                        catalog.providers[catalog.models[body.model]?.provider]?.type ===
+                        "anthropic"
+                          ? "1"
+                          : "2"
+                      }
+                      step="0.1"
+                      value={body.temperature ?? 0.7}
+                      onChange={(e) => patch({ temperature: Number(e.target.value) })}
+                    />
+                  </label>
+                </div>
+                <label className="field">
+                  System instructions
+                  <textarea
+                    rows={3}
+                    value={system}
+                    onChange={(e) => setSystem(e.target.value)}
+                    placeholder="Optional system instructions"
+                  />
+                </label>
+              </div>
+            </details>
             <label>
               User message
               <textarea
@@ -334,8 +518,12 @@ export function PlaygroundPanel({
               </small>
             </details>
           </fieldset>
+          {json && <small role="status">Apply the JSON changes above before running.</small>}
           <div className="playground-actions">
-            <button className="primary" disabled={running || !token.trim()}>
+            <button
+              className="primary"
+              disabled={running || checking || !token.trim() || blocked || needsPricing || !!json}
+            >
               {running ? "Generating…" : "Run request"}
             </button>
             {running ? (
@@ -345,9 +533,19 @@ export function PlaygroundPanel({
             ) : (
               <button
                 type="button"
+                disabled={checking}
                 onClick={() => {
                   settlementController.current?.abort();
-                  setBody(initialRequest(catalog));
+                  setPinned(null);
+                  setSent(null);
+                  setBody({
+                    ...initialRequest(catalog),
+                    model: allowed?.[0] ?? body.model,
+                    max_tokens: Math.min(
+                      256,
+                      catalog.models[allowed?.[0] ?? body.model]?.max_output_tokens ?? 256,
+                    ),
+                  });
                   setJSON("");
                   setResult(emptyCompletion());
                   setRecord(null);
@@ -381,7 +579,7 @@ export function PlaygroundPanel({
           <small role="status">{copyStatus}</small>
         </details>
       </section>
-      <section className="panel playground-output">
+      <section ref={outputPanel} className="panel playground-output">
         <div className="panel-heading">
           <div>
             <h2>Response</h2>
@@ -406,11 +604,55 @@ export function PlaygroundPanel({
             label={status[0].toUpperCase() + status.slice(1)}
           />
         </div>
+        {pinned && (
+          <section aria-label="Pinned result" className="playground-route">
+            <strong>Pinned · {pinned.request.model}</strong>
+            <small>
+              Elapsed {milliseconds(pinned.elapsed)} · First output {milliseconds(pinned.first)} ·
+              Cost{" "}
+              {pinned.detail?.request.finished_at
+                ? money(pinned.detail.request.cost_microusd)
+                : pinned.id === requestID
+                  ? "Pending"
+                  : "Unavailable"}
+            </small>
+            <Conversation messages={[pinned.answer]} />
+            <small>
+              {JSON.stringify(body.messages) === JSON.stringify(pinned.request.messages)
+                ? "Choose another model and run again to compare. Each request uses your budget."
+                : "The current conversation differs from the pinned request."}
+            </small>
+            <div className="playground-actions">
+              <button
+                disabled={running || checking}
+                onClick={() => {
+                  setBody({ ...pinned.request, model: body.model });
+                  setJSON("");
+                }}
+              >
+                Restore pinned prompt
+              </button>
+              <button onClick={() => setPinned(null)}>Unpin</button>
+            </div>
+          </section>
+        )}
         {error ? (
           <p role="alert" className="error">
             {error}
           </p>
         ) : null}
+        {!!record?.attempts?.length && (
+          <div className="playground-route">
+            <strong>Actual route · {record.request.model}</strong>
+            <ol>
+              {record.attempts.map((a) => (
+                <li key={a.id}>
+                  {a.provider} / {a.model} · {a.http_status || a.state}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
         <div className="playground-result-metrics">
           <div>
             <small>Elapsed</small>
@@ -437,7 +679,7 @@ export function PlaygroundPanel({
         </div>
         {result.content || result.tools.length ? (
           <Conversation messages={[responseMessage]} streaming={running} />
-        ) : (
+        ) : error ? null : (
           <div className="empty">
             <h3>{running ? "Waiting for the first output…" : "No response yet."}</h3>
             <p>
@@ -467,10 +709,32 @@ export function PlaygroundPanel({
         ) : null}
         {status === "completed" && (result.content || result.tools.length) ? (
           <div className="playground-actions">
+            {sent && (
+              <button
+                disabled={checking}
+                onClick={() =>
+                  setPinned({
+                    request: sent,
+                    answer: responseMessage,
+                    elapsed: duration,
+                    first: firstOutput,
+                    id: requestID,
+                    detail: record,
+                  })
+                }
+              >
+                {pinned ? "Replace pinned result" : "Pin for comparison"}
+              </button>
+            )}
             <button
+              disabled={checking}
               onClick={() => {
                 patch({
-                  messages: [...body.messages, responseMessage, { role: "user", content: "" }],
+                  messages: [
+                    ...(sent ?? body).messages,
+                    responseMessage,
+                    { role: "user", content: "" },
+                  ],
                 });
                 settlementController.current?.abort();
                 setDuration(null);
