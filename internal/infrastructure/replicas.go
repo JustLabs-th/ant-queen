@@ -530,6 +530,27 @@ func (f *Fleet) actionLocked(r *replica,action string,origin OperationOrigin) (i
 	return 200, nil
 }
 
+// An engine may count a finished request for a moment longer: TensorFold on a GB10 took about a
+// quarter of a second after the end of its answer.
+const (
+	settleLimit = 5 * time.Second
+	settleStep  = 100 * time.Millisecond
+)
+
+// awaitIdle gives the engine that moment after a request of Queen's own. It decides nothing: the
+// idle check that follows does, and still refuses an engine that stays busy.
+func (f *Fleet) awaitIdle(ctx context.Context, r *replica) {
+	ctx, cancel := context.WithTimeout(ctx, settleLimit)
+	defer cancel()
+	for !f.idle(ctx, r) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(settleStep):
+		}
+	}
+}
+
 func (f *Fleet) idle(ctx context.Context, r *replica) bool {
 	m, err := r.adapter.Metrics(ctx)
 	return err == nil && m.Idle()

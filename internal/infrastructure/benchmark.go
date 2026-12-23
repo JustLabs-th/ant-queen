@@ -127,6 +127,7 @@ func (a *Analytics) runBenchmark(f *Fleet,r *replica) {
 		if s.Error!="" { a.benchmarks[0].Error=s.Error }
 		a.mu.Unlock()
 		if s.Error!="" { return }
+		f.awaitIdle(ctx,r)
 	}
 }
 func (f *Fleet) benchmarkRequest(ctx context.Context,r *replica) BenchmarkSample {

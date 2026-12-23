@@ -146,7 +146,9 @@ func (f *Fleet) activationTargetLocked(r *replica,now time.Time) ActivationTarge
 	if !owned {
 		t.CanPrepare=base && v.State=="drained"
 		t.CanStart=base && (v.State=="stopped" || (v.State=="drained" && !t.Ready)) && v.CanStart && v.CanStop
-		if t.CanStart && machine.blocked() {t.CanStart,t.Reason=false,machine.message}
+		if t.CanStart {
+			if block:=f.transitionBlock(r,"start",now);block.blocked() {t.CanStart,t.Reason=false,block.message}
+		}
 		if t.Reason=="" && !t.CanPrepare && !t.CanStart && v.State!="active" {t.Reason="profile must be drained, or stopped with operator start and stop scripts"}
 	}
 	if run:=r.activation;run!=nil {
@@ -283,6 +285,7 @@ func (f *Fleet) verifyActivation(r *replica,run *ActivationRun,epoch uint64) {
 	}
 	if msg=="" {
 		var err error
+		f.awaitIdle(ctx,r)
 		metrics,err=probeActivation(ctx,r,run.Model)
 		if err!=nil {msg="post-inference verification failed: "+err.Error()}
 	}
