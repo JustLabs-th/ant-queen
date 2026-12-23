@@ -1,5 +1,31 @@
 # Verification · 2026-11-01
 
+## Machine capabilities, service commands and key policies: queen `e949e3b` · 2026-12-23
+
+One deploy to `jmagent@192.168.100.13`, built from `git archive e949e3b` (`main` after JustLabs-th/ant-queen#30, whose
+CI passed on the same tree), loaded with `docker save | ssh docker load`, switched by `VERSION` in `.env` and
+`docker compose up -d`. Previous version `5a49bf3`. The previous `.env`, `compose.yaml`, `config.yaml`, `infra/` and node
+registry and a checked `pg_dump` (taken at migration 29) are in `~/ant-queen/updates/e949e3b/`.
+
+- **What it brings:** what Queen may do on each machine, on the Machines pages and in the API; starts, stops and
+  restarts that are recorded before they are sent and never repeated by Queen; profiles that must prove their model
+  revision and GPUs (`docs/infrastructure.md`); API keys that can follow a policy (migration `00030_key_policy.sql`, a
+  nullable column); whom a change affects, guided first setup and pricing; streamed answers captured in batches.
+- **Before the switch:** the image IDs on the server equalled the ones built, and the new controller accepted the
+  production collector configuration (`-check`).
+- **After the switch:** gateway, worker, web and infrastructure on `e949e3b`; the migration reached version 30;
+  `/readyz`, `/admin` and `/.well-known/ant-queen` 200 on the server and through `https://ant-queen.digitalx.srt`;
+  `/admin/api/me` and the new `/admin/api/infrastructure/capabilities` and `/operations` 401 without a session; no
+  `error`, `panic` or `fatal` line in the four logs and no restart in the first two minutes; 19 requests from existing
+  keys completed and none failed; the monitored machine's readings continued as online. All 17 keys are still there, none
+  with a policy.
+- **Rollback:** `VERSION=5a49bf3` and `docker compose up -d`; the added column does not affect the older version. To undo
+  the migration as well, restore the dump.
+- **Not checked:** the new pages with an SSO sign-in on production; a start, stop or restart, because production has no
+  profile; anything of the service commands on a DGX or another real GPU machine (they ran against stand-ins for SSH,
+  systemd and `nvidia-smi`, see `deploy/infrastructure/pilot/README.md`). The edge worker `edge-jetson` was offline: it
+  last connected on 2026-12-21, and its machine 192.168.89.73 answered neither the server nor this computer.
+
 ## ant-drones 0.3.42 and queen `5368fce` · 2026-12-14
 
 **Queen `5368fce`** ("Let a job's owner edit it", PR #25) is deployed: production's `VERSION` is `5368fce`, and a job's
