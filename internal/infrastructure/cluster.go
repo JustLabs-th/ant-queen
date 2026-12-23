@@ -106,7 +106,7 @@ func (f *Fleet) NodeAction(id, action string) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.cluster == nil { return 409, errors.New("cluster management is disabled") }
-	if f.maintenanceLocked() { return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first") }
+	if f.maintenanceLocked() { return 409,maintenanceBlock.err() }
 	found := false
 	for _, n := range f.nodes { if n.ID == id { found = true; break } }
 	if !found { return 404, errors.New("node not found") }

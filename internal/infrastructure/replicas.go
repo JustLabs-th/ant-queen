@@ -258,7 +258,7 @@ func (f *Fleet) Views() []ReplicaView {
 		if !r.visible() { continue }
 		v := r.view
 		v.Cordoned = f.cordoned[v.Node]
-		v.ActivationOwned=activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r)
+		v.ActivationOwned=f.workflowOwned(r)
 		v.Ready = ready(v, now)
 		if !freshAt(v.ObservedAt, now, freshness) {
 			v.Capabilities, v.Metrics = engines.Capabilities{}, engines.Metrics{}
@@ -449,7 +449,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.maintenanceLocked() { return 409,errors.New("maintenance step owns fleet lifecycle; finish or cancel it first") }
+	if f.maintenanceLocked() { return 409, maintenanceBlock.err() }
 	var r *replica
 	for _, candidate := range f.replicas {
 		if candidate.view.ID == id && candidate.visible() {
@@ -460,7 +460,7 @@ func (f *Fleet) Action(id, action string) (int, error) {
 	if r == nil {
 		return 404, errors.New("replica not found")
 	}
-	if activationOwned(r) || f.rolloutOwned(r) || f.scalingQualificationOwned(r) {return 409,errors.New("activation, canary or scaling qualification owns replica; finish or cancel it first")}
+	if f.workflowOwned(r) { return 409, workflowBlock.err() }
 	status,err:=f.actionLocked(r,action)
 	if err==nil {r.activation=nil}
 	return status,err
@@ -469,37 +469,20 @@ func (f *Fleet) Action(id, action string) (int, error) {
 // Shared legacy and maintenance transition. Caller holds f.mu and has checked ownership.
 func (f *Fleet) actionLocked(r *replica,action string) (int,error) {
 	v := &r.view
-	if f.cordoned[v.Node] && (action == "resume" || action == "start" || action == "restart") { return 409, errors.New("node is cordoned for maintenance") }
+	if block := f.transitionBlock(r, action, time.Now()); block.blocked() { return 409, block.err() }
 	switch action {
 	case "drain":
-		if v.State != "active" && v.State != "draining" && v.State != "drained" {
-			return 409, errors.New("replica not active or draining")
-		}
 		if v.State=="active"{r.qualificationEpoch++}
 		v.State = "draining"
 		if v.InFlight == 0 {
 			v.State = "drained"
 		}
 	case "resume":
-		if v.State != "drained" {
-			return 409, errors.New("replica must be drained")
-		}
-		if (r.profile || r.requireReady) && !ready(*v,time.Now()) { return 409,errors.New("wait for fresh engine readiness before resume") }
 		r.requireReady=false
 		r.qualificationEpoch++
 		v.State = "active"
 	case "start", "stop", "restart":
-		if (v.State != "drained" && !(action == "start" && v.State == "stopped")) || v.InFlight != 0 {
-			return 409, errors.New("replica must be drained with no active requests")
-		}
-		script := r.spec.Start
-		if action == "stop" || action == "restart" {
-			script = r.spec.Stop
-		}
-		if action == "restart" && r.spec.Start == "" { return 409, errors.New("restart requires start and stop scripts") }
-		if script == "" {
-			return 409, errors.New("lifecycle script is not configured")
-		}
+		script := r.spec.firstScript(action)
 		if action == "start" {
 			v.State = "starting"
 		} else if action == "restart" {
