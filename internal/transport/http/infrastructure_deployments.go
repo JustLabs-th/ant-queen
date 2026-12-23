@@ -6,9 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -54,16 +52,6 @@ func (a *Admin) exclusiveFleetOrigin(w http.ResponseWriter,r *http.Request,origi
 	if directProvider(target,providers)!="" { http.Error(w,"direct Queen provider uses this engine; migrate it to a pool before lifecycle management",409);return false }
 	return true
 }
-func sameDeploymentOrigin(a,b *url.URL) bool {
-	port:=func(u *url.URL)string {
-		if p:=u.Port();p!="" { return p }
-		if u.Scheme=="https" { return "443" }
-		return "80"
-	}
-	// Same host and port is a conflict even when schemes differ.
-	return strings.EqualFold(strings.TrimSuffix(a.Hostname(),"."),strings.TrimSuffix(b.Hostname(),".")) && port(a)==port(b)
-}
-
 func (a *Admin) checkReplicaLifecycle(w http.ResponseWriter,r *http.Request,id string) bool {
 	var replicas []infrastructure.ReplicaView
 	if deploymentRead(r.Context(),"/replicas",&replicas)!=nil { http.Error(w,"replica inventory unavailable",503);return false }

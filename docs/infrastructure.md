@@ -58,7 +58,13 @@ A start, stop or restart is an **operation**. The controller writes it down befo
 
 While an operation is `unknown`, Queen refuses start, stop, restart and resume for that service. It reads the machine instead, and settles the operation when two readings in a row agree. If they cannot settle it, an owner checks the machine and chooses **I checked the machine**. Neither choice sends a command.
 
-The console adds a `key` to `POST /replicas/{id}/{action}`. The same key from the same person returns the same operation, so a second click or a retry after a lost answer does not start twice. Draining the last replica that can serve a model is refused unless the request has `accept_downtime`. Rolling back an activated replica in the activation wizard still drains it without that question.
+The console adds a `key` to `POST /replicas/{id}/{action}`. The same key from the same person returns the same operation, so a second click or a retry after a lost answer does not start twice. Draining the last replica that can serve a model is refused unless the request has `accept_downtime`. The same holds for rolling back an activated replica in the activation wizard.
+
+Before a start, the console shows the machine, model revision, GPUs and neighbouring services. Before a drain, stop or restart it shows the requests in progress, the replicas ready to take over, and the providers, aliases, policies and keys linked to the pool (`GET /admin/api/impact?kind=pool&name={pool}`). When something goes wrong, follow [Recovering a managed model service](infrastructure-recovery.md).
+
+### From a request to the machine
+
+The pool transport answers with `X-Queen-Replica`, `X-Queen-Node`, `X-Queen-Operation` and `X-Queen-Devices`. The gateway stores them with the attempt (`request_attempts.served_by`) and shows them in **Requests → Attempts**; it does not pass them to its callers. It believes them only from a provider that points at a pool of its own controller. The operation is left out when Queen cannot tell that its command started the running process, and the GPUs are left out unless a recent report proved the placement. Update the controller before the gateway: an older one sends none of this.
 
 ### Supervised profiles
 

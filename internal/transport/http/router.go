@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"ant-queen/internal/config"
 	"ant-queen/internal/gateway"
 	"ant-queen/internal/identity"
+	"ant-queen/internal/infrastructure"
 	"ant-queen/internal/jobs"
 	"ant-queen/internal/link"
 	"ant-queen/internal/mailer"
@@ -35,6 +37,9 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	g := gateway.New(c, s, q, reg)
+	if controller, e := infrastructure.Origin(os.Getenv("QUEEN_INFRASTRUCTURE_URL")); e == nil {
+		g.PoolController = controller
+	}
 	if c.Auth.Mode == "oidc" && auth != nil {
 		g.Tokens = auth // /v1 also accepts IdP access tokens, limited by group policies
 	}

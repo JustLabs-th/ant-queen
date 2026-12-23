@@ -1,18 +1,11 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { APIError, api } from "@/lib/api";
 import { newRequestKey } from "@/lib/service-operations";
 import { PageLink } from "./page-link";
-import {
-  ConfirmDialog,
-  Empty,
-  ErrorNote,
-  Modal,
-  PanelHeading,
-  StatusPill,
-  number,
-  sentence,
-} from "./ui";
+import { PoolProviderDialog } from "./pool-provider-dialog";
+import { StartReview, StopReview } from "./service-review";
+import { ConfirmDialog, Empty, ErrorNote, PanelHeading, StatusPill, number, sentence } from "./ui";
 import {
   EngineCapabilityStatus,
   engineCacheLabel,
@@ -51,6 +44,8 @@ type Replica = {
   activation_owned?: boolean;
   last_in_pool?: boolean;
   supervised?: boolean;
+  devices?: string[];
+  model_revision?: string;
   error?: string;
 };
 type ReplicaAction = "resume" | "drain" | "start" | "stop" | "restart" | "benchmark";
@@ -73,6 +68,7 @@ type ReplicaConfirmation = {
   title: string;
   description: string;
   label: string;
+  review?: ReactNode;
   /** What the person must accept before the action can be confirmed. */
   accept?: string;
   run: () => Promise<void>;
@@ -97,7 +93,7 @@ export function ReplicaPanel({
 }) {
   const [replicas, setReplicas] = useState<Replica[] | null>(null);
   const [deployments, setDeployments] = useState<DeploymentView | null>();
-  const [providerDraft, setProviderDraft] = useState<{ pool: string; name: string } | null>(null);
+  const [creatingProvider, setCreatingProvider] = useState(false);
   const [notice, setNotice] = useState("");
   const [registry, setRegistry] = useState<EngineDescriptor[]>([]);
   const [registryError, setRegistryError] = useState("");
@@ -178,6 +174,12 @@ export function ReplicaPanel({
       title: `${label} ${replica.id}?`,
       label,
       description: action === "start" ? startDescription(replica) : actionDescriptions[action],
+      review:
+        action === "start" ? (
+          <StartReview replica={replica} replicas={replicas ?? []} />
+        ) : action === "benchmark" ? undefined : (
+          <StopReview replica={replica} replicas={replicas ?? []} />
+        ),
       accept: downtime
         ? `No other replica in ${replica.pool} can serve this model. Requests for it will fail until one is ready.`
         : undefined,
@@ -249,37 +251,20 @@ export function ReplicaPanel({
       setRefresh((v) => v + 1);
     }
   }
-  async function createPoolProvider() {
-    if (!providerDraft) return;
-    setBusy(true);
+  function providerCreated(name: string) {
+    setCreatingProvider(false);
     setActionError("");
-    setNotice("");
-    try {
-      await api("/infrastructure/pool-providers/" + encodeURIComponent(providerDraft.name), {
-        method: "PUT",
-        body: JSON.stringify({ pool: providerDraft.pool }),
-      });
-      setNotice(
-        `Pool provider ${providerDraft.name} created. Create or deliberately remap aliases in Models, then grant access in Policies.`,
-      );
-      setProviderDraft(null);
-      onCatalogChange();
-    } catch (e) {
-      setActionError(String(e));
-    } finally {
-      setBusy(false);
-      setRefresh((v) => v + 1);
-    }
+    setNotice(
+      `Pool provider ${name} created. Create or deliberately remap aliases in Models, then grant access in Policies.`,
+    );
+    onCatalogChange();
+    setRefresh((v) => v + 1);
   }
   const pools = Array.from(new Set(replicas?.map((r) => r.pool)));
   const modelIDs = (pool: string) =>
     Array.from(
       new Set((replicas ?? []).filter((r) => r.pool === pool && r.ready).flatMap((r) => r.models)),
     );
-  const poolNameValid =
-    !!providerDraft &&
-    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(providerDraft.name) &&
-    pools.includes(providerDraft.pool);
   return (
     <section className="panel" aria-label="Model replicas">
       <PanelHeading
@@ -287,11 +272,7 @@ export function ReplicaPanel({
         description="The running copies of a model in each pool, and the profiles that can add more."
       >
         {owner && pools.length > 0 && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setProviderDraft({ pool: pools[0], name: "" })}
-          >
+          <button type="button" disabled={busy} onClick={() => setCreatingProvider(true)}>
             Create pool provider
           </button>
         )}
@@ -552,62 +533,12 @@ export function ReplicaPanel({
         )}
       </div>
 
-      {providerDraft && owner && (
-        <Modal
-          title="Create pool provider"
-          description="Route through Fleet using a separate routing credential. Existing direct aliases are never moved automatically."
-          busy={busy}
-          onClose={() => setProviderDraft(null)}
-          footer={
-            <>
-              <button type="button" disabled={busy} onClick={() => setProviderDraft(null)}>
-                Cancel
-              </button>
-              <button
-                type="submit"
-                form="pool-provider-form"
-                className="primary"
-                disabled={busy || !poolNameValid}
-              >
-                Save pool provider
-              </button>
-            </>
-          }
-        >
-          <ErrorNote error={actionError} />
-          <form
-            id="pool-provider-form"
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void createPoolProvider();
-            }}
-          >
-            <fieldset className="form-pair" disabled={busy}>
-              <label className="field">
-                Pool
-                <select
-                  value={providerDraft.pool}
-                  onChange={(e) => setProviderDraft({ ...providerDraft, pool: e.target.value })}
-                >
-                  {pools.map((pool) => (
-                    <option key={pool}>{pool}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Pool provider name
-                <input
-                  value={providerDraft.name}
-                  maxLength={64}
-                  onChange={(e) => setProviderDraft({ ...providerDraft, name: e.target.value })}
-                  required
-                />
-              </label>
-            </fieldset>
-            <p>Discovered model IDs: {modelIDs(providerDraft.pool).join(" · ") || "None yet"}</p>
-          </form>
-        </Modal>
+      {creatingProvider && owner && (
+        <PoolProviderDialog
+          pools={pools.map((name) => ({ name, models: modelIDs(name) }))}
+          onClose={() => setCreatingProvider(false)}
+          onCreated={providerCreated}
+        />
       )}
       {confirmation && (
         <ConfirmDialog
@@ -621,6 +552,7 @@ export function ReplicaPanel({
           onCancel={() => setConfirmation(null)}
         >
           <p>{confirmation.description}</p>
+          {confirmation.review}
           {confirmation.accept && (
             <label className="checkbox">
               <input

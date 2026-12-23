@@ -135,6 +135,9 @@ type ReplicaView struct {
 	ActivationOwned bool `json:"activation_owned,omitempty"`
 	LastInPool bool `json:"last_in_pool,omitempty"`
 	Supervised bool `json:"supervised,omitempty"`
+	// What the profile approves, which a start is checked against.
+	Devices []string `json:"devices,omitempty"`
+	ModelRevision string `json:"model_revision,omitempty"`
 	Error      string    `json:"error,omitempty"`
 }
 
@@ -251,7 +254,7 @@ func NewFleet(ctx context.Context, c Config) (*Fleet, error) {
 		f.replicas = append(f.replicas, &replica{
 			spec: spec, node: n, origin: u, key: key, adapter:adapter, profile:profile, definition:deploymentDefinition(c,n,spec),
 			view: ReplicaView{ID: spec.ID, Node: spec.Node, Pool: spec.Pool, Engine:adapter.Name(),
-				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: canStop, CanRestart: spec.Start != "" && canStop, ManagedProfile:profile, Supervised:spec.supervised(), Origin:u.String(), BenchmarkModel:benchmarkModel},
+				Weight: weight(spec), MaxInFlight: spec.MaxInFlight, State: "drained", Models: []string{}, CanStart: spec.Start != "", CanStop: canStop, CanRestart: spec.Start != "" && canStop, ManagedProfile:profile, Supervised:spec.supervised(), Devices:spec.Devices, ModelRevision:spec.ModelRevision, Origin:u.String(), BenchmarkModel:benchmarkModel},
 		})
 	}
 	if err := f.loadDeployments(); err != nil { return nil, err }
@@ -429,6 +432,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 	up := req.Clone(ctx)
 	up.Body = io.NopCloser(bytes.NewReader(body))
 	up.ContentLength = int64(len(body))
+	f.servedBy(r, started).writeTo(w.Header())
 	proxy := &httputil.ReverseProxy{
 		Transport: f.transport,
 		FlushInterval: -1,
@@ -444,6 +448,7 @@ func (f *Fleet) Route(w http.ResponseWriter, req *http.Request, pool string) {
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
+			removeServedBy(res.Header)
 			recordOutcome(res.StatusCode,false)
 			if res.StatusCode>=200 && res.StatusCode<300 { f.recordHeaderLatency(r,epoch,in.Model,stream,time.Since(started),time.Now()) }
 			if res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504 {
@@ -523,6 +528,27 @@ func (f *Fleet) actionLocked(r *replica,action string,origin OperationOrigin) (i
 	}
 	v.Error = ""
 	return 200, nil
+}
+
+// An engine may count a finished request for a moment longer: TensorFold on a GB10 took about a
+// quarter of a second after the end of its answer.
+const (
+	settleLimit = 5 * time.Second
+	settleStep  = 100 * time.Millisecond
+)
+
+// awaitIdle gives the engine that moment after a request of Queen's own. It decides nothing: the
+// idle check that follows does, and still refuses an engine that stays busy.
+func (f *Fleet) awaitIdle(ctx context.Context, r *replica) {
+	ctx, cancel := context.WithTimeout(ctx, settleLimit)
+	defer cancel()
+	for !f.idle(ctx, r) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(settleStep):
+		}
+	}
 }
 
 func (f *Fleet) idle(ctx context.Context, r *replica) bool {

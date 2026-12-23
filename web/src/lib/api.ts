@@ -138,7 +138,18 @@ export type Overview = {
   cost_microusd: number;
   estimated_requests: number;
 };
+/** Where a managed pool ran an attempt. */
+export type ServedBy = {
+  pool: string;
+  replica: string;
+  node: string;
+  /** Missing when Queen did not start the process that answered. */
+  operation?: string;
+  /** Missing unless the machine proved the placement shortly before. */
+  devices?: string[];
+};
 export type Attempt = {
+  served_by?: ServedBy | null;
   id: string;
   request_id: string;
   ordinal: number;

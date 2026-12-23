@@ -2,6 +2,9 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
+import { useUrlState } from "@/lib/url-state";
+import { PoolPublish } from "./pool-publish";
+import { StartReview, StopReview, type ReviewedReplica } from "./service-review";
 import { ErrorNote, PanelHeading, StatusPill } from "./ui";
 
 type Run = {
@@ -27,6 +30,7 @@ type Target = {
   exact_model_observed: boolean;
   idle_observed: boolean;
   in_flight: number;
+  last_in_pool?: boolean;
   can_start: boolean;
   can_prepare: boolean;
   can_verify: boolean;
@@ -43,9 +47,11 @@ const endpoint = "/infrastructure/activation";
 export function ActivationWizardPanel({
   owner,
   generation,
+  onCatalogChange,
 }: {
   owner: boolean;
   generation: number;
+  onCatalogChange: () => void;
 }) {
   return (
     <section className="panel" aria-label="Model activation wizard">
@@ -54,15 +60,25 @@ export function ActivationWizardPanel({
         description="Bring a prepared replica into service after Queen has checked that it answers."
         details="Start or verify an operator-managed, drained replica; enable routing only after exact model discovery and an isolated synthetic inference pass."
       />
-      <ActivationWizard key={generation} owner={owner} />
+      <ActivationWizard key={generation} owner={owner} onCatalogChange={onCatalogChange} />
     </section>
   );
 }
 
-function ActivationWizard({ owner }: { owner: boolean }) {
+function ActivationWizard({
+  owner,
+  onCatalogChange,
+}: {
+  owner: boolean;
+  onCatalogChange: () => void;
+}) {
   const [view, setView] = useState<View | null>(null);
-  const [selected, setSelected] = useState("");
+  // In the address, so that a machine can link to its profile and Back returns to it.
+  const [params, setParams] = useUrlState();
+  const selected = params.profile ?? "";
+  const [replicas, setReplicas] = useState<ReviewedReplica[]>([]);
   const [ack, setAck] = useState(false);
+  const [downtimeAccepted, setDowntimeAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
@@ -95,12 +111,30 @@ function ActivationWizard({ owner }: { owner: boolean }) {
     };
   }, [busy, reload]);
 
+  useEffect(() => {
+    if (!selected) return;
+    const c = new AbortController();
+    api<ReviewedReplica[]>("/infrastructure/replicas", { signal: c.signal })
+      .then((next) => {
+        if (!c.signal.aborted) setReplicas(Array.isArray(next) ? next : []);
+      })
+      // The review is extra detail; the controller checks the profile again whatever it shows.
+      .catch(() => {
+        if (!c.signal.aborted) setReplicas([]);
+      });
+    return () => c.abort();
+  }, [selected, reload]);
+
   const target = view?.targets.find((t) => t.id === selected);
+  const replica = replicas.find((r) => r.id === selected);
   const run = target?.run;
+  // Drains the only replica that can serve this model, so it needs a yes of its own.
+  const rollbackMeansDowntime = run?.state === "activated" && !!target?.last_in_pool;
   // Acknowledge each new action/session revision, not a stale state from a
   // prior poll or a different replica.
   useEffect(() => {
     setAck(false);
+    setDowntimeAccepted(false);
   }, [selected, run?.id, run?.state, run?.verified_at, target?.can_activate]);
   async function execute(action: Action) {
     if (!owner || !target || busy || !ack) return;
@@ -124,7 +158,11 @@ function ActivationWizard({ owner }: { owner: boolean }) {
         endpoint + "/" + encodeURIComponent(target.id) + "/" + action,
         {
           method: "POST",
-          body: JSON.stringify({ acknowledge: true, ...(!isNew && run ? { run_id: run.id } : {}) }),
+          body: JSON.stringify({
+            acknowledge: true,
+            ...(!isNew && run ? { run_id: run.id } : {}),
+            ...(action === "rollback" && rollbackMeansDowntime ? { accept_downtime: true } : {}),
+          }),
         },
       );
       if (result.id !== target.id || !result.run)
@@ -153,7 +191,7 @@ function ActivationWizard({ owner }: { owner: boolean }) {
             run?.state === "activated"
               ? "Rollback routing (drain)"
               : "Rollback safely (stop wizard-started engine)",
-          enabled: target.can_rollback,
+          enabled: target.can_rollback && (!rollbackMeansDowntime || downtimeAccepted),
         },
         { action: "cancel", label: "Cancel wizard (keep drained)", enabled: target.can_cancel },
       ]
@@ -231,7 +269,7 @@ function ActivationWizard({ owner }: { owner: boolean }) {
               value={selected}
               disabled={busy}
               onChange={(e) => {
-                setSelected(e.target.value);
+                setParams({ profile: e.target.value });
                 setAck(false);
                 setNotice("");
                 setError("");
@@ -282,6 +320,22 @@ function ActivationWizard({ owner }: { owner: boolean }) {
               engines started by this wizard. After routing, rollback drains admissions and lets
               in-flight traffic finish; it never stops the process automatically.
             </p>
+            {target.can_start && replica && <StartReview replica={replica} replicas={replicas} />}
+            {run?.state === "activated" && replica && (
+              <StopReview replica={replica} replicas={replicas} />
+            )}
+            {owner && target.can_rollback && rollbackMeansDowntime && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={downtimeAccepted}
+                  disabled={busy}
+                  onChange={(e) => setDowntimeAccepted(e.target.checked)}
+                />{" "}
+                No other replica in {target.pool} can serve this model. Requests for it will fail
+                after a rollback until one is ready.
+              </label>
+            )}
             {owner && actions.some((a) => a.enabled) && (
               <label>
                 <input
@@ -315,6 +369,14 @@ function ActivationWizard({ owner }: { owner: boolean }) {
               </div>
             )}
           </div>
+          {target.replica_state === "active" && (
+            <PoolPublish
+              pool={target.pool}
+              model={target.model}
+              owner={owner}
+              onCatalogChange={onCatalogChange}
+            />
+          )}
         </section>
       )}
     </>

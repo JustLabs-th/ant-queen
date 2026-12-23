@@ -16,7 +16,7 @@ import { Empty, ErrorNote, PanelHeading, StatusPill, sentence } from "./ui";
 /** The existing page that starts this service; this list itself never sends a command. */
 export const startLink = (service: MachineService): ParamPatch =>
   service.profile
-    ? { section: "placement", tab: "activate", node: null }
+    ? { section: "placement", tab: "activate", profile: service.id, node: null }
     : { section: "replicas", tab: "replicas", node: null };
 
 /** Whether a service runs. "Running" is good news here; for a request the same word means unfinished. */

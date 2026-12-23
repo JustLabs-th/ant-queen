@@ -2,7 +2,7 @@
 
 What an operator installs on a Linux GPU machine so that Queen can start, stop and check one model service on it, and how to take it off again. See [the workflow plan](../../../docs/infrastructure-workflow-ux-plan.md) for the goals and [the infrastructure guide](../../../docs/infrastructure.md#commands-sent-to-a-machine) for what the controller does with it.
 
-**Not tested on real hardware.** The scripts were run against stand-ins for systemd and `nvidia-smi`, and the unit was checked with `systemd-analyze verify`. Whether `nvidia-smi` lists the processes of your engine on your machine, a GB10 in particular, is the first thing to find out.
+**Tested on one GB10 with TensorFold, not on a discrete GPU.** On 23 December 2026 the unit, the polkit rule and the commands started, checked and stopped a real 35B model there; see the capability table. `nvidia-smi` listed the engine's process with its GPU UUID, also for an engine in a container, but gave no memory total. For another machine or engine, find out the same first.
 
 | File | Installed as | Purpose |
 |---|---|---|
@@ -64,6 +64,11 @@ Check these from the machine itself, next to what the console shows. Stop if the
 3. Stop ends every process of the service and touches no other service.
 4. With the wrong UUID in the profile, the start ends as failed and requests stay off.
 
+Two things from the first GB10:
+
+- An engine in a container counts as another process on the GPU. Queen refuses to start a service until that container is stopped, and it does not stop it.
+- TensorFold bound to a loopback address answers only when the request names that address. Set `engine_url` to a name the engine accepts, or the health check fails while the engine is fine.
+
 ## Uninstall
 
 Drain and stop the service in the console, unregister its profile and remove it from the controller configuration. Then on the machine, as root:
@@ -81,7 +86,7 @@ Fill in one row per machine and engine. Remove addresses, account names and keys
 
 | Machine model | Engine and version | Driver | SSH and port | Service unit | Wrappers | Model files | Idle metrics | GPU processes visible | Rollback | Date | Result |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| DGX Spark / GB10 | | | | | | | | | | | Not tested |
+| DGX Spark / GB10, Ubuntu 24.04 | TensorFold 1.3.8, Qwen4-35B-A3B-FP8 | 580.142 | Passed on port 22, and on another port through a tunnel | Passed | Passed | Passed, mounted read only | Passed | Yes, by UUID | Drain after activation passed. Falling back to a second replica not tested | 2026-12-23 | Passed for one service on a test pool. The engine was reached through a tunnel |
 | Linux with a discrete NVIDIA GPU | | | | | | | | | | | Not tested |
 
 ## Test the scripts

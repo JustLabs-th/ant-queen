@@ -284,6 +284,7 @@ func (a *Analytics) runCapacityBenchmark(f *Fleet,r *replica,run CapacityRun) {
 			wg.Wait()
 			stage.DurationMS+=float64(time.Since(start))/float64(time.Millisecond)
 			stage.Waves++
+			f.awaitIdle(ctx,r)
 			stage.Samples=append(stage.Samples,samples...)
 			if ctx.Err()!=nil || !f.benchmarkActive(r) {run.State="interrupted";run.StopReason="benchmark interrupted or replica draining";break}
 			failed:=false

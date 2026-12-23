@@ -1,10 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, type Model } from "@/lib/api";
-import { aliasesFor, needsAttention, statusLabels, statusTone } from "@/lib/model-inventory";
-import { ModelEditor } from "./settings";
-import { Empty, ErrorNote, Modal, PanelHeading, StatusPill } from "./ui";
+import { api } from "@/lib/api";
+import {
+  aliasesFor,
+  needsAttention,
+  statusLabels,
+  statusTone,
+  type InventoryAlias as Alias,
+  type InventoryProvider as Provider,
+} from "@/lib/model-inventory";
+import { AliasDialog, type AliasTarget } from "./alias-dialog";
+import { Empty, ErrorNote, PanelHeading, StatusPill } from "./ui";
 
 type Pool = { pool: string; registered: number; observed: number };
 type PoolModel = {
@@ -15,17 +22,6 @@ type PoolModel = {
   eligible_replicas: number;
   eligible_nodes: number;
 };
-type Provider = {
-  name: string;
-  kind: "pool" | "registered_engine" | "external" | "invalid_pool";
-  pool?: string;
-  engine?: string;
-  node?: string;
-  source: string;
-  configured: boolean;
-  importable: boolean;
-};
-type Alias = { name: string; model: Model; status: string; pool?: string };
 type View = {
   inventory: {
     schema_version: number;
@@ -39,7 +35,6 @@ type View = {
   aliases: Alias[];
 };
 type Observation = { ready: boolean; models: string[]; observed_at: string; error?: string };
-type Selection = { provider: string; model: string; kind: "pool" | "registered_engine" };
 const endpoint = "/infrastructure/model-inventory";
 const capability = (val?: boolean) => (val === undefined ? "Unknown" : val ? "Yes" : "No");
 
@@ -61,7 +56,7 @@ export function ModelManagementPanel({
   const [pool, setPool] = useState("");
   const [status, setStatus] = useState("");
   const [seen, setSeen] = useState<Record<string, Observation>>({});
-  const [selected, setSelected] = useState<Selection | null>(null);
+  const [selected, setSelected] = useState<AliasTarget | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -113,43 +108,14 @@ export function ModelManagementPanel({
     }
   }
 
-  async function save(alias: string, model: Model) {
-    if (!owner || !selected || busy) return;
-    if (view?.aliases.some((a) => a.name === alias)) {
-      setError(
-        "Alias already exists. Choose a new name; existing aliases are never replaced here.",
-      );
-      return;
-    }
-    if (model.provider !== selected.provider || model.model !== selected.model) {
-      setError("Model selection changed. Refresh and select again.");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      const path =
-        selected.kind === "pool"
-          ? "/infrastructure/pool-model-aliases"
-          : "/infrastructure/engine-providers/" +
-            encodeURIComponent(selected.provider) +
-            "/aliases";
-      await api(path, { method: "POST", body: JSON.stringify({ alias, model }) });
-      setSelected(null);
-      setMessage(
-        "Alias " + alias + " created. Review existing policy or API key grants before use.",
-      );
-      setReload((n) => n + 1);
-      onCatalogChange();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+  function aliasCreated(alias: string) {
+    setSelected(null);
+    setMessage("Alias " + alias + " created. Review existing policy or API key grants before use.");
+    setReload((n) => n + 1);
+    onCatalogChange();
   }
 
-  function choose(next: Selection) {
+  function choose(next: AliasTarget) {
     setSelected(next);
     setError("");
     setMessage("");
@@ -476,37 +442,13 @@ export function ModelManagementPanel({
         </>
       )}
       {selected && owner && (
-        <Modal
-          title="Add alias"
-          description={`${selected.provider} → ${selected.model}`}
-          busy={busy}
+        <AliasDialog
+          key={JSON.stringify(selected)}
+          target={selected}
+          taken={view?.aliases.map((a) => a.name) ?? []}
           onClose={() => setSelected(null)}
-        >
-          <p>
-            Enter explicit limits and any metadata you know; Queen rechecks the exact model and
-            target before saving.
-          </p>
-          <ErrorNote error={error} />
-          <ModelEditor
-            key={JSON.stringify(selected)}
-            name=""
-            providers={[selected.provider]}
-            model={{
-              provider: selected.provider,
-              model: selected.model,
-              max_input_tokens: 0,
-              max_output_tokens: 0,
-              input_usd_per_million: 0,
-              output_usd_per_million: 0,
-            }}
-            fixedMapping
-            bare
-            onCancel={() => {
-              if (!busy) setSelected(null);
-            }}
-            onSave={save}
-          />
-        </Modal>
+          onCreated={aliasCreated}
+        />
       )}
     </div>
   );

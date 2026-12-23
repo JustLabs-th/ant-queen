@@ -101,7 +101,10 @@ func TestActivationVerifiedRoutingAndSafeDrain(t *testing.T) {
 	activationCall(t,f,engine.URL,"activate",id,200)
 	admitted:=f.admit("coding","qwen/coder")
 	if admitted==nil {t.Fatal("verified model not admitted")}
-	v=activationCall(t,f,engine.URL,"rollback",id,200)
+	// It is the only replica of its pool, so a rollback is downtime and needs a yes of its own.
+	if v=activationCall(t,f,engine.URL,"rollback",id,409);!v.LastInPool || f.Views()[0].State!="active" {t.Fatalf("%+v",v)}
+	v,_,err:=f.ActivationAction("coder","rollback",ActivationRequest{Draft:ActivationDraft{RunID:id,Acknowledge:true,AcceptDowntime:true},ExpectedOrigin:engine.URL})
+	if err!=nil {t.Fatal(err)}
 	if v.ReplicaState!="draining" || v.InFlight!=1 || f.admit("coding","qwen/coder")!=nil || stops.Load()!=0 {t.Fatal("rollback interrupted request or left routing open")}
 	f.release(admitted)
 	v=waitActivation(t,f,"routing_drained")

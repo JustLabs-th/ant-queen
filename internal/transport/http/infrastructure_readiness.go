@@ -57,9 +57,9 @@ func gatewayReadinessChecks(e *infrastructure.ReadinessEnvelope,controller *url.
 		u,err:=url.Parse(p.BaseURL)
 		if err!=nil || u.Host=="" {other++;continue}
 		direct:=false
-		for _,o:=range origins {if sameDeploymentOrigin(o,u) {direct=true;break}}
+		for _,o:=range origins {if infrastructure.SameEndpoint(o,u) {direct=true;break}}
 		if direct {conflicts++}
-		if !sameDeploymentOrigin(controller,u) {other++;continue}
+		if !infrastructure.SameEndpoint(controller,u) {other++;continue}
 		pool,ok:=managedPoolRoute(controller,p)
 		if !ok || !pools[pool] || view[name]["configured"]!=true ||
 			(p.APIKey!="" && p.APIKey!=routingKey) {
