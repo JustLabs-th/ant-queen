@@ -11,6 +11,7 @@ const tone: Record<string, string> = {
   online: "ok",
   degraded: "run",
   offline: "bad",
+  stale: "run",
 };
 export function StatusPill({ state, label }: { state: string; label?: string }) {
   return <span className={`pill ${tone[state] ?? "mute"}`}>{label ?? sentence(state)}</span>;

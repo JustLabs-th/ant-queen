@@ -67,9 +67,12 @@ test("node wizard requires independent fingerprint confirmation before saving", 
 
   await page.goto("/admin?view=infrastructure");
   await page.getByRole("link", { name: "Machines & engines", exact: true }).click();
-  // Add node sits on the title row, beside the page heading.
-  await page.getByRole("button", { name: "Add node", exact: true }).click();
+  // Add machine sits on the title row, beside the page heading.
+  await page.getByRole("button", { name: "Add machine", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add compute node" });
+  // The access each goal needs is explained before any details are asked for.
+  await expect(dialog.getByRole("radio", { name: /Monitor GPU/ })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: /Manage model services/ })).toBeVisible();
   await dialog.getByLabel("Node ID").fill("spark-lab");
   await dialog.getByLabel("IP address").fill("192.0.2.10");
   telemetryFails = true;
@@ -95,13 +98,12 @@ test("node wizard requires independent fingerprint confirmation before saving", 
   await dialog.getByRole("button", { name: "Save node" }).click();
   expect(writes).toBe(1);
 
-  // The saved node is a card with its picture and readings; the card opens the machine page.
-  const card = page.getByRole("link", { name: "spark-lab, open machine" });
-  await expect(card).toBeVisible();
-  await expect(card.getByText("DGX Spark")).toBeVisible();
-  await card.click();
+  // The saved node is a row with its picture and memory; it opens the machine page.
+  await expect(page.getByRole("row", { name: /spark-lab/ }).getByText("DGX Spark")).toBeVisible();
+  await page.getByRole("link", { name: "spark-lab, open machine" }).click();
   await expect(page).toHaveURL(/node=spark-lab/);
   await expect(page.getByRole("heading", { level: 1, name: "spark-lab" })).toBeVisible();
+  await page.getByRole("tab", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   const edit = page.getByRole("dialog", { name: "Edit node" });
   await expect(edit.getByLabel("Node ID")).toHaveValue("spark-lab");
@@ -112,7 +114,7 @@ test("node wizard requires independent fingerprint confirmation before saving", 
     .getByRole("dialog", { name: "Remove spark-lab?" })
     .getByRole("button", { name: "Remove" })
     .click();
-  // Removing returns to the list, where the card is gone.
+  // Removing returns to the list, where the row is gone.
   await expect(page.getByRole("link", { name: "spark-lab, open machine" })).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1, name: "Machines & engines" })).toBeVisible();
 });

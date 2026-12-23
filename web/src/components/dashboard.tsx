@@ -104,6 +104,8 @@ const viewScoped = [
   "tab",
   "section",
   "node",
+  "q",
+  "pool",
 ];
 const clearScoped = Object.fromEntries(viewScoped.map((k) => [k, null]));
 
@@ -416,7 +418,9 @@ export function Dashboard() {
                 owner={owner}
                 onCatalogChange={refresh}
                 onNavigate={(section) => go({ section, node: null, tab: null })}
-                onOpenNode={(id) => go(id ? { section: "nodes", node: id } : { node: null })}
+                onOpenNode={(id) =>
+                  go(id ? { section: "nodes", node: id, tab: null } : { node: null, tab: null })
+                }
                 onTab={(id) => go({ tab: id })}
               />
             ) : (

@@ -85,6 +85,8 @@ export function InfrastructurePanel({
         <MachinesPage
           {...props}
           node={node}
+          tab={tab}
+          onTab={onTab}
           onOpenNode={onOpenNode}
           onCatalogChange={onCatalogChange}
         />

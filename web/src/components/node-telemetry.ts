@@ -6,6 +6,9 @@ import type { EngineCapabilities } from "./engine-capabilities";
 
 export type GPU = {
   name: string;
+  index?: number;
+  uuid?: string;
+  pci_bus_id?: string;
   utilization_pct: number | null;
   temperature_c: number | null;
   power_w: number | null;
@@ -22,6 +25,8 @@ export type NodeSample = {
   memory_total_mib: number | null;
   memory_used_mib: number | null;
   gpus: GPU[];
+  /** The last readings that worked, sent while the machine cannot be read. */
+  last?: NodeSample;
   diagnostics?: {
     kernel?: string;
     driver?: string;
@@ -42,7 +47,11 @@ export type Snapshot = { enabled: boolean; nodes: NodeSample[] };
 export const memory = (used: number | null, total: number | null) =>
   used == null || total == null ? "—" : number(used / 1024) + " / " + number(total / 1024, " GiB");
 
-/** The menu is grouped by how often a page is needed; managed-pool pages come last. */
+/** What is still known when the controller stops answering: the same readings, no longer current. */
+const markStale = (sample: NodeSample): NodeSample =>
+  sample.status === "online" || sample.status === "degraded"
+    ? { ...sample, status: "stale" }
+    : sample;
 
 /** Live readings for every monitored machine, refreshed every five seconds. */
 export function useNodeTelemetry(generation: number) {
@@ -63,7 +72,7 @@ export function useNodeTelemetry(generation: number) {
         }
       } catch (e) {
         if (!c.signal.aborted) {
-          setSnapshot(null);
+          setSnapshot((s) => s && { ...s, nodes: s.nodes.map(markStale) });
           setError(String(e));
         }
       }

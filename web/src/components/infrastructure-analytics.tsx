@@ -57,7 +57,19 @@ const metrics: { key: Metric; label: string; unit: string }[] = [
   { key: "in_flight", label: "Requests through Queen", unit: "" },
 ];
 
-export function AnalyticsPanel({ generation }: { generation: number }) {
+/** Only what belongs to one machine, for that machine's own page. */
+const forMachine = (data: Analytics, id: string): Analytics => {
+  const mine = (s: Series) => s.kind === "node" && s.id === id;
+  return {
+    ...data,
+    series: data.series.filter(mine),
+    alerts: data.alerts.filter((a) => mine(a.series)),
+    benchmarks: [],
+  };
+};
+
+/** History, alerts and speed tests for everything, or history and alerts of one `machine`. */
+export function AnalyticsPanel({ generation, machine }: { generation: number; machine?: string }) {
   const [data, setData] = useState<Analytics | null>(null);
   const [error, setError] = useState("");
   const [series, setSeries] = useState("");
@@ -80,7 +92,7 @@ export function AnalyticsPanel({ generation }: { generation: number }) {
           ) {
             throw new Error("Invalid infrastructure analytics response");
           }
-          setData(result);
+          setData(machine ? forMachine(result, machine) : result);
           setError("");
         }
       } catch (e) {
@@ -96,7 +108,7 @@ export function AnalyticsPanel({ generation }: { generation: number }) {
       c.abort();
       clearTimeout(timer);
     };
-  }, [generation]);
+  }, [generation, machine]);
   useEffect(() => {
     const c = new AbortController();
     if (!key) return () => c.abort();
@@ -161,7 +173,11 @@ export function AnalyticsPanel({ generation }: { generation: number }) {
       <section className="panel" aria-label="Hardware history">
         <PanelHeading
           title="Hardware history"
-          description="One reading a minute for the last 24 hours. Pick a machine, then what to look at."
+          description={
+            machine
+              ? "One reading a minute for the last 24 hours."
+              : "One reading a minute for the last 24 hours. Pick a machine, then what to look at."
+          }
         >
           {data.series.length > 1 && (
             <select aria-label="Machine" value={key} onChange={(e) => setSeries(e.target.value)}>
@@ -209,8 +225,11 @@ export function AnalyticsPanel({ generation }: { generation: number }) {
             </div>
           </>
         ) : (
-          <Empty title="Nothing is being monitored yet">
-            Add a machine in Compute nodes. Its first readings appear a minute or two later.
+          <Empty
+            title={machine ? "No history for this machine yet" : "Nothing is being monitored yet"}
+          >
+            {machine ? "" : "Add a machine under Machines & engines. "}The first readings appear a
+            minute or two after a machine is added.
           </Empty>
         )}
       </section>
@@ -265,56 +284,58 @@ export function AnalyticsPanel({ generation }: { generation: number }) {
           </div>
         )}
       </section>
-      <section className="panel" aria-label="Speed test">
-        <PanelHeading
-          title="Speed test"
-          description={
-            data.benchmark_enabled
-              ? "Owners can run a short synthetic test from a replica that opted in."
-              : "Off. To use it, set benchmark to true under analytics in the controller configuration and name a test model on a replica."
-          }
-        />
-        {data.benchmarks.map((b) => (
-          <div className="settings-body fill" key={b.started_at}>
-            <h3>
-              {b.replica} / {b.engine} <StatusPill state={b.state} />
-            </h3>
-            <p>
-              {b.model} · {new Date(b.started_at).toLocaleString()}
-            </p>
-            <ErrorNote error={b.error ?? ""} />
-            {b.samples.length > 0 && (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Sample</th>
-                      <th>Latency</th>
-                      <th>First output</th>
-                      <th>Output tokens</th>
-                      <th>Tokens/s (total time)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {b.samples.map((s, i) => (
-                      <tr key={i}>
-                        <td>
-                          {i + 1}
-                          {s.error ? " (failed)" : ""}
-                        </td>
-                        <td>{number(s.latency_ms, " ms")}</td>
-                        <td>{number(s.first_output_ms, " ms")}</td>
-                        <td>{number(s.output_tokens)}</td>
-                        <td>{number(s.tokens_per_second)}</td>
+      {!machine && (
+        <section className="panel" aria-label="Speed test">
+          <PanelHeading
+            title="Speed test"
+            description={
+              data.benchmark_enabled
+                ? "Owners can run a short synthetic test from a replica that opted in."
+                : "Off. To use it, set benchmark to true under analytics in the controller configuration and name a test model on a replica."
+            }
+          />
+          {data.benchmarks.map((b) => (
+            <div className="settings-body fill" key={b.started_at}>
+              <h3>
+                {b.replica} / {b.engine} <StatusPill state={b.state} />
+              </h3>
+              <p>
+                {b.model} · {new Date(b.started_at).toLocaleString()}
+              </p>
+              <ErrorNote error={b.error ?? ""} />
+              {b.samples.length > 0 && (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Sample</th>
+                        <th>Latency</th>
+                        <th>First output</th>
+                        <th>Output tokens</th>
+                        <th>Tokens/s (total time)</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        ))}
-      </section>
+                    </thead>
+                    <tbody>
+                      {b.samples.map((s, i) => (
+                        <tr key={i}>
+                          <td>
+                            {i + 1}
+                            {s.error ? " (failed)" : ""}
+                          </td>
+                          <td>{number(s.latency_ms, " ms")}</td>
+                          <td>{number(s.first_output_ms, " ms")}</td>
+                          <td>{number(s.output_tokens)}</td>
+                          <td>{number(s.tokens_per_second)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
     </div>
   );
 }
