@@ -92,6 +92,13 @@ if phase5 and (phase or multi or smoke):
 compare = "--compare-queue" in sys.argv
 if compare and (phase or phase5 or smoke or not (ROOT / "gateway.baseline").is_file()):
     raise SystemExit("Use --compare-queue [--multi] after building gateway.baseline")
+# The old build ignores the option, so one configuration serves both sides of the comparison.
+deferred = "--deferred" in sys.argv
+clients = int(sys.argv[sys.argv.index("--clients") + 1]) if "--clients" in sys.argv else 8
+if (deferred or clients != 8) and not compare:
+    raise SystemExit("--deferred and --clients require --compare-queue")
+if clients not in (8, 32, 64):
+    raise SystemExit("--clients must be 8, 32 or 64")
 profile = "--profile" in sys.argv or multi or phase5 or compare
 
 
@@ -123,6 +130,7 @@ def prepare():
             retention_days=1,
             archive_after="1h",
         ),
+        experimental_deferred_settlement=deferred,
     )
     vk = "sk-bf-" + secrets.token_hex(24)
     (ROOT / "vk").write_text(vk)
@@ -247,12 +255,13 @@ def prepare():
         else:
             raise RuntimeError("bf readiness timeout")
         docker("network", "disconnect", "bridge", names["bf"])
-    for _ in range(30):
-        if execute("queen", "sh", "-c", "grep -i ':1F90 ' /proc/net/tcp* || true"):
-            break
-        time.sleep(0.25)
-    else:
-        raise RuntimeError("queen readiness timeout")
+    for host in ("queen", "baseline") if compare else ("queen",):
+        for _ in range(30):
+            if execute(host, "sh", "-c", "grep -i ':1F90 ' /proc/net/tcp* || true"):
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(f"{host} readiness timeout")
     execute("load", "python", "/traffic.py", "init", *(["--multi"] if multi else []))
 
 
@@ -317,6 +326,12 @@ def reconcile(expected):
     SELECT n,valid,COALESCE(sum(reserved_microusd),0),COALESCE(sum(spent_microusd),0)
     FROM actual LEFT JOIN budget_periods ON key_id=id GROUP BY id,n,valid
     """
+    # Deferred settlement follows the last answer; one that never catches up is an error below.
+    pending = "SELECT count(*) FROM budget_reservations WHERE settled_at IS NULL"
+    for _ in range(50):
+        if execute("pg", "psql", "-U", "postgres", "-At", "-c", pending) == "0":
+            break
+        time.sleep(0.1)
     raw = execute("pg", "psql", "-U", "postgres", "-At", "-c", query)
     rows = [list(map(int, line.split("|"))) for line in raw.splitlines()]
     keys = 8 if multi else 1
@@ -330,23 +345,29 @@ def compare_queue():
     import hashlib
     paths = {"baseline": "gateway.baseline", "queen": "gateway"}
     hashes = {h: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for h, p in paths.items()}
-    path = ROOT / f"queue-{8 if multi else 1}keys-{NET}.jsonl"
+    kind = "settle" if deferred else "queue"
+    size = "" if clients == 8 and not deferred else f"{clients}clients-"
+    path = ROOT / f"{kind}-{8 if multi else 1}keys-{size}{NET}.jsonl"
+    warm, n = 8 * clients, 50 * clients
     print(path.name, flush=True)
     expected = 0
     with path.open("x") as out:
         for mode in ("chat", "stream"):
             for host in paths:
-                traffic("queen", mode, 8, 64, baseline=host=="baseline")
-                expected += 64
+                traffic("queen", mode, clients, warm, baseline=host=="baseline")
+                expected += warm
                 reconcile(expected)
             for rep in range(4):
                 for host in (list(paths) if rep % 2 == 0 else list(reversed(paths))):
                     before = billing(host)
-                    result = traffic("queen", mode, 8, 400, baseline=host=="baseline")
+                    cpu, _ = sample(host)
+                    result = traffic("queen", mode, clients, n, baseline=host=="baseline")
+                    end, _ = sample(host)
                     stats = averages(before, billing(host))
                     expected += result["requests"]
                     audit = reconcile(expected)
                     result.update(round=rep+1, variant=host, sha256=hashes[host],
+                                  cpu_ms_per_request=(end-cpu)/n,
                                   billing=stats, ledger=audit)
                     print(json.dumps(result), file=out, flush=True)
                     print(mode, rep+1, host, round(result["rps"]), round(stats["queue_ms"],4), flush=True)

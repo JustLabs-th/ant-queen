@@ -1,4 +1,4 @@
-"""Validate complete paired runs and summarize medians by key count."""
+"""Validate complete paired runs and summarize medians by key count and clients."""
 
 from collections import defaultdict
 import json
@@ -18,29 +18,31 @@ def summarize(paths):
         keys = rows[0]["ledger"]["keys"]
         if keys not in (1, 8):
             raise ValueError(f"{path}: invalid key count")
+        clients = rows[0]["concurrency"]
+        size = 50 * clients
         expected = 0
         for i, row in enumerate(rows):
             mode = "chat" if i < 8 else "stream"
             rep = (i % 8) // 2
             host = order[(i + rep) % 2]
             if i % 8 == 0:
-                expected += 128
-            expected += 400
+                expected += 16 * clients
+            expected += size
             n = expected // keys
             if (
                 (row["mode"], row["round"], row["variant"]) != (mode, rep + 1, host)
-                or row["requests"] != 400
-                or row["upstream"] != 400
-                or row["concurrency"] != 8
+                or row["requests"] != size
+                or row["upstream"] != size
+                or row["concurrency"] != clients
                 or row["ledger"] != dict(keys=keys, checked_per_key=n,
                                           spent_per_key=n * 76, reserved=0)
                 or builds.setdefault(host, row["sha256"]) != row["sha256"]
             ):
                 raise ValueError(f"{path}: inconsistent row {i+1}")
-            groups[keys, mode, host].append(row)
+            groups[keys, clients, mode, host].append(row)
     if len(set(builds.values())) != 2:
         raise ValueError("Expected two different gateway builds")
-    print("keys mode build rounds RPS P95_ms queue_ms batch_size")
+    print("keys clients mode build rounds RPS P95_ms queue_ms batch_size")
     for group, rows in sorted(groups.items()):
         values = [median(row[k] for row in rows) for k in ("rps", "p95_ms")]
         values += [median(row["billing"][k] for row in rows)

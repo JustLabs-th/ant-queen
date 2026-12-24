@@ -122,7 +122,7 @@ def run(host, mode, workers, n, duration=0):
         local_headers = headers.copy()
         if host == "queen" and "--multi" in sys.argv:
             local_headers["Authorization"] = (
-                "Bearer " + Path(f"/tmp/key-{worker}").read_text()
+                "Bearer " + Path(f"/tmp/key-{worker % 8}").read_text()
             )
         target = "baseline" if "--baseline" in sys.argv else host
         if target == "baseline":

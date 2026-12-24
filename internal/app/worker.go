@@ -62,6 +62,9 @@ func (w *Worker) Tick(ctx context.Context) error {
 			return e
 		}
 	}
+	if e = w.Store.SettleAllPending(ctx); e != nil {
+		return e
+	}
 	if e = drain(ctx, w.archiveOne); e != nil {
 		return e
 	}
@@ -136,7 +139,9 @@ func (w *Worker) expireOne(ctx context.Context) (bool, error) {
 	defer tx.Rollback(ctx)
 	var id string
 	var key *string
-	e = tx.QueryRow(ctx, `SELECT id,archive_key FROM requests WHERE finished_at IS NOT NULL AND expires_at<now() FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &key)
+	// Deleting a request deletes its reservation, so one still to be settled would leave the key's budget held.
+	e = tx.QueryRow(ctx, `SELECT id,archive_key FROM requests r WHERE finished_at IS NOT NULL AND expires_at<now()
+ AND NOT EXISTS (SELECT FROM budget_reservations WHERE request_id=r.id AND settled_at IS NULL) FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&id, &key)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return false, nil
 	}

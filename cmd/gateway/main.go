@@ -74,6 +74,9 @@ func run() error {
 		return e
 	}
 	slog.Info("gateway listening", "address", c.Listen, "auth_mode", c.Auth.Mode)
+	if c.DeferredSettlement {
+		slog.Info("experimental deferred settlement is on: spent budget follows each answer in the background")
+	}
 	if c.Auth.Mode == "disabled" && c.Auth.InsecureAllowRemote {
 		slog.Warn("SSO is off and auth.insecure_allow_remote is set: anyone who reaches this port is an Owner and can read captured conversations; use this for a development container only")
 	}

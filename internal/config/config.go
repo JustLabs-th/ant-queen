@@ -42,6 +42,10 @@ type Config struct {
 	RetryBudgetPerMinute int `yaml:"retry_budget_per_minute" json:"retry_budget_per_minute"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout" json:"shutdown_timeout"`
 	MaxRetries      int                 `yaml:"max_retries" json:"max_retries"`
+	// DeferredSettlement records a non-streamed answer and what it used in one commit, and moves the amount to the
+	// key's balance in the background (docs/gateway-settlement-proposal.md). Experimental; the archive worker must
+	// be running, since it settles what a stopped gateway left.
+	DeferredSettlement bool `yaml:"experimental_deferred_settlement" json:"experimental_deferred_settlement"`
 	// Email turns on the built-in email__send tool; without it the tool does not exist.
 	Email *mailer.Config `yaml:"email" json:"email"`
 	// Link configures the worker link (docs/worker-link.md).
