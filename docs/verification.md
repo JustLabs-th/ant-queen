@@ -21,9 +21,12 @@ migration 30) are in `~/ant-queen/updates/38fb106/`. Times below are the server'
   `/admin` still 200. One key listed the models 9 times, all 200.
 - **Rollback:** `VERSION=e949e3b` and `docker compose up -d`; the added column does not affect the older version. To undo
   the migration as well, restore the dump.
-- **Not checked:** a chat. In those 13 hours no request reached a provider, so the changed path of an answer has run only
-  in tests and on the GB10, not on production. Also not checked: the pages with an SSO sign-in on production, and a start,
-  stop or activation there, because production has no profile.
+- **First chats (2026-12-24, 00:35 UTC):** none had reached a provider until then. Two streamed chats sent from the
+  Playground on production completed with 200 through `spark-qwen4`, with first output after 0.4 s and 2.2 s, and tokens and
+  cost recorded. Both were then archived.
+- **Not checked:** which replica answered, on production, because `spark-qwen4` is a direct provider and not a pool of the
+  controller; the other new pages with an SSO sign-in there; a start, stop or activation, because production has no
+  profile.
 
 ## Machine capabilities, service commands and key policies: queen `e949e3b` · 2026-12-23
 
