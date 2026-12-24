@@ -92,7 +92,7 @@ def api(host, path, body=None):
     return json.loads(data)
 
 
-def run(host, mode, workers, n):
+def run(host, mode, workers, n, duration=0):
     stream = mode == "stream"
     body = json.dumps(
         dict(
@@ -124,16 +124,21 @@ def run(host, mode, workers, n):
             local_headers["Authorization"] = (
                 "Bearer " + Path(f"/tmp/key-{worker}").read_text()
             )
-        conn = http.client.HTTPConnection(host, 8080, timeout=15)
+        target = "baseline" if "--baseline" in sys.argv else host
+        if target == "baseline":
+            local_headers["Host"] = "queen:8080"
+        conn = http.client.HTTPConnection(target, 8080, timeout=15)
         results = []
         barrier.wait()
         go.wait()
-        for i in range(worker, n, workers):
+        i = worker
+        while (time.perf_counter() < deadline if duration else i < n):
             payload = (
                 body
                 if mode != "miss"
                 else body.replace("Repeat", f"{stamp}-{i} Repeat")
             )
+            i += workers
             start = time.perf_counter()
             conn.request("POST", "/v1/chat/completions", payload, local_headers)
             resp = conn.getresponse()
@@ -175,9 +180,12 @@ def run(host, mode, workers, n):
         futures = [pool.submit(batch, i) for i in range(workers)]
         barrier.wait()
         start = time.perf_counter()
+        deadline = start + duration
         go.set()
         rows = [row for future in futures for row in future.result()]
         elapsed = time.perf_counter() - start
+    if duration:
+        n = len(rows)
     upstream = api("mock", "/count") - before
     if upstream != (0 if mode == "hit" else n):
         raise RuntimeError(f"unexpected upstream calls: {upstream}")
@@ -190,6 +198,7 @@ def run(host, mode, workers, n):
         upstream=upstream,
         seconds=elapsed,
         rps=n / elapsed,
+        mean_ms=math.fsum(latencies) / n,
     )
     for p in (50, 95, 99):
         out[f"p{p}_ms"] = latencies[math.ceil(n * p / 100) - 1]
@@ -199,7 +208,7 @@ def run(host, mode, workers, n):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "mock":
+    if sys.argv[1:] == ["mock"]:
         http.server.ThreadingHTTPServer.request_queue_size = 128
         http.server.ThreadingHTTPServer(("", 8080), Mock).serve_forever()
     elif sys.argv[1] == "init":
@@ -220,4 +229,4 @@ if __name__ == "__main__":
             ) as f:
                 f.write(key["token"])
     else:
-        run(sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+        run(sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]) if "--duration" in sys.argv else 0)

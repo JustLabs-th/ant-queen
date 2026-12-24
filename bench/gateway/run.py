@@ -52,7 +52,7 @@ def sample(host):
     return (int(stat[11]) + int(stat[12])) * 10, int(stat[21]) / 256
 
 
-def traffic(host, mode, workers, n):
+def traffic(host, mode, workers, n, seconds=0, baseline=False):
     return json.loads(
         execute(
             "load",
@@ -62,6 +62,8 @@ def traffic(host, mode, workers, n):
             mode,
             str(workers),
             str(n),
+            *(["--baseline"] if baseline else []),
+            *([str(seconds), "--duration"] if seconds else []),
             *(["--multi"] if multi else []),
         )
     )
@@ -78,7 +80,19 @@ else:
 multi = "--multi" in sys.argv
 if "--datasync" in sys.argv and "--phase3" not in sys.argv:
     raise SystemExit("--datasync requires --phase3 to keep baseline results separate")
-profile = "--profile" in sys.argv or multi
+phase5 = "--phase5" in sys.argv
+diagnostic = "--explicit-commit" in sys.argv
+duration = int(sys.argv[sys.argv.index("--seconds") + 1]) if "--seconds" in sys.argv else 0
+if "--seconds" in sys.argv and not 1 <= duration <= 600:
+    raise SystemExit("--seconds must be in 1..600 per mode")
+if (duration or diagnostic) and not phase5:
+    raise SystemExit("--seconds and --explicit-commit require --phase5")
+if phase5 and (phase or multi or smoke):
+    raise SystemExit("--phase5 runs single-key trials separately")
+compare = "--compare-queue" in sys.argv
+if compare and (phase or phase5 or smoke or not (ROOT / "gateway.baseline").is_file()):
+    raise SystemExit("Use --compare-queue [--multi] after building gateway.baseline")
+profile = "--profile" in sys.argv or multi or phase5 or compare
 
 
 def prepare():
@@ -216,8 +230,11 @@ def prepare():
         "/bench/gateway",
         "-config",
         "/bench/queen.json",
-        flags=mount,
+        flags=(*mount, *(["-e", "ANT_BENCH_EXPLICIT_COMMIT=1"] if diagnostic else [])),
     )
+    if compare:
+        launch("baseline", "alpine:latest", "/bench/gateway.baseline",
+               "-config", "/bench/queen.json", flags=mount)
     if not profile:
         for _ in range(55):
             state = docker("inspect", "--format", "{{.State.Status}}", names["bf"])
@@ -253,6 +270,122 @@ for line in r.read().decode().splitlines():
     raw = execute("load", "python", "-c", code)
     assert raw
     return {s.split('"')[1]: float(s.split()[-1]) for s in raw.splitlines()}
+
+
+def billing(host="queen"):
+    raw = execute("load", "python", "-c", """
+import urllib.request
+req = urllib.request.Request("http://TARGET:8080/metrics", headers={"Host":"queen:8080"})
+with urllib.request.urlopen(req, timeout=10) as r:
+    for line in r.read().decode().splitlines():
+        if line.startswith("gateway_billing_") and ("_sum" in line or "_count" in line):
+            print(line)
+""".replace("TARGET", host))
+    return {line.split()[0]: float(line.split()[1]) for line in raw.splitlines()}
+
+
+def averages(before, after):
+    values = {}
+    for key, value in after.items():
+        if "_sum" not in key:
+            continue
+        count_key = key.replace("_sum", "_count")
+        count = after[count_key] - before.get(count_key, 0)
+        if count:
+            total = value - before.get(key, 0)
+            if "batch_size" in key:
+                values["batch_size"] = total / count
+                values["transactions"] = int(count)
+            else:
+                values[key.split('"')[1] + "_ms"] = 1000 * total / count
+    return values
+
+
+def reconcile(expected):
+    # The isolated database contains exactly the warmups and measured calls.
+    # Check each key independently, including the 12 + 32*2 mock charge.
+    query = """
+    WITH actual AS (
+      SELECT k.id, count(r.id) AS n,
+        count(*) FILTER (WHERE r.state='completed' AND r.usage_status='reported'
+          AND r.cost_microusd=76 AND l.cost_microusd=76 AND l.status='reported'
+          AND b.settled_at IS NOT NULL AND b.key_id=k.id) AS valid
+      FROM api_keys k LEFT JOIN requests r ON r.key_id=k.id
+      LEFT JOIN usage_ledger l ON l.request_id=r.id
+      LEFT JOIN budget_reservations b ON b.request_id=r.id GROUP BY k.id
+    )
+    SELECT n,valid,COALESCE(sum(reserved_microusd),0),COALESCE(sum(spent_microusd),0)
+    FROM actual LEFT JOIN budget_periods ON key_id=id GROUP BY id,n,valid
+    """
+    raw = execute("pg", "psql", "-U", "postgres", "-At", "-c", query)
+    rows = [list(map(int, line.split("|"))) for line in raw.splitlines()]
+    keys = 8 if multi else 1
+    n = expected // keys
+    if rows != [[n, n, 0, n * 76]] * keys:
+        raise RuntimeError(f"ledger mismatch at {expected}: {rows}")
+    return dict(keys=keys, checked_per_key=n, spent_per_key=n * 76, reserved=0)
+
+
+def compare_queue():
+    import hashlib
+    paths = {"baseline": "gateway.baseline", "queen": "gateway"}
+    hashes = {h: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for h, p in paths.items()}
+    path = ROOT / f"queue-{8 if multi else 1}keys-{NET}.jsonl"
+    print(path.name, flush=True)
+    expected = 0
+    with path.open("x") as out:
+        for mode in ("chat", "stream"):
+            for host in paths:
+                traffic("queen", mode, 8, 64, baseline=host=="baseline")
+                expected += 64
+                reconcile(expected)
+            for rep in range(4):
+                for host in (list(paths) if rep % 2 == 0 else list(reversed(paths))):
+                    before = billing(host)
+                    result = traffic("queen", mode, 8, 400, baseline=host=="baseline")
+                    stats = averages(before, billing(host))
+                    expected += result["requests"]
+                    audit = reconcile(expected)
+                    result.update(round=rep+1, variant=host, sha256=hashes[host],
+                                  billing=stats, ledger=audit)
+                    print(json.dumps(result), file=out, flush=True)
+                    print(mode, rep+1, host, round(result["rps"]), round(stats["queue_ms"],4), flush=True)
+
+
+def phase5_trials():
+    path = ROOT / f"phase5-{time.strftime('%Y%m%d-%H%M%S')}-{NET}.jsonl"
+    print(path.name, flush=True)
+    expected = 0
+    with path.open("x") as out:
+        for host in ("mock", "queen"):
+            for mode in ("chat", "stream"):
+                traffic(host, mode, 8, 64)
+                if host == "queen":
+                    expected += 64
+                    reconcile(expected)
+                for rep in range(1 if duration else 3):
+                    stage_start = stages() if host == "queen" else {}
+                    before = billing() if host == "queen" else {}
+                    cpu, _ = sample(host)
+                    result = traffic(host, mode, 8, 400, duration)
+                    end, rss = sample(host)
+                    stats = averages(before, billing()) if host == "queen" else {}
+                    if host == "queen" and not {"queue_ms", "batch_size", "acquire_ms",
+                            "commit_ms" if diagnostic else "sql_commit_ms"} <= stats.keys():
+                        raise RuntimeError(f"missing billing metrics {stats}")
+                    if host == "queen":
+                        n = result["requests"]
+                        expected += n
+                        result["stage_ms"] = {
+                            key: 1000 * (total - stage_start.get(key, 0)) / n
+                            for key, total in stages().items()
+                        }
+                        result["ledger"] = reconcile(expected)
+                    result.update(round=rep+1, duration_target=duration, key_rpm=100000 if host=="queen" else None,
+                                  explicit_commit=diagnostic, billing=stats,
+                                  cpu_ms_per_request=(end-cpu)/result["requests"], rss_mib=rss)
+                    print(json.dumps(result), file=out, flush=True)
+                    print(host, mode, rep+1, round(result["rps"]), flush=True)
 
 
 def profile_stages():
@@ -341,7 +474,14 @@ if __name__ == "__main__":
     docker("network", "create", "--internal", NET)
     try:
         prepare()
-        profile_stages() if profile else measure()
+        if compare:
+            compare_queue()
+        elif phase5:
+            phase5_trials()
+        elif profile:
+            profile_stages()
+        else:
+            measure()
     except Exception:
         for alias in ("queen", "bf"):
             if alias in names:

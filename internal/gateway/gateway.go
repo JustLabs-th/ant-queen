@@ -95,6 +95,9 @@ func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Regi
 	}
 	t := providerTransport(c, limit)
 	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(metadataGuard{t}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if s != nil {
+		s.RegisterBillingMetrics(reg)
+	}
 	g.completions = newCompletionCache(reg)
 	g.breaker = newBreaker(reg)
 	g.retries = newRetryBudget(c.RetryBudgetPerMinute, reg)

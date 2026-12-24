@@ -1,6 +1,8 @@
 # ant-queen เทียบกับ Bifrost · 23 ธันวาคม 2026
 
-อ่าน [ผลล่าสุด Phase 4](phase4.md) หรือย้อนดู [Phase 3](phase3.md) และ [Phase 2](phase2.md)
+ผลล่าสุด [Phase 5.5 งบเวลาและแนวทางทดลอง](phase55.md) · [Phase 5.4 เทียบคิวเดิมและใหม่ พร้อมตรวจยอดทุกครั้ง](phase54.md)
+
+อ่าน [ผลวัดคิวและทดสอบ crash ใน Phase 5](phase5.md) หรือดู [ผลเทียบ Bifrost ใน Phase 4](phase4.md) หรือย้อนดู [Phase 3](phase3.md) และ [Phase 2](phase2.md)
 
 ## ข้อสรุป
 
