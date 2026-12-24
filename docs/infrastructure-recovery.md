@@ -66,10 +66,10 @@ Do these on a machine and a pool that serve nobody. A result from a test, a mock
 
 | Drill | Expected | Date and machine | Result |
 |---|---|---|---|
-| Lose the answer of a start after it reached the machine | Outcome unknown, one process on the machine, no second start | 2026-12-23, GB10 with TensorFold | Passed. The answer was dropped at the controller; no cable was pulled |
-| Restart the controller while the model loads | Drained, the same operation is still listed, nothing sent again | 2026-12-23, GB10 with TensorFold | Passed |
-| Drain while a long answer streams | The answer finishes, no new request arrives | 2026-12-23, GB10 with TensorFold | Passed |
-| Stop while the engine is busy, then with its metrics blocked | Refused both times | 2026-12-23, GB10 with TensorFold | Passed |
+| Lose the answer of a start after it reached the machine | Outcome unknown, one process on the machine, no second start | 2026-12-23, GB10 with TensorFold; 2026-12-24, RTX 5090 with vLLM | Passed. The answer was dropped at the controller; no cable was pulled |
+| Restart the controller while the model loads | Drained, the same operation is still listed, nothing sent again | 2026-12-23, GB10 with TensorFold; 2026-12-24, RTX 5090 with vLLM | Passed |
+| Drain while a long answer streams | The answer finishes, no new request arrives | 2026-12-23, GB10 with TensorFold; 2026-12-24, RTX 5090 with vLLM | Passed |
+| Stop while the engine is busy, then with its metrics blocked | Refused both times | 2026-12-23, GB10 with TensorFold; 2026-12-24, RTX 5090 with vLLM | Passed |
 | Activate, then roll back to the previous replica | The alias answers from the previous replica | | Not rehearsed |
 | Cancel after **Use existing drained engine** | The engine keeps running | 2026-12-23, GB10 with TensorFold | Passed |
 | Recover from an unknown outcome with this page only | Done by someone who did not write it | | Not rehearsed |
