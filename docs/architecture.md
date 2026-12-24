@@ -94,7 +94,7 @@ Connectors let Ant Code use tools from external systems through the gateway, whi
 3. Acquire Redis RPM/concurrency admission, then reserve estimated monthly budget in PostgreSQL.
 4. Create an attempt and persist its transformed upstream request before sending it.
 5. Capture safe upstream response metadata, raw response bytes or SSE frames, then capture the transformed client payload before writing it to the client.
-6. Complete the attempt, settle the reservation and write terminal request state in a transaction.
+6. Complete the attempt, settle the reservation and write terminal request state in a transaction. With `experimental_deferred_settlement`, a non-streamed answer is instead closed in the commit that keeps it, and its reservation is settled in the background (`internal/store/settlement.go`).
 
 Event IDs preserve order, and attempt IDs distinguish retries. `payload_base64` is the authoritative lossless payload representation in the Admin API; `payload_text` is a convenience UTF-8 rendering. Nonstream response chunks can be concatenated in event order to reconstruct upstream bodies. SSE frames are preserved separately.
 

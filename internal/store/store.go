@@ -31,6 +31,7 @@ type Store struct {
 	// settings caches the Admin UI settings (see Settings).
 	settings settingsCache
 	billing  billingQueue
+	settling coalescer
 }
 
 func New(ctx context.Context, dsn string, c Sealer) (*Store, error) {
@@ -334,14 +335,9 @@ func (s *Store) CaptureEvents(ctx context.Context, requestID, attemptID string, 
 	if attemptID != "" {
 		aid = &attemptID
 	}
-	stages := make([]string, len(events))
-	payloads := make([][]byte, len(events))
-	for i, v := range events {
-		sealed, e := s.sealIf(v.Payload, requestID, encrypted)
-		if e != nil {
-			return e
-		}
-		stages[i], payloads[i] = v.Stage, sealed
+	stages, payloads, e := s.sealEvents(requestID, encrypted, events)
+	if e != nil {
+		return e
 	}
 	tag, e := s.DB.Exec(ctx, `WITH r AS (UPDATE requests SET last_activity_at=now() WHERE id=$1 AND `+capturable+` AND encrypted=$5 RETURNING id)
 INSERT INTO capture_events(request_id,attempt_id,stage,payload)
@@ -354,6 +350,21 @@ SELECT r.id, $2, e.stage, e.payload FROM r, unnest($3::text[], $4::bytea[]) WITH
 		return errors.New("request is not capturable")
 	}
 	return nil
+}
+
+// sealEvents splits events into the two arrays a statement unnests, sealing the payloads when the request is
+// kept encrypted. Both are non-nil, so an empty list reaches SQL as an empty array, not NULL.
+func (s *Store) sealEvents(requestID string, encrypted bool, events []CaptureEvent) ([]string, [][]byte, error) {
+	stages := make([]string, len(events))
+	payloads := make([][]byte, len(events))
+	for i, v := range events {
+		sealed, e := s.sealIf(v.Payload, requestID, encrypted)
+		if e != nil {
+			return nil, nil, e
+		}
+		stages[i], payloads[i] = v.Stage, sealed
+	}
+	return stages, payloads, nil
 }
 
 // StartAttempt journals the outgoing request in the same commit as the
@@ -501,47 +512,6 @@ func reservationResult(active, reserved bool, err error) error {
 		return ErrBudget
 	}
 	return nil
-}
-
-func (s *Store) Finish(ctx context.Context, r Request) error {
-	return s.FinishWithAttempt(ctx, r, "", 0)
-}
-
-func (s *Store) FinishWithAttempt(ctx context.Context, r Request, aid string, status int) error {
-	// Serialize with capture, recovery and other finishers. A second call
-	// still finds the request but produces no charge or ledger row. All
-	// writes commit together, without holding the balance across round trips.
-	var id string
-	key := ""
-	if r.KeyID != nil {
-		key = *r.KeyID
-	}
-	return s.bill(ctx, key, `WITH target AS (
- SELECT id,finished_at FROM requests WHERE id=$1 FOR UPDATE
-), settled AS (
- UPDATE budget_reservations b SET settled_at=now()
- FROM target t WHERE b.request_id=t.id AND t.finished_at IS NULL AND b.settled_at IS NULL
- RETURNING b.request_id,b.key_id,b.period,b.amount_microusd
-), charge AS (
- SELECT t.id,s.key_id,s.period,s.amount_microusd,
-   CASE WHEN s.request_id IS NOT NULL AND $7::text='unknown' THEN s.amount_microusd ELSE $6::bigint END AS cost,
-   CASE WHEN s.request_id IS NOT NULL AND $7='unknown' THEN 'estimated_unknown' ELSE $7 END AS status
- FROM target t LEFT JOIN settled s ON s.request_id=t.id WHERE t.finished_at IS NULL
-), balance AS (
- UPDATE budget_periods b SET reserved_microusd=b.reserved_microusd-c.amount_microusd,
-   spent_microusd=b.spent_microusd+c.cost
- FROM charge c WHERE b.key_id=c.key_id AND b.period=c.period
-), ledger AS (
- INSERT INTO usage_ledger(request_id,cost_microusd,status) SELECT id,cost,status FROM charge
-), last_attempt AS (
- UPDATE request_attempts a SET state=$2,http_status=$12,finished_at=now()
- FROM charge c WHERE a.request_id=c.id AND a.id=$11 AND a.finished_at IS NULL
-), completed AS (
- UPDATE requests r SET state=$2,http_status=$3,input_tokens=$4,output_tokens=$5,
-   cost_microusd=c.cost,usage_status=c.status,error_code=$8,finished_at=now(),first_output_at=$9,provider=$10
- FROM charge c WHERE r.id=c.id
-)
-SELECT id FROM target`, []any{r.ID, r.State, r.Status, r.Input, r.Output, r.Cost, r.UsageStatus, r.Error, r.FirstOutputAt, r.Provider, aid, status}, []any{&id})
 }
 
 type Filter struct {

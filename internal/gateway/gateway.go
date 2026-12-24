@@ -99,6 +99,9 @@ func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Regi
 	}
 	t := providerTransport(c, limit)
 	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(metadataGuard{t}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if s != nil {
+		s.RegisterBillingMetrics(reg)
+	}
 	g.completions = newCompletionCache(reg)
 	g.breaker = newBreaker(reg)
 	g.retries = newRetryBudget(c.RetryBudgetPerMinute, reg)
@@ -378,6 +381,8 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	var aid string
 	var pending bool
+	// answerRecorded: the request was to be closed together with its answer, its reservation settled later.
+	var answerRecorded bool
 	var upstreamStatus int
 	var cacheKey completionKey
 	var cacheBody []byte
@@ -397,7 +402,15 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 		if pending {
 			lastAttempt = aid
 		}
-		finishErr := g.Store.FinishWithAttempt(finishCtx, record, lastAttempt, upstreamStatus)
+		var finishErr error
+		if !answerRecorded {
+			finishErr = g.Store.FinishWithAttempt(finishCtx, record, lastAttempt, upstreamStatus)
+		} else if record.State != "completed" {
+			finishErr = g.finishUndelivered(finishCtx, record, lastAttempt, upstreamStatus)
+		}
+		if answerRecorded {
+			g.Store.SettleSoon(k.ID)
+		}
 		finishTimer.ObserveDuration()
 		if finishErr != nil {
 			slog.Error("request finalization failed", "request_id", rid)
@@ -521,7 +534,8 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	reserveBudget := func(amount int64) bool {
 		reserveTimer := measureStage("reserve")
-		err := g.Store.Reserve(ctx, rid, k.ID, amount)
+		reserve := func() error { return g.Store.Reserve(ctx, rid, k.ID, amount) }
+		err := g.settleAndRetry(ctx, k.ID, reserve(), reserve)
 		reserveTimer.ObserveDuration()
 		if err != nil {
 			if errors.Is(err, store.ErrBudget) {
@@ -653,6 +667,11 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 				}
 				aid, e = g.Store.ReserveAttempt(ctx, &record, k.ID, model.Model, reserve, body)
 			}
+			// A refused admission still recorded the request, so only the reservation is tried again.
+			e = g.settleAndRetry(ctx, k.ID, e, func() (err error) {
+				aid, err = g.Store.ReserveAttempt(ctx, &record, k.ID, model.Model, reserve, body)
+				return err
+			})
 			timer.ObserveDuration()
 			if errors.Is(e, store.ErrBudget) {
 				record.State = "rejected"
@@ -935,7 +954,20 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 			}
 			timer := measureStage("capture")
 			journalCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			err := g.Store.CaptureEvents(journalCtx, rid, aid, record.Encrypted, events...)
+			var err error
+			if e == nil && g.Config.DeferredSettlement {
+				// Record the outcome in the commit that keeps the answer. record changes only once that is
+				// durable, so a failure is still reported to the caller as one.
+				answered := record
+				answered.Status = http.StatusOK
+				complete(&answered, u, model, uncertainCost)
+				answerRecorded = true
+				if err = g.Store.RecordAnswer(journalCtx, answered, aid, upstreamStatus, events...); err == nil {
+					record = answered
+				}
+			} else {
+				err = g.Store.CaptureEvents(journalCtx, rid, aid, record.Encrypted, events...)
+			}
 			stop()
 			timer.ObserveDuration()
 			if err != nil {
@@ -984,16 +1016,7 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 			fail(502, "response_interrupted", "Provider response could not be completed")
 		}
 	} else {
-		record.State = "completed"
-		if u.Known {
-			record.Input = u.Input
-			record.Output = u.Output
-			record.Cost = Cost(model, u.Input, u.Output) + uncertainCost
-			record.UsageStatus = "reported"
-			if uncertainCost > 0 {
-				record.UsageStatus = "partially_estimated"
-			}
-		}
+		complete(&record, u, model, uncertainCost)
 	}
 }
 

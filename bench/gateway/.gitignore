@@ -1,4 +1,6 @@
 /gateway
+/gateway.baseline
+/queue-*.partial
 /migrate
 /queen.json
 /bf.json

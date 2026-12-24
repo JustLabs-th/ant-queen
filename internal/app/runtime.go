@@ -60,4 +60,8 @@ func Open(ctx context.Context, c config.Config) (*Runtime, error) {
 	}
 	return r, nil
 }
-func (r *Runtime) Close() { r.Quota.Client.Close(); r.Store.DB.Close() }
+func (r *Runtime) Close() {
+	r.Store.WaitForSettling()
+	r.Quota.Client.Close()
+	r.Store.DB.Close()
+}

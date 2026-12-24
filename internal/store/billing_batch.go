@@ -3,19 +3,25 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // PostgreSQL already serializes writes to a key's monthly balance. While a
 // commit is in flight, group the next writes to that same key, in arrival
 // order, for a single durable commit. No timer and no background backlog.
 type billingQueue struct {
-	mu      sync.Mutex
-	waiting map[string][]*billingOp
+	once     sync.Once
+	metrics  *prometheus.HistogramVec
+	sizes    prometheus.Histogram
+	explicit bool
+	mu       sync.Mutex
+	waiting  map[string][]*billingOp
 }
 
 type billingOp struct {
@@ -23,20 +29,22 @@ type billingOp struct {
 	sql        string
 	args, dest []any
 	done       chan error
+	queued     time.Time
 }
 
 func (s *Store) bill(ctx context.Context, key, sql string, args, dest []any) error {
 	if key == "" {
-		return s.DB.QueryRow(ctx, sql, args...).Scan(dest...)
+		return s.singleBill(ctx, sql, args, dest)
 	}
 	q := &s.billing
-	op := &billingOp{ctx, sql, args, dest, make(chan error, 1)}
+	queued := time.Now()
 	q.mu.Lock()
 	if q.waiting == nil {
 		q.waiting = make(map[string][]*billingOp)
 	}
 	pending, running := q.waiting[key]
 	if running {
+		op := &billingOp{ctx, sql, args, dest, make(chan error, 1), queued}
 		q.waiting[key] = append(pending, op)
 		q.mu.Unlock()
 		select {
@@ -59,34 +67,40 @@ func (s *Store) bill(ctx context.Context, key, sql string, args, dest []any) err
 	}
 	q.waiting[key] = nil
 	q.mu.Unlock()
-	err := s.DB.QueryRow(ctx, sql, args...).Scan(dest...)
-	s.nextBillingBatch(key)
+	q.observe("queue", queued)
+	err := s.singleBill(ctx, sql, args, dest)
+	if group := q.take(key); len(group) > 0 {
+		// A single drainer owns this key until it observes the queue empty.
+		// Do not make the first caller wait for subsequent commits.
+		go func() {
+			for len(group) > 0 {
+				s.commitBills(group)
+				group = q.take(key)
+			}
+		}()
+	}
 	return err
 }
 
-func (s *Store) nextBillingBatch(key string) {
-	q := &s.billing
+func (q *billingQueue) take(key string) []*billingOp {
 	q.mu.Lock()
 	pending := q.waiting[key]
 	if len(pending) == 0 {
 		delete(q.waiting, key)
 		q.mu.Unlock()
-		return
+		return nil
 	}
 	n := min(len(pending), 16)
 	q.waiting[key] = pending[n:]
 	// Cap the slice so additional enqueues cannot overwrite the active batch.
 	group := pending[:n:n]
 	q.mu.Unlock()
-	go func() {
-		defer s.nextBillingBatch(key)
-		s.commitBills(group)
-	}()
+	return group
 }
 
 func (s *Store) commitBills(group []*billingOp) {
 	defer clear(group)
-	batch := &pgx.Batch{}
+	batch := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, len(group))}
 	live := group[:0]
 	for _, op := range group {
 		if op == nil {
@@ -96,6 +110,7 @@ func (s *Store) commitBills(group []*billingOp) {
 			op.done <- err
 			continue
 		}
+		s.billing.observe("queue", op.queued)
 		live = append(live, op)
 		batch.Queue(op.sql, op.args...)
 	}
@@ -106,12 +121,15 @@ func (s *Store) commitBills(group []*billingOp) {
 		// A single client's disconnect must not cancel other callers' commits.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		results := s.DB.SendBatch(ctx, batch)
 		scanErrors := make([]error, len(live))
-		for i, op := range live {
-			scanErrors[i] = results.QueryRow().Scan(op.dest...)
-		}
-		err := results.Close()
+		err := s.billingRun(ctx, len(live), func(db billingDB) error {
+			results := db.SendBatch(ctx, batch)
+			for i, op := range live {
+				scanErrors[i] = results.QueryRow().Scan(op.dest...)
+			}
+			return results.Close()
+		})
+
 		var pgErr *pgconn.PgError
 		// A SQL exception aborts the implicit transaction. Only then is it
 		// safe to isolate the bad statement by retrying each one separately.
@@ -123,6 +141,70 @@ func (s *Store) commitBills(group []*billingOp) {
 		}
 	}
 	for _, op := range live {
-		op.done <- s.DB.QueryRow(op.ctx, op.sql, op.args...).Scan(op.dest...)
+		op.done <- s.singleBill(op.ctx, op.sql, op.args, op.dest)
 	}
+}
+
+// RegisterBillingMetrics runs at gateway startup, before accepting traffic.
+func (s *Store) RegisterBillingMetrics(reg *prometheus.Registry) {
+	q := &s.billing
+	q.once.Do(func() {
+		q.metrics = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "gateway_billing_seconds", Help: "Billing queue per live operation and database timings per transaction. Implicit SQL includes commit.", Buckets: prometheus.ExponentialBuckets(.00001, 2, 18)}, []string{"stage"})
+		q.sizes = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_billing_batch_size", Help: "Live statements per attempted billing transaction.", Buckets: []float64{1, 2, 4, 8, 16}})
+		q.explicit = os.Getenv("ANT_BENCH_EXPLICIT_COMMIT") == "1"
+	})
+	reg.MustRegister(q.metrics, q.sizes)
+}
+
+func (q *billingQueue) observe(stage string, start time.Time) {
+	if q.metrics != nil {
+		q.metrics.WithLabelValues(stage).Observe(time.Since(start).Seconds())
+	}
+}
+
+type billingDB interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
+func (s *Store) singleBill(ctx context.Context, sql string, args, dest []any) error {
+	return s.billingRun(ctx, 1, func(db billingDB) error { return db.QueryRow(ctx, sql, args...).Scan(dest...) })
+}
+
+func (s *Store) billingRun(ctx context.Context, n int, run func(billingDB) error) error {
+	q := &s.billing
+	if q.sizes != nil {
+		q.sizes.Observe(float64(n))
+	}
+	start := time.Now()
+	conn, err := s.DB.Acquire(ctx)
+	q.observe("acquire", start)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if !q.explicit {
+		start = time.Now()
+		err = run(conn)
+		q.observe("sql_commit", start)
+		return err
+	}
+	// Diagnostic only. BEGIN and COMMIT add round trips to the normal path.
+	start = time.Now()
+	tx, err := conn.Begin(ctx)
+	q.observe("begin", start)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	start = time.Now()
+	err = run(tx)
+	q.observe("sql", start)
+	if err != nil {
+		return err
+	}
+	start = time.Now()
+	err = tx.Commit(ctx)
+	q.observe("commit", start)
+	return err
 }

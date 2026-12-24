@@ -431,6 +431,7 @@ ant-drones  ⇄  ant-queen  ⇄  ant-worker ── Codex app-server หนึ่
 | `listen`, `public_url`, `web_url` | `127.0.0.1:8080` | `public_url` คือที่อยู่ที่ผู้ใช้เปิด Admin ต้องตรงกับ redirect URI ของ SSO |
 | `max_request_bytes` | `2097152` | เพดานขนาดคำขอ (เกินได้ 413) |
 | `request_timeout`, `upstream_header_timeout`, `max_retries` | `10m`, `60s`, `1` | เวลาและการลองใหม่กับ upstream |
+| `experimental_deferred_settlement` | `false` | ทดลอง: ปิดยอดงบของคำตอบที่ไม่ใช่ stream เบื้องหลัง ต้องมี worker ทำงานอยู่ ดู[ผลวัด](bench/gateway/phase5-s4.md) |
 | `sign_in_per_minute` | `120` | จำนวนคำขอต่อนาทีต่อที่อยู่ client ไปยัง endpoint ก่อน sign-in |
 | `trust_forwarded` | `false` | ตั้ง `true` เมื่ออยู่หลัง reverse proxy เพื่อใช้ที่อยู่จาก `X-Forwarded-For` เก็บ `false` เมื่อ client ต่อตรง ไม่งั้นใครก็แอบอ้างที่อยู่ได้ |
 | `auth.*` | `mode: disabled \| oidc` | ดู [SSO](#ผู้ใช้-สิทธิ์-และ-sso) |
