@@ -381,6 +381,10 @@ export function Dashboard() {
                 )}
                 <OverviewPanel
                   catalog={catalog}
+                  refresh={refresh}
+                  inspect={(request) =>
+                    go({ ...clearScoped, view: "requests", model: null, key: null, request })
+                  }
                   generation={generation}
                   params={params}
                   setParams={setParams}

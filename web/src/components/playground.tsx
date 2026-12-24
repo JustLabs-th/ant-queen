@@ -1,4 +1,5 @@
 "use client";
+import { RouteNotice } from "./route-notice";
 import { useEffect, useRef, useState } from "react";
 import { api, money, milliseconds, type Catalog, type RequestDetail } from "@/lib/api";
 import {
@@ -64,6 +65,14 @@ export function PlaygroundPanel({
   const [accessError, setAccessError] = useState("");
   const accessController = useRef<AbortController | null>(null);
   const selected = catalog.models[body.model];
+  const [cacheModel, setCacheModel] = useState("");
+  const [cacheResult, setCacheResult] = useState("");
+  const canCache =
+    !!selected?.cache_ttl_seconds &&
+    !body.stream &&
+    body.temperature === 0 &&
+    (!body.tools || (Array.isArray(body.tools) && !body.tools.length));
+  const useCache = canCache && cacheModel === body.model;
   const needsPricing = unpriced.includes(body.model);
   const blocked = allowed !== null && !allowed.includes(body.model);
   const choices = allowed ?? Object.keys(catalog.models);
@@ -190,7 +199,10 @@ export function PlaygroundPanel({
         if (c.signal.aborted) return;
         setRecord(v);
         setPinned((previous) => (previous?.id === id ? { ...previous, detail: v } : previous));
-        if (v.request.finished_at) return;
+        if (v.request.finished_at) {
+          onUpdated?.();
+          return;
+        }
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, 200);
           c.signal.addEventListener(
@@ -218,6 +230,7 @@ export function PlaygroundPanel({
     settlementController.current?.abort();
     setError("");
     setRecord(null);
+    setCacheResult("");
     setResult(emptyCompletion());
     setFirstOutput(null);
     setDuration(null);
@@ -226,6 +239,7 @@ export function PlaygroundPanel({
     controller.current = c;
     setStatus("running");
     const started = performance.now();
+    let retryAfter: string | null = null;
     let first = false,
       id = "";
     try {
@@ -240,10 +254,16 @@ export function PlaygroundPanel({
       const response = await fetch("/v1/chat/completions", {
         method: "POST",
         signal: c.signal,
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token.trim()}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token.trim()}`,
+          ...(useCache ? { "X-Gateway-Cache": "use" } : {}),
+        },
         body: JSON.stringify(payload),
       });
+      retryAfter = response.headers.get("Retry-After");
       id = response.headers.get("X-Request-ID") ?? "";
+      if (response.ok) setCacheResult(response.headers.get("X-Gateway-Cache") ?? "");
       setRequestID(id);
       await consumeCompletion(response, (v) => {
         if (c.signal.aborted) return;
@@ -265,6 +285,17 @@ export function PlaygroundPanel({
         setStatus("error");
         const issue = e instanceof Error ? e : new Error(String(e));
         const help: Record<string, string> = {
+          routing_unavailable: "Shared routing is temporarily unavailable. Try again shortly.",
+          gateway_draining: "The gateway is restarting. Try again shortly.",
+          retry_budget_exhausted:
+            "The provider rejected this request. Automatic retries are temporarily limited. Check request history before trying again.",
+          upstream_timeout:
+            "The provider stopped responding. Check the request history before retrying.",
+          gateway_busy: "The gateway is at capacity. Try again in a second.",
+          providers_busy: "All available providers are busy. Try again in a second.",
+          routes_paused: retryAfter
+            ? `All eligible routes are paused. Try again in ${retryAfter} seconds.`
+            : "All eligible routes are paused. Try again shortly.",
           pricing_required: "Set model pricing above, then run again.",
           model_not_allowed: "Check access and choose an alias available to this key.",
           budget_exceeded:
@@ -293,7 +324,7 @@ export function PlaygroundPanel({
   const curl = `curl '${typeof window !== "undefined" ? window.location.origin : "http://localhost:8080"}/v1/chat/completions' \\
   -H "Authorization: Bearer $GATEWAY_API_KEY" \\
   -H 'Content-Type: application/json' \\
-  ${body.stream ? "-N " : ""}-d '${JSON.stringify(requestForCurl, null, 2).replace(/'/g, "'\\''")}'`;
+  ${useCache ? "-H 'X-Gateway-Cache: use' " : ""}${body.stream ? "-N " : ""}-d '${JSON.stringify(requestForCurl, null, 2).replace(/'/g, "'\\''")}'`;
   const responseMessage: ChatMessage = {
     role: "assistant",
     content: result.content || null,
@@ -407,10 +438,11 @@ export function PlaygroundPanel({
             {blocked && <small role="alert">Choose an available alias or change the key.</small>}
             {selected && (
               <div className="playground-route">
-                <strong>Configured route</strong>
+                <strong>{selected.adaptive ? "Adaptive pool" : "Configured route"}</strong>
                 <ol>
                   <li>
                     {selected.provider} / {selected.model}
+                    <RouteNotice catalog={catalog} alias={body.model} />
                   </li>
                   {selected.fallbacks?.map((f) => {
                     const m = catalog.models[f.alias];
@@ -427,6 +459,7 @@ export function PlaygroundPanel({
                     return (
                       <li key={f.alias}>
                         {f.alias} · {f.provider}
+                        {!reason && <RouteNotice catalog={catalog} alias={f.alias} />}
                         {reason ? (
                           <strong className="warn-text"> · skipped ({reason})</strong>
                         ) : null}
@@ -436,8 +469,10 @@ export function PlaygroundPanel({
                 </ol>
                 {!!selected.fallbacks?.length && (
                   <small>
-                    Eligible backups may receive the full conversation. The gateway checks limits
-                    and compatibility at run time.
+                    {selected.adaptive
+                      ? "Any eligible model may receive the full conversation first and apply its own pricing."
+                      : "Eligible backups may receive the full conversation."}{" "}
+                    The gateway checks limits and compatibility at run time.
                   </small>
                 )}
               </div>
@@ -450,6 +485,24 @@ export function PlaygroundPanel({
               />
               Stream response
             </label>
+            {!!selected?.cache_ttl_seconds && (
+              <div>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={useCache}
+                    disabled={!canCache}
+                    onChange={(e) => setCacheModel(e.target.checked ? body.model : "")}
+                  />{" "}
+                  Reuse identical answers for {selected.cache_ttl_seconds}s
+                </label>
+                <small className="hint">
+                  {canCache
+                    ? "Text only. A cache hit uses no provider tokens."
+                    : "Turn off streaming, remove tools and set temperature to 0 to use the cache."}
+                </small>
+              </div>
+            )}
             <details className="setup-details">
               <summary>Temperature and system instructions</summary>
               <div className="stack">
@@ -692,6 +745,15 @@ export function PlaygroundPanel({
               request.
             </p>
           </div>
+        )}
+        {cacheResult && (
+          <p className="usage-note" role="status">
+            {cacheResult === "HIT"
+              ? "Cache hit · No provider charge. Token counts describe the original answer."
+              : cacheResult === "MISS"
+                ? "Cache miss · Sent to provider."
+                : "Cache bypassed · Sent to provider."}
+          </p>
         )}
         {record ? (
           <p className="usage-note">

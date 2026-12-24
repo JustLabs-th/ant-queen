@@ -291,18 +291,23 @@ func (a *Admin) providerMap(ctx context.Context) (map[string]config.Provider, ma
 	}
 	return full, view, nil
 }
-func (a *Admin) Models(w http.ResponseWriter, r *http.Request) {
+func (a *Admin) Models(w http.ResponseWriter, r *http.Request, g *gateway.Gateway) {
 	m, e := a.Store.Models(r.Context())
 	if e != nil {
 		http.Error(w, "catalog unavailable", 503)
 		return
 	}
-	_, providers, e := a.providerMap(r.Context())
+	full, providers, e := a.providerMap(r.Context())
 	if e != nil {
 		http.Error(w, "providers unavailable", 503)
 		return
 	}
-	respond(w, map[string]any{"models": m, "providers": providers})
+	health, err := g.CatalogHealth(r.Context(), m, full)
+	if err != nil {
+		http.Error(w, "routing state unavailable", 503)
+		return
+	}
+	respond(w, map[string]any{"models": m, "providers": providers, "route_health": health})
 }
 
 var providerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)

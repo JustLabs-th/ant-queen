@@ -156,7 +156,7 @@ func Router(c config.Config, s *store.Store, q *quota.Limiter, auth *identity.Au
 		r.Get("/me", func(w http.ResponseWriter, r *http.Request) { respond(w, identity.From(r.Context())) })
 		r.Get("/overview", a.Overview)
 		r.Get("/analytics", a.Analytics)
-		r.Get("/models", a.Models)
+		r.Get("/models", func(w http.ResponseWriter, r *http.Request) { a.Models(w, r, g) })
 		r.Get("/connectors", a.Connectors)
 		r.Get("/builtin-connectors", a.BuiltinConnectors)
 		r.Get("/requests", a.Requests)

@@ -26,7 +26,8 @@ func NewCipher(key string) (*Cipher, error) {
 	return &Cipher{a}, nil
 }
 func (c *Cipher) Seal(plaintext []byte, scope string) ([]byte, error) {
-	nonce := make([]byte, c.aead.NonceSize())
+	n := c.aead.NonceSize()
+	nonce := make([]byte, n, n+len(plaintext)+c.aead.Overhead())
 	if _, e := rand.Read(nonce); e != nil {
 		return nil, e
 	}

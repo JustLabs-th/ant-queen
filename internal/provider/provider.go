@@ -356,7 +356,7 @@ func ConvertResponse(b []byte, alias string) ([]byte, error) {
 // Each callback receives a complete raw SSE frame. Scanner limits fail explicitly.
 func ReadSSE(r io.Reader, fn func([]byte) error) error {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 4096), 4<<20)
+	scanner.Buffer(make([]byte, 16<<10), 4<<20)
 	var frame bytes.Buffer
 	for scanner.Scan() {
 		line := scanner.Bytes()

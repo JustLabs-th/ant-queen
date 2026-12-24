@@ -11,6 +11,8 @@ import {
 } from "@/lib/format";
 import type { ParamPatch, Params } from "@/lib/url-state";
 import { KeyFilter, ModelFilter, RangePicker } from "./filters";
+import { RouteNotice } from "./route-notice";
+import styles from "./routing-overview.module.css";
 import { Empty, ErrorNote } from "./ui";
 
 type Metric = "requests" | "errors" | "p95_latency_ms" | "cost_microusd";
@@ -28,11 +30,15 @@ export function OverviewPanel({
   params,
   setParams,
   onInspectRequests,
+  refresh,
+  inspect,
 }: {
   catalog: Catalog;
   generation: number;
   params: Params;
   setParams: (patch: ParamPatch) => void;
+  refresh: () => void;
+  inspect: (id: string) => void;
   onInspectRequests: (model: string, keyID: string) => void;
 }) {
   const range = ["24h", "7d", "30d"].includes(params.range) ? params.range : "24h",
@@ -55,11 +61,20 @@ export function OverviewPanel({
       .finally(() => !c.signal.aborted && setLoading(false));
     return () => c.abort();
   }, [range, model, key, generation]);
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    if (!live || loading) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [live, loading, refresh]);
+  const routes = Object.keys(catalog.route_health ?? {});
   const s = data?.summary;
   const stats: Record<Metric, { value: string; detail: string }> = {
     requests: {
       value: formatNumber(s?.requests),
-      detail: `${formatNumber(s?.running ?? 0)} running, ${formatNumber(s?.completed ?? 0)} completed`,
+      detail: `${formatNumber(s?.running ?? 0)} running, ${formatNumber(s?.completed ?? 0)} completed${s?.cache_hits ? `, ${plural(s.cache_hits, "cache hit")}` : ""}`,
     },
     errors: {
       value: s ? formatPercent(s.error_rate) : "—",
@@ -80,8 +95,23 @@ export function OverviewPanel({
         <RangePicker value={range} onChange={(v) => setParams({ range: v === "24h" ? null : v })} />
         <ModelFilter catalog={catalog} value={model} onChange={(v) => setParams({ model: v })} />
         <KeyFilter value={key} onChange={(v) => setParams({ key: v })} />
+        <label className={styles.live}>
+          <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />{" "}
+          Refresh every 30s
+        </label>
       </div>
       <ErrorNote error={error} />
+      {routes.length > 0 && (
+        <section className={styles.paused} aria-label="Current route alerts">
+          <strong>Paused or recovering routes · All models</strong>
+          {routes.map((alias) => (
+            <div key={alias}>
+              <b>{alias}</b> · {catalog.models[alias]?.provider} ·{" "}
+              <RouteNotice catalog={catalog} alias={alias} />
+            </div>
+          ))}
+        </section>
+      )}
       <section className="panel chart-panel" aria-busy={loading} aria-labelledby="activity-title">
         <h2 id="activity-title" className="visually-hidden">
           Gateway activity
@@ -121,13 +151,9 @@ export function OverviewPanel({
           ) : null}
         </div>
       </section>
+      {data && <ProviderActivity data={data} inspect={inspect} />}
       <div className="overview-grid">
-        <Attention
-          data={data}
-          onInspect={(m, k) => onInspectRequests(m, k)}
-          model={model}
-          keyID={key}
-        />
+        <Attention data={data} inspect={inspect} />
         <div className="breakdowns">
           <Breakdown
             title="Usage by model"
@@ -152,17 +178,97 @@ export function OverviewPanel({
   );
 }
 
-function Attention({
-  data,
-  onInspect,
-  model,
-  keyID,
-}: {
-  data: Analytics | null;
-  onInspect: (model: string, keyID: string) => void;
-  model: string;
-  keyID: string;
-}) {
+function ProviderActivity({ data, inspect }: { data: Analytics; inspect: (id: string) => void }) {
+  const rows = data.by_provider ?? [];
+  const s = data.summary;
+  return (
+    <section className={styles.activity} aria-labelledby="provider-title">
+      <div className={styles.heading}>
+        <h2 id="provider-title">Provider attempts</h2>
+        <span className="hint">Updated {formatDateTime(data.until)}</span>
+      </div>
+      <p className="hint">
+        Each retry or fallback adds an attempt. A request can succeed after a failed attempt.
+      </p>
+      {rows.length ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th className="num">Attempts</th>
+                <th className="num">Retries &amp; fallbacks</th>
+                <th className="num">Failed</th>
+                <th className="num">P95 duration</th>
+                <th>Latest failure</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.provider}>
+                  <td data-label="Provider">
+                    <strong>{row.provider}</strong>
+                  </td>
+                  <td data-label="Attempts" className="num">
+                    {formatNumber(row.attempts)}
+                  </td>
+                  <td data-label="Retries & fallbacks" className="num">
+                    {formatNumber(row.extra_attempts)}
+                  </td>
+                  <td data-label="Failed" className="num">
+                    <span className={row.failed ? styles.failure : undefined}>
+                      {formatNumber(row.failed)}
+                    </span>
+                  </td>
+                  <td data-label="P95 duration" className="num">
+                    {milliseconds(row.p95_ms)}
+                  </td>
+                  <td data-label="Latest failure">
+                    {row.latest_id ? (
+                      <button className="text-link" onClick={() => inspect(row.latest_id!)}>
+                        {row.latest_status && row.latest_status >= 400
+                          ? `HTTP ${row.latest_status}`
+                          : row.latest_state?.replaceAll("_", " ")}{" "}
+                        · Inspect
+                      </button>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="hint">No provider attempts match these filters.</p>
+      )}
+      {s.requests > 0 && (
+        <div className={styles.timings}>
+          <strong>Request latency</strong>
+          <span>P50 {milliseconds(s.p50_latency_ms)}</span>
+          <span>P95 {milliseconds(s.p95_latency_ms)}</span>
+          <span>P99 {milliseconds(s.p99_latency_ms)}</span>
+          <span>First output P95 {milliseconds(s.p95_ttft_ms)}</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const issueHelp: Record<string, string> = {
+  rate_limit: "Check the key’s request rate and concurrency limits.",
+  budget_exceeded: "Review the key’s remaining budget and model prices.",
+  model_not_allowed: "Check which models the key’s policy allows.",
+  providers_busy: "Check provider capacity and available fallback routes.",
+  routes_paused: "Check the current route alerts and provider errors.",
+  upstream_timeout: "Check provider response times and idle timeouts.",
+  upstream_error: "Inspect the provider’s HTTP status and attempt history.",
+  response_interrupted: "Check where the stream ended and whether the client disconnected.",
+  retry_budget_exhausted: "Review repeated provider failures before raising retry limits.",
+  routing_unavailable: "Check shared Redis connectivity.",
+};
+function Attention({ data, inspect }: { data: Analytics | null; inspect: (id: string) => void }) {
   const items: {
     tone: string;
     title: string;
@@ -171,38 +277,20 @@ function Attention({
     label?: string;
   }[] = [];
   if (data) {
-    const rate = (r: AnalyticsRow) => (r.requests ? r.errors / r.requests : 0);
-    data.by_model
-      .filter((r) => r.errors > 0 && r.name)
-      .sort((a, b) => rate(b) - rate(a))
-      .slice(0, 2)
-      .forEach((r) =>
-        items.push({
-          tone: rate(r) >= 0.05 ? "bad" : "warn",
-          title: `${r.name}: ${formatNumber(r.errors)} of ${plural(r.requests, "request")} failed`,
-          body: `${formatPercent(rate(r))} error rate in this range.`,
-          action: () => onInspect(r.name, keyID),
-          label: `Show ${r.name} requests`,
-        }),
-      );
-    data.by_key
-      .filter((r) => r.errors > 0 && r.id)
-      .sort((a, b) => rate(b) - rate(a))
-      .slice(0, 1)
-      .forEach((r) =>
-        items.push({
-          tone: "warn",
-          title: `${r.name || "A key"} had ${plural(r.errors, "failed or rejected request")}`,
-          body: "Rejections often mean the key hit its rate, concurrency or budget limit.",
-          action: () => onInspect(model, r.id!),
-          label: `Show ${r.name || "these"} requests`,
-        }),
-      );
+    for (const issue of data.issues ?? []) {
+      items.push({
+        tone: "bad",
+        title: `${issue.total} · ${(issue.code || "Request failed").replaceAll("_", " ")}`,
+        body: issueHelp[issue.code] ?? "Inspect the latest request for details.",
+        action: () => inspect(issue.latest_id),
+        label: "Inspect latest request",
+      });
+    }
     if (data.summary.estimated_requests > 0)
       items.push({
         tone: "warn",
         title: `${plural(data.summary.estimated_requests, "request has", "requests have")} estimated usage`,
-        body: "Their provider didn’t report token usage, so spend for them is an estimate.",
+        body: "Spend includes estimates for attempts with unknown usage.",
       });
   }
   return (
@@ -226,7 +314,7 @@ function Attention({
           ))}
         </ul>
       ) : (
-        <p className="hint">Nothing needs attention in this range.</p>
+        <p className="hint">No request failures or estimated usage in this range.</p>
       )}
     </section>
   );

@@ -16,6 +16,10 @@ import (
 // capture apply exactly as they do to /v1/chat/completions; the answer is translated back on the way out
 // (docs/responses-api.md).
 func (g *Gateway) Responses(w http.ResponseWriter, r *http.Request) {
+	if !g.admit(w) {
+		return
+	}
+	defer func() { <-g.inflight }()
 	raw, e := io.ReadAll(io.LimitReader(r.Body, g.Config.MaxRequestBytes+1))
 	if e != nil || int64(len(raw)) > g.Config.MaxRequestBytes {
 		writeError(w, 413, "request_too_large", "The request body is too large")
@@ -38,12 +42,12 @@ func (g *Gateway) Responses(w http.ResponseWriter, r *http.Request) {
 	id := "resp_" + store.ID()
 	if t.Stream {
 		out := &streamWriter{w: w, s: responses.NewStream(t, id)}
-		g.Chat(out, inner)
+		g.chat(out, inner)
 		out.end()
 		return
 	}
 	out := &bufferWriter{header: http.Header{}}
-	g.Chat(out, inner)
+	g.chat(out, inner)
 	for k, v := range out.header {
 		w.Header()[k] = v
 	}

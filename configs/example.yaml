@@ -9,9 +9,30 @@ database_url: "${DATABASE_URL}"
 redis_url: "${REDIS_URL}"
 encryption_key: "${GATEWAY_ENCRYPTION_KEY}"
 max_request_bytes: 2097152
+# Per gateway process, shared by Chat and Responses. Excess requests get 503.
+max_inflight: 200
+# Optional limits by provider name, shared across all its models and API keys.
+# Use the capacity measured for your deployment. Unlisted providers share the global limit.
+# provider_max_inflight:
+#   gpu-local: 4
 request_timeout: 10m
 upstream_header_timeout: 60s
+# Maximum wait for each upstream body read, including the first SSE chunk.
+# Local capture and downstream writes do not consume this timer.
+upstream_idle_timeout: 120s
+# Optional per-provider override. The overall request_timeout still applies.
+# provider_idle_timeout:
+#   gpu-local: 240s
 max_retries: 1
+# Shared across inference retries and fallback attempts after a rejection.
+# Starts full, replenishes continuously. First attempts are always free.
+retry_budget_per_minute: 60
+# Optional. Use the same Redis DB, group, provider names, limits and retry
+# settings on all replicas. Shares provider capacity, circuit state and retries.
+# Keep empty for local routing. max_inflight remains per gateway.
+# routing_group: production
+# By default drain for request_timeout + 10s. Allow another 5s for cleanup.
+# shutdown_timeout: 90s
 # Requests one client address may make per minute to each endpoint used before sign-in (/auth/*, worker enrolment).
 sign_in_per_minute: 120
 # Behind a reverse proxy, set true so the address is the client's (from the X-Forwarded-For entry the proxy

@@ -1,9 +1,10 @@
 package integration
 
 import (
+	"ant-queen/internal/config"
+	"ant-queen/internal/store"
 	"context"
 	"encoding/json"
-	"ant-queen/internal/store"
 	"testing"
 	"time"
 )
@@ -123,5 +124,50 @@ func TestEmptyAnalyticsAndTimeWindow(t *testing.T) {
 		if data.Summary.Requests != window.count {
 			t.Fatalf("range %s %s", window.rangeName, b)
 		}
+	}
+}
+
+func TestAnalyticsProviderRecovery(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		m := c.Models["fast"]
+		m.Fallbacks = []config.Fallback{{Alias: "quality", Provider: "anthropic"}}
+		c.Models["fast"] = m
+	})
+	f.mode.Store("overload")
+	status, b, h := f.call("POST", "/v1/chat/completions", f.token, chat("fast", true), false)
+	if status != 200 {
+		t.Fatal(status, string(b))
+	}
+	id := h.Get("X-Request-ID")
+	f.waitRequest(id, "completed")
+	_, _, h = f.call("POST", "/v1/chat/completions", f.token, chat("unknown", false), false)
+	rejected := h.Get("X-Request-ID")
+	f.waitRequest(rejected, "rejected")
+	status, b, _ = f.call("GET", "/admin/api/analytics?key_id="+f.key.ID, "", "", false)
+	var data struct {
+		Summary struct {
+			Requests, Errors int
+			P99              *float64 `json:"p99_latency_ms"`
+			First            *float64 `json:"p95_ttft_ms"`
+		}
+		Providers []struct {
+			Provider         string
+			Attempts, Failed int
+			Extra            int    `json:"extra_attempts"`
+			Latest           string `json:"latest_id"`
+			Status           int    `json:"latest_status"`
+		} `json:"by_provider"`
+		Issues []struct {
+			Code   string
+			Latest string `json:"latest_id"`
+			Total  int
+		}
+	}
+	if status != 200 || json.Unmarshal(b, &data) != nil || len(data.Providers) != 2 || data.Summary.Requests != 2 || data.Summary.Errors != 1 || data.Summary.P99 == nil || data.Summary.First == nil {
+		t.Fatalf("%d %+v %s", status, data, b[:min(len(b), 380)])
+	}
+	a, c := data.Providers[0], data.Providers[1]
+	if a.Provider != "openai" || a.Failed != 1 || a.Latest != id || a.Status != 503 || c.Provider != "anthropic" || c.Extra != 1 || c.Failed != 0 || len(data.Issues) != 1 || data.Issues[0].Latest != rejected || data.Issues[0].Total != 1 {
+		t.Fatalf("%+v", data)
 	}
 }

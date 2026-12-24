@@ -13,10 +13,11 @@ func passthroughFrame(b []byte) ([]byte, error) { return b, nil }
 
 func TestStreamBatchesCommitBeforeSend(t *testing.T) {
 	const frame = "data: x\n\n"
+	const frames = 2*maxBatchFrames + 8
 	committed, written, calls := 0, 0, 0
-	err := captureStream(strings.NewReader(strings.Repeat(frame, 40)), passthroughFrame, func(events []store.CaptureEvent, n int) error {
+	err := captureStream(strings.NewReader(strings.Repeat(frame, frames)), passthroughFrame, func(events []store.CaptureEvent, n int) error {
 		calls++
-		if n > maxBatchFrames || len(events) != 2*n || (calls == 1 && n != 1) {
+		if n > maxBatchFrames || len(events) != 2*n || (calls == 1 && n != maxBatchFrames) {
 			t.Fatal(n, len(events))
 		}
 		for i := 0; i < len(events); i += 2 {
@@ -33,7 +34,7 @@ func TestStreamBatchesCommitBeforeSend(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || written != 40 || calls != 4 {
+	if err != nil || written != frames || calls != 3 {
 		t.Fatal(err, written, calls)
 	}
 }
@@ -65,7 +66,7 @@ func TestStreamFailuresNeverReplay(t *testing.T) {
 		t.Run(fail, func(t *testing.T) {
 			calls, writes := 0, 0
 			fault := errors.New("fault")
-			err := captureStream(strings.NewReader("data: a\n\ndata: b\n\ndata: c\n\n"), func(b []byte) ([]byte, error) {
+			err := captureStream(io.MultiReader(strings.NewReader("data: a\n\n"), strings.NewReader("data: b\n\ndata: c\n\n")), func(b []byte) ([]byte, error) {
 				if fail == "convert" && strings.Contains(string(b), ": c") {
 					return nil, fault
 				}
