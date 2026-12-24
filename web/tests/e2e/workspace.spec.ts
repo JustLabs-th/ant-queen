@@ -54,12 +54,21 @@ test("Playground, inspector, timing, replay and analytics", async ({ page, reque
     );
     await expect(page.getByLabel("Gateway API key", { exact: true })).toHaveValue("");
     await page.screenshot({ path: info.outputPath("playground-desktop.png"), fullPage: true });
+    const rejected = await request.post("/v1/chat/completions", {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { model: "unlisted", messages: [{ role: "user", content: "test" }] },
+    });
+    expect(rejected.status()).toBe(403);
     await page.getByRole("link", { name: "Overview", exact: true }).click();
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.locator(".chart-panel")).toHaveAttribute("aria-busy", "false");
     await expect(
       page.getByRole("img", { name: "Traffic over the selected time range" }),
     ).toBeVisible();
+    const activity = page.getByRole("region", { name: "Provider attempts" });
+    await expect(activity.getByRole("cell", { name: "openai", exact: true })).toBeVisible();
+    await expect(activity.getByText(/^First output P95/)).toBeVisible();
+    await page.getByLabel("Refresh every 30s").check();
     await page.getByRole("button", { name: /^P95 latency/ }).click();
     await expect(page).toHaveURL(/metric=p95_latency_ms/);
     await expect(
@@ -77,6 +86,16 @@ test("Playground, inspector, timing, replay and analytics", async ({ page, reque
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
     await page.screenshot({ path: info.outputPath("overview-mobile.png"), fullPage: true });
+    expect(
+      await activity.locator(".table-scroll").evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    await page
+      .getByRole("listitem")
+      .filter({ hasText: "model not allowed" })
+      .getByRole("button", { name: "Inspect latest request" })
+      .click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp("request=" + rejected.headers()["x-request-id"]));
     expect(errors).toEqual([]);
   } finally {
     await request
@@ -223,6 +242,64 @@ test("budget checks and in-place pricing recovery preserve the prompt and key", 
     await expect(prompt).toHaveValue("original");
     await run.click();
     await expect(page.locator(".playground-output")).toContainText("Hello OpenAI");
+  } finally {
+    await request.delete("/admin/api/keys/" + key.id, { headers });
+    await request.delete(path, { headers });
+  }
+});
+
+test("Playground opts into exact caching and reports a zero-charge hit", async ({
+  page,
+  request,
+}) => {
+  const headers = { "X-Gateway-Admin": "1" };
+  const alias = "cache-" + Date.now();
+  const path = "/admin/api/models/" + alias;
+  expect(
+    (
+      await request.put(path, {
+        headers,
+        data: {
+          provider: "openai",
+          model: "mock-openai",
+          max_input_tokens: 10000,
+          max_output_tokens: 1000,
+          input_usd_per_million: 1,
+          output_usd_per_million: 2,
+          cache_ttl_seconds: 60,
+        },
+      })
+    ).ok(),
+  ).toBeTruthy();
+  const res = await request.post("/admin/api/keys", {
+    headers,
+    data: {
+      name: alias,
+      allowed_models: [alias],
+      rpm: 20,
+      concurrency: 2,
+      monthly_budget_microusd: 5000000,
+    },
+  });
+  const { key, token } = await res.json();
+  try {
+    await page.goto("/admin?view=playground");
+    await page.getByLabel("Gateway API key", { exact: true }).fill(token);
+    await page.getByLabel("Model alias").selectOption(alias);
+    await page.getByLabel("User message").fill("same question");
+    const cache = page.getByLabel(/Reuse identical answers/);
+    await expect(cache).toBeDisabled();
+    await page.getByLabel("Stream response").uncheck();
+    await page.getByText("Temperature and system instructions", { exact: true }).click();
+    await page.getByRole("spinbutton", { name: "Temperature" }).fill("0");
+    await cache.check();
+    const run = page.getByRole("button", { name: "Run request" });
+    await run.click();
+    await expect(page.getByText(/Cache miss ·/)).toBeVisible();
+    await expect(page.getByText(/Usage reported/)).toBeVisible();
+    await run.click();
+    await expect(page.getByText(/Cache hit · No provider charge/)).toBeVisible();
+    await expect(page.getByText(/Usage cache hit/)).toBeVisible();
   } finally {
     await request.delete("/admin/api/keys/" + key.id, { headers });
     await request.delete(path, { headers });

@@ -45,7 +45,7 @@ type fixture struct {
 	maxTokens atomic.Int64
 	// lastBody is the body of the last request that reached the upstream.
 	lastBody atomic.Value
-	mode   atomic.Value
+	mode     atomic.Value
 	// explicitRoles turns off the convenience below, for tests of the role model itself.
 	explicitRoles bool
 	// jobs runs worker jobs; tests drive the scheduler themselves (jobs.Scheduler.Tick).
@@ -147,9 +147,20 @@ func (f *fixture) upstream(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(b, &in)
 	f.maxTokens.Store(in.MaxTokens)
 	f.lastBody.Store(string(b))
+	if f.mode.Load().(string) == "overload" && r.URL.Path != "/v1/messages" {
+		w.WriteHeader(503)
+		return
+	}
 	if f.mode.Load().(string) == "retry" && f.calls.Load() == 1 {
 		w.WriteHeader(503)
 		_, _ = w.Write([]byte(`{"error":"busy"}`))
+		return
+	}
+	if f.mode.Load().(string) == "quiet" {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 		return
 	}
 	if f.mode.Load().(string) == "block" {
@@ -718,5 +729,247 @@ func TestCaptureEventsKeepsOrderAndStopsAtFinish(t *testing.T) {
 	}
 	if f.rt.Store.CaptureEvents(ctx, id, "", encrypted, sent[0]) == nil {
 		t.Fatal("a finished request must not take more events")
+	}
+}
+
+func TestPausedRoute(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		m := c.Models["fast"]
+		m.Fallbacks = []config.Fallback{{Alias: "quality", Provider: "anthropic"}}
+		c.Models["fast"] = m
+	})
+	f.mode.Store("overload")
+	for i := 0; i < 4; i++ {
+		status, b, h := f.call("POST", "/v1/chat/completions", f.token, chat("fast", true), false)
+		if status != 200 || !strings.Contains(string(b), "Hello Claude") {
+			t.Fatalf("%d %s", status, b)
+		}
+		r := f.waitRequest(h.Get("X-Request-ID"), "completed")
+		if i == 3 && (r.Provider != "anthropic" || r.Cost != 14) {
+			t.Fatalf("skipped route billed %+v", r)
+		}
+	}
+	status, b, _ := f.call("GET", "/admin/api/models", "", "", true)
+	if status != 200 || !strings.Contains(string(b), `"state":"paused"`) {
+		t.Fatalf("health missing %d %s", status, b)
+	}
+	_, key, err := f.rt.Store.CreateKey(t.Context(), store.Key{Name: "limited", Models: []string{"fast"}, RPM: 60, Concurrency: 2, Budget: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, b, h := f.call("POST", "/v1/chat/completions", key, chat("fast", false), false)
+	if status != 503 || h.Get("Retry-After") == "" || !strings.Contains(string(b), "routes_paused") || f.calls.Load() != 7 {
+		t.Fatalf("%d %s calls=%d", status, b, f.calls.Load())
+	}
+}
+
+func TestIncompleteStreamPausesFutureRequests(t *testing.T) {
+	f := newFixture(t, nil)
+	f.mode.Store("incomplete")
+	for i := 0; i < 3; i++ {
+		status, body, h := f.call("POST", "/v1/chat/completions", f.token, chat("fast", true), false)
+		if status != 200 || len(body) == 0 || strings.Contains(string(body), "[DONE]") {
+			t.Fatalf("expected partial stream, got %d %s", status, body)
+		}
+		f.waitRequest(h.Get("X-Request-ID"), "incomplete")
+	}
+	status, body, _ := f.call("POST", "/v1/chat/completions", f.token, chat("fast", true), false)
+	if status != 503 || f.calls.Load() != 3 || !strings.Contains(string(body), "routes_paused") {
+		t.Fatalf("unexpected replay or missing pause, got %d %s calls=%d", status, body, f.calls.Load())
+	}
+}
+
+func TestAdaptivePool(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		m := c.Models["fast"]
+		m.Adaptive = true
+		m.Fallbacks = []config.Fallback{{Alias: "quality", Provider: "anthropic"}}
+		c.Models["fast"] = m
+		q := c.Models["quality"]
+		q.InputUSDPerMillion = 4
+		c.Models["quality"] = q
+	})
+	_, limited, err := f.rt.Store.CreateKey(t.Context(), store.Key{Name: "restricted", Models: []string{"fast"}, RPM: 60, Concurrency: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, key := range []string{f.token, limited, f.token} {
+		status, body, h := f.call("POST", "/v1/chat/completions", key, chat("fast", true), false)
+		if status != 200 || !strings.Contains(string(body), `"model":"fast"`) {
+			t.Fatalf("%d %s", status, body)
+		}
+		r := f.waitRequest(h.Get("X-Request-ID"), "completed")
+		if i < 2 && r.Provider != "openai" || i == 2 && (r.Provider != "anthropic" || r.Cost != 38) || f.calls.Load() != int32(i+1) {
+			t.Fatalf("unexpected routing %d %+v", i, r)
+		}
+	}
+}
+
+func TestInferenceCapacity(t *testing.T) {
+	for _, scope := range []string{"global", "provider"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newFixture(t, func(c *config.Config) {
+				c.MaxInflight = 1
+				if scope == "provider" {
+					c.MaxInflight = 2
+					c.ProviderInflight = map[string]int{"openai": 1}
+					m := c.Models["fast"]
+					m.Fallbacks = []config.Fallback{{Alias: "quality", Provider: "anthropic"}}
+					c.Models["fast"] = m
+				}
+			})
+			_, key, err := f.rt.Store.CreateKey(t.Context(), store.Key{Name: "other", Models: []string{"fast"}, RPM: 60, Concurrency: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mode.Store("cancel")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, "POST", f.server.URL+"/v1/chat/completions", strings.NewReader(chat("fast", true)))
+			req.Header.Set("Authorization", "Bearer "+f.token)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Fatal(resp.StatusCode)
+			}
+			code := "gateway_busy"
+			if scope == "provider" {
+				code = "providers_busy"
+			}
+			status, b, h := f.call("POST", "/v1/responses", key, `{"model":"fast","input":"hi"}`, false)
+			if status != 503 || h.Get("Retry-After") != "1" || !strings.Contains(string(b), code) || f.calls.Load() != 1 {
+				t.Fatalf("expected %s, got %d %s calls=%d", code, status, b, f.calls.Load())
+			}
+			if scope == "provider" {
+				status, b, h = f.call("POST", "/v1/chat/completions", f.token, chat("fast", false), false)
+				if status != 200 || !strings.Contains(string(b), "Hello Claude") {
+					t.Fatalf("fallback %d %s", status, b)
+				}
+				if r := f.waitRequest(h.Get("X-Request-ID"), "completed"); r.Cost != 14 {
+					t.Fatalf("unexpected charge %d", r.Cost)
+				}
+			}
+			cancel()
+			resp.Body.Close()
+			f.waitRequest(resp.Header.Get("X-Request-ID"), "incomplete")
+			f.mode.Store("normal")
+			for deadline := time.Now().Add(time.Second); ; {
+				status, b, _ = f.call("POST", "/v1/responses", key, `{"model":"fast","input":"hi"}`, false)
+				if status == 200 {
+					break
+				}
+				if status != 503 || !strings.Contains(string(b), code) || time.Now().After(deadline) {
+					t.Fatalf("slot not released %d %s", status, b)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+func TestUpstreamTimeout(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		c.HeaderTimeout = 500 * time.Millisecond
+		c.ProviderIdleTimeout = map[string]time.Duration{"openai": 150 * time.Millisecond}
+		c.MaxInflight = 1
+	})
+	for _, mode := range []string{"block", "quiet", "cancel"} {
+		f.mode.Store(mode)
+		status, b, h := f.call("POST", "/v1/chat/completions", f.token, chat("fast", true), false)
+		if mode == "cancel" {
+			if status != 200 || !strings.Contains(string(b), "Hello OpenAI") || strings.Contains(string(b), "[DONE]") {
+				t.Fatalf("unexpected partial stream %d %s", status, b)
+			}
+			r := f.waitRequest(h.Get("X-Request-ID"), "incomplete")
+			if r.Error != "upstream_timeout" {
+				t.Fatalf("unexpected error %s", r.Error)
+			}
+		} else if status != 504 || !strings.Contains(string(b), "upstream_timeout") {
+			t.Fatalf("%s: %d %s", mode, status, b)
+		}
+	}
+	if f.calls.Load() != 3 {
+		t.Fatal("unexpected replay", f.calls.Load())
+	}
+}
+
+func TestDeadlineBeforeProviderHeaders(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		c.RequestTimeout = time.Second
+		c.HeaderTimeout = 2 * time.Second
+	})
+	f.mode.Store("block")
+	status, b, _ := f.call("POST", "/v1/chat/completions", f.token, chat("fast", false), false)
+	if status != 504 || !strings.Contains(string(b), "request_timeout") {
+		t.Fatalf("deadline masked: %d %s", status, b)
+	}
+}
+
+func TestRetryBudget(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		c.RetryBudgetPerMinute = 1
+		m := c.Models["fast"]
+		m.Fallbacks = []config.Fallback{{Alias: "quality", Provider: "anthropic"}}
+		c.Models["fast"] = m
+	})
+	f.mode.Store("overload")
+	status, b, _ := f.call("POST", "/v1/chat/completions", f.token, chat("fast", false), false)
+	if status != 200 || f.calls.Load() != 2 {
+		t.Fatalf("first fallback %d %s", status, b)
+	}
+	status, b, h := f.call("POST", "/v1/chat/completions", f.token, chat("fast", false), false)
+	if status != 502 || !strings.Contains(string(b), "retry_budget_exhausted") || f.calls.Load() != 3 {
+		t.Fatalf("unexpected retry %d %s", status, b)
+	}
+	r := f.waitRequest(h.Get("X-Request-ID"), "failed")
+	if r.Cost != 10200 || r.UsageStatus != "estimated_unknown" {
+		t.Fatalf("wrong settlement %+v", r)
+	}
+	f.mode.Store("normal")
+	status, b, _ = f.call("POST", "/v1/chat/completions", f.token, chat("fast", false), false)
+	if status != 200 || f.calls.Load() != 4 {
+		t.Fatalf("first attempt blocked %d %s", status, b)
+	}
+}
+
+func TestSharedGatewayRouting(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		c.RoutingGroup = "test"
+		c.RetryBudgetPerMinute = 1
+		m := c.Models["fast"]
+		m.Fallbacks = []config.Fallback{{Alias: "quality", Provider: "anthropic"}}
+		c.Models["fast"] = m
+	})
+	auth, err := identity.New(t.Context(), f.c, f.rt.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, _ := httptransport.Router(f.c, f.rt.Store, f.rt.Quota, auth, f.rt.Archive)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "gateway.test"
+		router.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	other := &fixture{t: t, server: server}
+	f.mode.Store("overload")
+	for i, node := range []*fixture{f, other, f, other} {
+		status, body, _ := node.call("POST", "/v1/chat/completions", f.token, chat("fast", false), false)
+		if i == 0 || i == 3 {
+			if status != 200 || !strings.Contains(string(body), "Hello Claude") {
+				t.Fatalf("step %d: %d %s", i, status, body)
+			}
+		} else if status != 502 || !strings.Contains(string(body), "retry_budget_exhausted") {
+			t.Fatalf("step %d: %d %s", i, status, body)
+		}
+	}
+	if f.calls.Load() != 5 {
+		t.Fatal(f.calls.Load())
+	}
+	status, body, _ := other.call("GET", "/admin/api/models", "", "", true)
+	if status != 200 || !strings.Contains(string(body), `"state":"paused"`) {
+		t.Fatalf("%d %s", status, body)
 	}
 }

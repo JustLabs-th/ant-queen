@@ -77,8 +77,11 @@ func run() error {
 	if c.Auth.Mode == "disabled" && c.Auth.InsecureAllowRemote {
 		slog.Warn("SSO is off and auth.insecure_allow_remote is set: anyone who reaches this port is an Owner and can read captured conversations; use this for a development container only")
 	}
-	// No request outlives request_timeout, so that is long enough to let every running one finish.
-	return serve(ctx, server, listener, &draining, c.RequestTimeout+10*time.Second)
+	drain := c.ShutdownTimeout
+	if drain == 0 {
+		drain = c.RequestTimeout + 10*time.Second
+	}
+	return serve(ctx, server, listener, &draining, drain)
 }
 
 // serve runs server on listener until stop is done, then drains: /readyz fails at once so load balancers stop
@@ -100,7 +103,14 @@ func serve(stop context.Context, server *http.Server, listener net.Listener, dra
 	shutdown, cancel := context.WithTimeout(context.Background(), drain)
 	defer cancel()
 	if e := server.Shutdown(shutdown); e != nil {
-		_ = server.Close()
+		// Cancel upstream work first. Keep the store open while handlers
+		// finalize interrupted requests and release reservations.
+		cancelRequests()
+		cleanup, finish := context.WithTimeout(context.Background(), 5*time.Second)
+		defer finish()
+		if err := server.Shutdown(cleanup); err != nil {
+			_ = server.Close()
+		}
 		return fmt.Errorf("requests still running after %s were cut off: %w", drain, e)
 	}
 	return nil

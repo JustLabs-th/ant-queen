@@ -1,4 +1,5 @@
 "use client";
+import { RouteNotice } from "./route-notice";
 import { useCallback, useEffect, useState } from "react";
 import type { NextStep } from "./first-steps";
 import { PricingFields, pricing, missingPrices, PricingWarning } from "./pricing";
@@ -862,13 +863,18 @@ export function ModelsPanel({
                 <tr key={name}>
                   <td>
                     <strong>{name}</strong>
+                    <RouteNotice catalog={catalog} alias={name} />
+                    {!!m.cache_ttl_seconds && <small>Cache · {m.cache_ttl_seconds}s</small>}
                     {m.free ? (
                       <small>Free</small>
                     ) : !m.input_usd_per_million && !m.output_usd_per_million ? (
                       <small className="warn-text">Pricing missing</small>
                     ) : null}
                     {m.fallbacks?.length ? (
-                      <small>Fallback: {m.fallbacks.map((f) => f.alias).join(" → ")}</small>
+                      <small>
+                        {m.adaptive ? "Adaptive pool" : "Fallback"}:{" "}
+                        {m.fallbacks.map((f) => f.alias).join(m.adaptive ? ", " : " → ")}
+                      </small>
                     ) : null}
                   </td>
                   <td className="mono">
@@ -1002,6 +1008,7 @@ export function ModelEditor({
 }) {
   const [busy, setBusy] = useState(false);
   const impact = useImpact("model", name);
+  const [adaptive, setAdaptive] = useState(model?.adaptive ?? false);
   const [backups, setBackups] = useState(model?.fallbacks ?? []);
   return (
     <form
@@ -1014,7 +1021,9 @@ export function ModelEditor({
         try {
           await onSave(String(d.get("name")), {
             provider: String(d.get("provider")),
-            ...(backups.length ? { fallbacks: backups } : {}),
+            ...(backups.length
+              ? { fallbacks: backups, ...(adaptive ? { adaptive: true } : {}) }
+              : {}),
             model: String(d.get("model")),
             max_input_tokens: Number(d.get("input")),
             max_output_tokens: Number(d.get("output")),
@@ -1022,6 +1031,7 @@ export function ModelEditor({
             ...stated("images", d.get("images")),
             ...stated("pdf", d.get("pdf")),
             ...stated("thinking", d.get("thinking")),
+            ...positive("cache_ttl_seconds", d.get("cache_ttl_seconds")),
             ...positive("thinking_budget", d.get("thinking_budget")),
             ...positive("default_max_tokens", d.get("default_max_tokens")),
             ...(d.get("disable_thinking") ? { disable_thinking: true } : {}),
@@ -1197,23 +1207,66 @@ export function ModelEditor({
           </label>
         </div>
       </details>
+      <details className="setup-details" open={!!model?.cache_ttl_seconds || undefined}>
+        <summary>
+          Response cache{model?.cache_ttl_seconds ? ` · ${model.cache_ttl_seconds}s` : ""}
+        </summary>
+        <label className="field">
+          Keep exact answers for (seconds)
+          <input
+            name="cache_ttl_seconds"
+            type="number"
+            min="0"
+            max="3600"
+            disabled={adaptive}
+            defaultValue={model?.cache_ttl_seconds ?? 0}
+          />
+          <small>
+            {adaptive
+              ? "Adaptive routing disables caching. Saving removes any existing cache setting."
+              : "0 disables caching. Up to 3600 seconds in this gateway’s memory, separate for each API key. Only opted-in text chats at temperature 0 without streaming or tools qualify."}
+          </small>
+        </label>
+      </details>
       {models && (
         <details className="setup-details" open={!!model?.fallbacks?.length || undefined}>
           <summary>Fallback routing</summary>{" "}
           {models && (
             <fieldset className="stack">
               <legend>Fallback models (optional)</legend>
-              <small>
-                On HTTP 429, 502, 503 or 504, try these aliases in order instead of retrying the
-                primary. Only aliases the caller can use are eligible. Each may receive the full
-                prompt and increases the budget reservation.
-              </small>
+              {!!backups.length && (
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={adaptive}
+                    onChange={(e) => setAdaptive(e.target.checked)}
+                  />{" "}
+                  Adaptive load balancing
+                </label>
+              )}
+              {adaptive && backups.length ? (
+                <small>
+                  Any eligible model can receive the full prompt first, including during performance
+                  checks. Choose interchangeable models only. Routing considers speed, active
+                  requests and failures. Prices vary by model and the budget covers all routes.
+                </small>
+              ) : (
+                <small>
+                  On HTTP 429, 502, 503 or 504, try these aliases in order instead of retrying the
+                  primary. Only aliases the caller can use are eligible. Each may receive the full
+                  prompt and increases the budget reservation.
+                </small>
+              )}
               {[0, 1].map((i) => {
                 if (i === 1 && !backups.length) return null;
                 const current = backups[i];
                 return (
                   <label className="field" key={i}>
-                    {i === 0 ? "First fallback" : "Second fallback"}
+                    {adaptive
+                      ? `Pool member ${i + 1}`
+                      : i === 0
+                        ? "First fallback"
+                        : "Second fallback"}
                     <select
                       value={current?.alias ?? ""}
                       onChange={(e) => {
@@ -1221,6 +1274,7 @@ export function ModelEditor({
                         const next = backups.slice();
                         if (alias) next[i] = { alias, provider: models[alias].provider };
                         else next.splice(i, 1);
+                        if (!next.length) setAdaptive(false);
                         setBackups(next);
                       }}
                     >

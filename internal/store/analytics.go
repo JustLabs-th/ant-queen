@@ -32,6 +32,24 @@ WITH bounds AS (
  date_bin(make_interval(secs=>$2::double precision),b.since,'1970-01-01'::timestamptz),
  date_bin(make_interval(secs=>$2::double precision),b.until,'1970-01-01'::timestamptz),make_interval(secs=>$2::double precision)) ticks
  LEFT JOIN bucketed d ON d.bucket=ticks ORDER BY ticks
+), attempts AS (
+ SELECT a.provider,a.request_id,a.ordinal,a.started_at,a.state,a.http_status,
+ a.state NOT IN ('completed','running') AS failed,
+ CASE WHEN a.finished_at IS NOT NULL THEN greatest(0,extract(epoch FROM a.finished_at-a.started_at)*1000) END AS duration_ms
+ FROM request_attempts a JOIN measured m ON m.id=a.request_id
+), latest_failure AS (
+ SELECT DISTINCT ON (provider) provider,request_id,state,http_status
+ FROM attempts WHERE failed ORDER BY provider,started_at DESC,request_id DESC
+), provider_usage AS (
+ SELECT a.provider,count(*) AS attempts,count(*) FILTER(WHERE a.failed) AS failed,
+ count(*) FILTER(WHERE a.ordinal>1) AS extra_attempts,
+ percentile_cont(0.95) WITHIN GROUP(ORDER BY a.duration_ms) AS p95_ms,
+ f.request_id AS latest_id,f.state AS latest_state,f.http_status AS latest_status
+ FROM attempts a LEFT JOIN latest_failure f USING(provider)
+ GROUP BY a.provider,f.request_id,f.state,f.http_status
+), issues AS (
+ SELECT DISTINCT ON (error_code) error_code AS code,id AS latest_id,count(*) OVER(PARTITION BY error_code) AS total
+ FROM measured WHERE is_error ORDER BY error_code,started_at DESC,id DESC
 ), model_usage AS (
  SELECT model AS name,count(*) AS requests,count(*) FILTER(WHERE is_error) AS errors,
  coalesce(sum(input_tokens+output_tokens),0) AS tokens,coalesce(sum(cost_microusd),0) AS cost_microusd,
@@ -51,10 +69,15 @@ SELECT jsonb_build_object(
  'running',count(*) FILTER(WHERE state='running'),'errors',count(*) FILTER(WHERE is_error),
  'error_rate',CASE WHEN count(*) FILTER(WHERE state<>'running')>0 THEN count(*) FILTER(WHERE is_error)::double precision/count(*) FILTER(WHERE state<>'running') ELSE 0 END,
  'tokens',coalesce(sum(input_tokens+output_tokens),0),'cost_microusd',coalesce(sum(cost_microusd),0),
+ 'cache_hits',count(*) FILTER(WHERE usage_status='cache_hit'),
  'estimated_requests',count(*) FILTER(WHERE usage_status IN ('estimated_unknown','partially_estimated')),
+ 'p99_latency_ms',percentile_cont(0.99) WITHIN GROUP(ORDER BY latency_ms),
+ 'p95_ttft_ms',percentile_cont(0.95) WITHIN GROUP(ORDER BY ttft_ms),
  'p50_latency_ms',percentile_cont(0.5) WITHIN GROUP(ORDER BY latency_ms),
  'p95_latency_ms',percentile_cont(0.95) WITHIN GROUP(ORDER BY latency_ms),'avg_ttft_ms',avg(ttft_ms)) FROM measured),
  'series',coalesce((SELECT jsonb_agg(to_jsonb(series) ORDER BY time) FROM series),'[]'::jsonb),
+ 'by_provider',coalesce((SELECT jsonb_agg(to_jsonb(p) ORDER BY failed DESC,attempts DESC,provider) FROM provider_usage p),'[]'::jsonb),
+ 'issues',coalesce((SELECT jsonb_agg(to_jsonb(i) ORDER BY total DESC,code) FROM issues i),'[]'::jsonb),
  'by_model',coalesce((SELECT jsonb_agg(to_jsonb(model_usage)) FROM model_usage),'[]'::jsonb),
  'by_key',coalesce((SELECT jsonb_agg(to_jsonb(key_usage)) FROM key_usage),'[]'::jsonb)
 )`, windowSeconds, bucketSeconds, model, keyID).Scan(&b)

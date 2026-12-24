@@ -64,10 +64,13 @@ func TestServeDrainsRunningRequests(t *testing.T) {
 
 // Requests still running when the drain window ends are cut off, and serve says so.
 func TestServeCutsOffAfterTheDrainWindow(t *testing.T) {
+	finalized := make(chan struct{})
 	started := make(chan struct{})
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
 		<-r.Context().Done()
+		time.Sleep(25 * time.Millisecond)
+		close(finalized)
 	})}
 	listener, e := net.Listen("tcp", "127.0.0.1:0")
 	if e != nil {
@@ -86,5 +89,10 @@ func TestServeCutsOffAfterTheDrainWindow(t *testing.T) {
 	signal()
 	if e := <-served; e == nil {
 		t.Fatal("serve must report requests it cut off")
+	}
+	select {
+	case <-finalized:
+	default:
+		t.Fatal("server returned before cleanup")
 	}
 }

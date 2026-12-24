@@ -74,6 +74,8 @@ export type Connector = {
 };
 export type Model = {
   free?: boolean;
+  adaptive?: boolean;
+  cache_ttl_seconds?: number;
   fallbacks?: { alias: string; provider: string }[];
   provider: string;
   model: string;
@@ -93,6 +95,10 @@ export type Model = {
   disable_thinking?: boolean;
 };
 export type Catalog = {
+  route_health?: Record<
+    string,
+    { state: "paused" | "probing" | "awaiting_probe"; retry_at: string }
+  >;
   models: Record<string, Model>;
   providers: Record<
     string,
@@ -179,11 +185,25 @@ export type Analytics = {
     tokens: number;
     cost_microusd: number;
     estimated_requests: number;
+    cache_hits: number;
     p50_latency_ms: number | null;
     p95_latency_ms: number | null;
+    p99_latency_ms: number | null;
+    p95_ttft_ms: number | null;
     avg_ttft_ms: number | null;
   };
   series: AnalyticsPoint[];
+  by_provider: {
+    provider: string;
+    attempts: number;
+    failed: number;
+    extra_attempts: number;
+    p95_ms: number | null;
+    latest_id: string | null;
+    latest_state: string | null;
+    latest_status: number | null;
+  }[];
+  issues: { code: string; latest_id: string; total: number }[];
   by_model: AnalyticsRow[];
   by_key: AnalyticsRow[];
 };

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -58,10 +59,17 @@ func authFailure(e error) (int, string, string) {
 }
 
 type Gateway struct {
+	stages       *prometheus.HistogramVec
+	completions  *completionCache
+	shared       *sharedRouting
 	Tokens       TokenKeys
 	TTFT         prometheus.Histogram
 	firstContent prometheus.Histogram
 	captureBatch prometheus.Histogram
+	breaker      *circuitBreaker
+	retries      *retryBudget
+	inflight     chan struct{}
+	overload     prometheus.Counter
 	Config       config.Config
 	Store        *store.Store
 	Quota        *quota.Limiter
@@ -81,20 +89,31 @@ type Gateway struct {
 }
 
 func New(c config.Config, s *store.Store, q *quota.Limiter, reg *prometheus.Registry) *Gateway {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = providerDialer().DialContext
-	t.ResponseHeaderTimeout = c.HeaderTimeout
-	t.MaxIdleConns = 200
-	t.MaxIdleConnsPerHost = 100
-	t.MaxConnsPerHost = 200
+	limit := c.MaxInflight
+	if limit <= 0 {
+		limit = 200
+	}
+	t := providerTransport(c, limit)
 	g := &Gateway{Config: c, Store: s, Quota: q, Client: &http.Client{Transport: otelhttp.NewTransport(metadataGuard{t}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	g.completions = newCompletionCache(reg)
+	g.breaker = newBreaker(reg)
+	g.retries = newRetryBudget(c.RetryBudgetPerMinute, reg)
+	if c.RoutingGroup != "" {
+		g.shared = newSharedRouting(c, q.Client)
+	} else {
+		g.breaker.limits = c.ProviderInflight
+	}
+	g.inflight = make(chan struct{}, limit)
+	g.overload = prometheus.NewCounter(prometheus.CounterOpts{Name: "gateway_overload_rejections_total", Help: "Inference requests rejected by global or provider capacity limits."})
+	reg.MustRegister(g.overload, prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "gateway_inflight_requests", Help: "Inference requests holding a gateway slot."}, func() float64 { return float64(len(g.inflight)) }))
 	g.Mail = NewMailSource(c.Email, s)
 	g.Requests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "gateway_requests_total", Help: "Inference requests by outcome."}, []string{"state"})
 	g.Latency = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_request_duration_seconds", Help: "Total inference request duration.", Buckets: []float64{.1, .5, 1, 5, 15, 60, 180, 600}})
 	g.TTFT = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_time_to_first_write_seconds", Help: "Time to first successful streamed write (includes role/metadata events).", Buckets: []float64{.1, .5, 1, 2, 5, 15, 60}})
 	g.firstContent = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_time_to_first_output_seconds", Help: "Time to first flushed chat content or tool delta, excluding metadata.", Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 2, 5, 15, 60}})
 	g.captureBatch = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "gateway_stream_capture_frames", Help: "Upstream frames per successful stream capture statement.", Buckets: []float64{1, 2, 4, 8, maxBatchFrames}})
-	reg.MustRegister(g.Requests, g.Latency, g.TTFT, g.firstContent, g.captureBatch)
+	g.stages = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "gateway_inference_stage_seconds", Help: "Wall time per inference operation, including connection and lock waits.", Buckets: prometheus.ExponentialBuckets(0.000125, 2, 16)}, []string{"stage"})
+	reg.MustRegister(g.stages, g.Requests, g.Latency, g.TTFT, g.firstContent, g.captureBatch)
 	return g
 }
 
@@ -261,9 +280,34 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	w.WriteHeader(status)
 	_, _ = w.Write(errorBody(code, message))
 }
+
+// Admit before buffering the body. Responses translates into chat internally
+// and holds this same slot through the final response conversion.
+func (g *Gateway) admit(w http.ResponseWriter) bool {
+	select {
+	case g.inflight <- struct{}{}:
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+		return true
+	default:
+		g.overload.Inc()
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, 503, "gateway_busy", "Gateway capacity reached. Retry shortly.")
+		return false
+	}
+}
+
 func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+	if !g.admit(w) {
+		return
+	}
+	defer func() { <-g.inflight }()
+	g.chat(w, r)
+}
+
+func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
+	measureStage := func(name string) *prometheus.Timer { return prometheus.NewTimer(g.stages.WithLabelValues(name)) }
 	ctx, cancel := context.WithTimeout(r.Context(), g.Config.RequestTimeout)
 	defer cancel()
 	rid := store.ID()
@@ -277,7 +321,20 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		readErr = errors.New("body too large")
 	}
 	request, parseErr := provider.Decode(raw)
-	k, keyErr := g.findKey(ctx, token(r))
+	// Both lookups read live state. Join before evaluating access or routing.
+	var k store.Key
+	var keyErr error
+	authDone := make(chan struct{})
+	go func() {
+		defer close(authDone)
+		authTimer := measureStage("auth")
+		k, keyErr = g.findKey(ctx, token(r))
+		authTimer.ObserveDuration()
+	}()
+	modelTimer := measureStage("model")
+	model, modelErr := g.Store.Model(ctx, request.Model)
+	modelTimer.ObserveDuration()
+	<-authDone
 	if keyErr == nil {
 		record.By(k)
 	}
@@ -285,7 +342,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		record.Model = request.Model
 		record.Stream = request.Stream
 	}
-	model, modelErr := g.Store.Model(ctx, request.Model)
+
 	found := modelErr == nil
 	if found {
 		record.Provider = model.Provider
@@ -296,24 +353,78 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	if keyErr != nil {
 		kept = nil
 	}
-	if e := g.Store.StartRecording(ctx, &record, kept, g.Config.Capture.RetentionDays); e != nil {
-		writeError(w, 503, "capture_unavailable", "Request logging is unavailable")
-		return
+	meta, _ := json.Marshal(map[string]string{"method": r.Method, "path": r.URL.Path})
+	// Rejections and cache hits still need a standalone request journal.
+	recorded := false
+	ensureRecorded := func() bool {
+		if recorded {
+			return true
+		}
+		journalCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer stop()
+		startTimer := measureStage("start")
+		startErr := g.Store.StartWithMetadata(journalCtx, &record, kept, meta, g.Config.Capture.RetentionDays)
+		startTimer.ObserveDuration()
+		if startErr != nil {
+			writeError(w, 503, "capture_unavailable", "Request logging is unavailable")
+			return false
+		}
+		recorded = true
+		return true
 	}
+	var aid string
+	var pending bool
+	var upstreamStatus int
+	var cacheKey completionKey
+	var cacheBody []byte
+	var cacheTTL time.Duration
+	var releaseDone chan struct{}
 	defer func() {
+		if releaseDone != nil {
+			defer func() { <-releaseDone }()
+		}
+		if !recorded {
+			return
+		}
 		finishCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
-		if e := g.Store.Finish(finishCtx, record); e != nil {
+		finishTimer := measureStage("finish")
+		lastAttempt := ""
+		if pending {
+			lastAttempt = aid
+		}
+		finishErr := g.Store.FinishWithAttempt(finishCtx, record, lastAttempt, upstreamStatus)
+		finishTimer.ObserveDuration()
+		if finishErr != nil {
 			slog.Error("request finalization failed", "request_id", rid)
 			record.State = "finalization_failed"
+		} else if len(cacheBody) > 0 && record.State == "completed" && record.UsageStatus == "reported" {
+			g.completions.put(cacheKey, cacheBody, cacheTTL)
 		}
 		g.Requests.WithLabelValues(record.State).Inc()
 		g.Latency.Observe(time.Since(started).Seconds())
 	}()
+	localFailure := false
 	capture := func(attempt, stage string, payload []byte) error {
-		return g.Store.CaptureEvents(ctx, rid, attempt, record.Encrypted, store.CaptureEvent{Stage: stage, Payload: payload})
+		captureCtx := ctx
+		// The request deadline must not prevent recording its own timeout.
+		if stage == "client_response" && attempt == "" && ctx.Err() == context.DeadlineExceeded {
+			var stop context.CancelFunc
+			captureCtx, stop = context.WithTimeout(r.Context(), 2*time.Second)
+			defer stop()
+		}
+		captureTimer := measureStage("capture")
+		err := g.Store.CaptureEvents(captureCtx, rid, attempt, record.Encrypted, store.CaptureEvent{Stage: stage, Payload: payload})
+		captureTimer.ObserveDuration()
+		if err != nil {
+			localFailure = true
+		}
+		return err
 	}
 	fail := func(status int, code, message string) {
+		if !ensureRecorded() {
+			return
+		}
 		record.Status = status
 		record.Error = code
 		b := errorBody(code, message)
@@ -326,13 +437,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_, _ = w.Write(b)
 	}
-	meta, _ := json.Marshal(map[string]string{"method": r.Method, "path": r.URL.Path})
-	if e := capture("", "client_request_metadata", meta); e != nil {
-		record.State = "capture_failed"
-		record.Status = 503
-		writeError(w, 503, "capture_unavailable", "Request logging is unavailable")
-		return
-	}
+
 	if readErr != nil {
 		fail(413, "request_body_rejected", "Body unreadable or exceeds configured size limit")
 		return
@@ -383,7 +488,9 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		fail(503, "provider_unconfigured", "Provider credentials have not been configured")
 		return
 	}
+	quotaTimer := measureStage("quota")
 	release, e := g.Quota.Acquire(ctx, k.ID, rid, k.RPM, k.Concurrency, g.Config.RequestTimeout+30*time.Second)
+	quotaTimer.ObserveDuration()
 	if e != nil {
 		if errors.Is(e, quota.ErrLimit) {
 			w.Header().Set("Retry-After", "60")
@@ -393,61 +500,186 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	defer release()
+	// Redis release and settlement are independent. Await both before returning.
+	releaseDone = make(chan struct{})
+	defer func() {
+		go func() {
+			defer close(releaseDone)
+			timer := measureStage("quota_release")
+			release()
+			timer.ObserveDuration()
+		}()
+	}()
 	unit := Cost(model, model.MaxInputTokens, request.MaxTokens)
 	if k.Budget > 0 && !model.PricingReady() {
 		fail(400, "pricing_required", "Configure model pricing before using a budget-limited key")
 		return
 	}
+	reserveBudget := func(amount int64) bool {
+		reserveTimer := measureStage("reserve")
+		err := g.Store.Reserve(ctx, rid, k.ID, amount)
+		reserveTimer.ObserveDuration()
+		if err != nil {
+			if errors.Is(err, store.ErrBudget) {
+				fail(402, "budget_exceeded", "Monthly budget cannot cover request reservation")
+			} else {
+				fail(503, "budget_unavailable", "Budget service is unavailable")
+			}
+			return false
+		}
+		return true
+	}
+	cacheKey, cacheable := cacheIdentity(r, request, k, model, p, raw)
+	if r.Header.Get("X-Gateway-Cache") == "use" {
+		w.Header().Set("X-Gateway-Cache", "BYPASS")
+	}
+	primary := deploymentOf(model, p)
+	if cacheable {
+		cacheTTL = time.Duration(model.CacheTTLSeconds) * time.Second
+		if answer := g.completions.get(cacheKey); answer != nil {
+			if !ensureRecorded() || !reserveBudget(0) {
+				return
+			}
+			record.UsageStatus = "cache_hit"
+			if err := capture("", "client_response", answer); err != nil {
+				record.State = "capture_failed"
+				fail(503, "capture_unavailable", "Response logging is unavailable")
+				return
+			}
+			w.Header().Set("X-Gateway-Cache", "HIT")
+			w.Header().Set("Content-Type", "application/json")
+			record.Status = 200
+			record.State = "completed"
+			if _, err := w.Write(answer); err != nil {
+				record.State = "incomplete"
+				record.Error = "response_interrupted"
+			}
+			return
+		}
+		w.Header().Set("X-Gateway-Cache", "MISS")
+	}
 	routes := g.planRoutes(ctx, request, k, route{model, p, body, unit})
+	routes, retryAfter, busy, routeErr := g.available(ctx, routes)
+	if routeErr != nil {
+		fail(503, "routing_unavailable", "Shared routing state is unavailable")
+		return
+	}
+	paused := func() {
+		if busy {
+			g.overload.Inc()
+			w.Header().Set("Retry-After", "1")
+			fail(503, "providers_busy", "Eligible providers are at capacity. Retry shortly.")
+			return
+		}
+		w.Header().Set("Retry-After", fmt.Sprintf("%.0f", math.Max(1, math.Ceil(retryAfter.Seconds()))))
+		fail(503, "routes_paused", "All eligible model routes are temporarily paused. Retry after the indicated delay.")
+	}
+	if len(routes) == 0 {
+		paused()
+		return
+	}
 	var reserve int64
 	for _, target := range routes {
 		reserve += target.unit
 	}
-	if e = g.Store.Reserve(ctx, rid, k.ID, reserve); e != nil {
-		if errors.Is(e, store.ErrBudget) {
-			fail(402, "budget_exceeded", "Monthly budget cannot cover request reservation")
-		} else {
-			fail(503, "budget_unavailable", "Budget service is unavailable")
-		}
-		return
-	}
 	record.UsageStatus = "unknown"
 	record.State = "failed"
+	var responseMeta []byte
 	var resp *http.Response
-	var aid string
 	uncertainCost := int64(0)
-	// Early failures after creating an attempt must not leave it running.
-	var pending bool
-	var upstreamStatus int
-	defer func() {
-		if pending {
-			finalCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			defer stop()
-			if err := g.Store.FinishAttempt(finalCtx, aid, record.State, upstreamStatus); err != nil {
-				slog.Error("attempt finalization failed", "request_id", rid)
-			}
+	settleRejected := func() {
+		record.Cost = uncertainCost
+		record.UsageStatus = "provider_rejected"
+		if uncertainCost > 0 {
+			record.UsageStatus = "estimated_unknown"
 		}
-	}()
-	for attempt, target := range routes {
+	}
+	var ticket *permit
+	attempts := 0
+	adaptive := model.Adaptive
+	for attempt := range routes {
+		pass, wait := g.breaker.choose(routes[attempt:], adaptive, request.Stream)
+		target := routes[attempt]
+		if pass == nil {
+			if wait == 0 {
+				busy = true
+				continue
+			}
+			if retryAfter == 0 || wait < retryAfter {
+				retryAfter = wait
+			}
+			continue
+		}
+		status, wait, claimErr := g.claim(ctx, pass, attempts > 0)
+		if claimErr != nil || status != admitted {
+			pass.finish(ignored, 0)
+			if claimErr != nil {
+				settleRejected()
+				fail(503, "routing_unavailable", "Shared routing state is unavailable")
+				return
+			}
+			switch status {
+			case outOfRetries:
+				settleRejected()
+				fail(502, "retry_budget_exhausted", "Provider rejected the request and the gateway retry budget is exhausted")
+				return
+			case atCapacity:
+				busy = true
+			case pausedRoute:
+				if retryAfter == 0 || wait < retryAfter {
+					retryAfter = wait
+				}
+			}
+			continue
+		}
+		ticket = pass
+		// An early return due to local work must release a probe without
+		// penalizing the provider. finish is idempotent on this goroutine.
+		defer pass.finish(ignored, 0)
+		attempts++
 		model, p, body, unit = target.model, target.provider, target.body, target.unit
 		record.Provider = model.Provider
-		aid, e = g.Store.Attempt(ctx, rid, model.Provider, model.Model, attempt+1)
+		if attempts == 1 {
+			timer := measureStage("reserve_attempt")
+			aid, recorded, e = g.Store.AdmitAttempt(ctx, &record, model.Model, reserve, body, kept, meta, g.Config.Capture.RetentionDays)
+			if e == nil && !recorded {
+				if !ensureRecorded() {
+					timer.ObserveDuration()
+					return
+				}
+				aid, e = g.Store.ReserveAttempt(ctx, &record, k.ID, model.Model, reserve, body)
+			}
+			timer.ObserveDuration()
+			if errors.Is(e, store.ErrBudget) {
+				record.State = "rejected"
+				record.UsageStatus = "not_started"
+				fail(402, "budget_exceeded", "Monthly budget cannot cover request reservation")
+				return
+			}
+		} else {
+			timer := measureStage("attempt")
+			aid, e = g.Store.StartAttempt(ctx, &record, model.Model, attempts, body)
+			timer.ObserveDuration()
+		}
 		if e != nil {
+			settleRejected()
+			if attempts == 1 {
+				record.UsageStatus = "not_started"
+			}
 			fail(503, "capture_unavailable", "Attempt logging is unavailable")
 			return
 		}
 		pending, upstreamStatus = true, 0
-		if e = capture(aid, "upstream_request", body); e != nil {
-			fail(503, "capture_unavailable", "Attempt logging is unavailable")
-			return
-		}
 		path := "/chat/completions"
 		if p.Type == "anthropic" {
 			path = "/messages"
 		}
 		req, e := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.BaseURL, "/")+path, bytes.NewReader(body))
 		if e != nil {
+			settleRejected()
+			if attempts == 1 {
+				record.UsageStatus = "not_started"
+			}
 			fail(500, "upstream_request_invalid", "Provider request could not be constructed")
 			return
 		}
@@ -459,17 +691,39 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		} else if !p.Unauthenticated {
 			req.Header.Set("Authorization", "Bearer "+p.APIKey)
 		}
-		resp, e = g.Client.Do(req)
+		upstreamCtx, stopUpstream := context.WithCancel(ctx)
+		defer stopUpstream()
+		ticket.started = time.Now()
+		upstreamHeadersTimer := measureStage("upstream_headers")
+		resp, e = g.Client.Do(req.WithContext(upstreamCtx))
+		upstreamHeadersTimer.ObserveDuration()
 		if e != nil {
+			if r.Context().Err() == nil {
+				ticket.finish(unhealthy, 0)
+			}
 			attemptCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			pending = g.Store.FinishAttempt(attemptCtx, aid, "transport_error", 0) != nil
 			stop()
+			if ctx.Err() == context.DeadlineExceeded {
+				fail(504, "request_timeout", "Request timed out")
+				return
+			}
+			var timeout interface{ Timeout() bool }
+			if errors.As(e, &timeout) && timeout.Timeout() && ctx.Err() == nil {
+				fail(504, "upstream_timeout", "Provider did not respond in time")
+				return
+			}
 			fail(502, "upstream_unavailable", "Provider request failed")
 			return
 		}
+		resp.Body = &idleBody{ReadCloser: resp.Body, timeout: idleTimeout(g.Config, model.Provider), cancel: stopUpstream}
 		upstreamStatus = resp.StatusCode
 		meta, _ := json.Marshal(map[string]any{"status": resp.StatusCode, "content_type": resp.Header.Get("Content-Type"), "request_id": resp.Header.Get("X-Request-ID")})
-		if e = capture(aid, "upstream_response_metadata", meta); e != nil {
+		// Journal a bounded response in one commit before its first write.
+		// Unknown/large bodies keep incremental logging and immediate headers.
+		if resp.StatusCode == 200 && resp.ContentLength > 0 && resp.ContentLength <= maxBatchBytes && (!request.Stream || strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")) {
+			responseMeta = meta
+		} else if e = capture(aid, "upstream_response_metadata", meta); e != nil {
 			resp.Body.Close()
 			fail(503, "capture_unavailable", "Response logging is unavailable")
 			return
@@ -485,10 +739,19 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			e = errors.New("upstream error body exceeds limit")
 		}
 		resp.Body.Close()
+		ticket.reject(upstreamStatus, resp.Header.Get("Retry-After"))
 		if e != nil {
 			attemptCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			pending = g.Store.FinishAttempt(attemptCtx, aid, "capture_or_read_failed", resp.StatusCode) != nil
 			stop()
+			if ctx.Err() == context.DeadlineExceeded && !localFailure {
+				fail(504, "request_timeout", "Request timed out")
+				return
+			}
+			if errors.Is(e, errUpstreamIdle) {
+				fail(504, "upstream_timeout", "Provider stopped sending data")
+				return
+			}
 			fail(502, "upstream_read_failed", "Provider response could not be captured")
 			return
 		}
@@ -501,26 +764,31 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			uncertainCost += unit
 		}
 		if !retryable || attempt == len(routes)-1 {
-			record.Cost = uncertainCost
-			record.UsageStatus = "provider_rejected"
-			if uncertainCost > 0 {
-				record.UsageStatus = "estimated_unknown"
-			}
+			settleRejected()
 			fail(502, "upstream_error", fmt.Sprintf("Provider returned HTTP %d", resp.StatusCode))
 			return
 		}
 		select {
 		case <-ctx.Done():
+			settleRejected()
 			fail(504, "request_timeout", "Request timed out")
 			return
-		case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
+		case <-time.After(time.Duration(attempts) * (150*time.Millisecond + rand.N(100*time.Millisecond))):
 		}
+	}
+	// A candidate can open between planning and dispatch. Never reuse a
+	// rejected response or charge the reservation for skipped attempts.
+	if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		settleRejected()
+		paused()
+		return
 	}
 	defer resp.Body.Close()
 	var u provider.Usage
 	var streamDone bool
 	if request.Stream {
 		if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+			ticket.finish(unhealthy, 0)
 			fail(502, "invalid_upstream_response", "Provider did not return an event stream")
 			return
 		}
@@ -561,7 +829,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 					u = parsed
 				}
 			}
-			if _, ok := v["model"]; !ok {
+			if original, ok := v["model"]; !ok || bytes.Equal(original, aliasJSON) {
 				return frame, nil
 			}
 			v["model"] = aliasJSON
@@ -574,7 +842,14 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		streamReader := &io.LimitedReader{R: resp.Body, N: 32<<20 + 1}
 		rc := http.NewResponseController(w)
 		e = captureStream(streamReader, convert, func(events []store.CaptureEvent, frames int) error {
-			if err := g.Store.CaptureEvents(ctx, rid, aid, record.Encrypted, events...); err != nil {
+			if responseMeta != nil {
+				events = append([]store.CaptureEvent{{Stage: "upstream_response_metadata", Payload: responseMeta}}, events...)
+				responseMeta = nil
+			}
+			streamCaptureTimer := measureStage("stream_capture")
+			err := g.Store.CaptureEvents(ctx, rid, aid, record.Encrypted, events...)
+			streamCaptureTimer.ObserveDuration()
+			if err != nil {
 				return err
 			}
 			g.captureBatch.Observe(float64(frames))
@@ -582,6 +857,7 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 		}, func(out []byte) error {
 			_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
 			record.Status = http.StatusOK
+			localFailure = true
 			n, err := w.Write(out)
 			if err != nil {
 				return err
@@ -596,13 +872,21 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 			if err := rc.Flush(); err != nil {
 				return err
 			}
+			_ = rc.SetWriteDeadline(time.Time{})
+			localFailure = false
 			if record.FirstOutputAt == nil && provider.HasOutput(provider.SSEData(out)) {
 				now := time.Now()
+				ticket.elapsed = now.Sub(ticket.started)
 				record.FirstOutputAt = &now
 				g.firstContent.Observe(now.Sub(started).Seconds())
 			}
 			return nil
 		})
+		if responseMeta != nil {
+			if err := capture(aid, "upstream_response_metadata", responseMeta); err != nil {
+				e = errCaptureStream
+			}
+		}
 		if e == nil && streamReader.N == 0 {
 			e = errors.New("upstream stream exceeds 32 MiB limit")
 		}
@@ -612,17 +896,27 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var b []byte
 		// Journal the raw upstream in chunks before assembling the bounded compatibility response.
-		b, e = io.ReadAll(io.LimitReader(io.TeeReader(resp.Body, &captureWriter{capture: capture, aid: aid}), 32<<20+1))
+		var events []store.CaptureEvent
+		if responseMeta != nil {
+			b, e = io.ReadAll(io.LimitReader(resp.Body, maxBatchBytes+1))
+			events = []store.CaptureEvent{{Stage: "upstream_response_metadata", Payload: responseMeta}, {Stage: "upstream_response", Payload: b}}
+			if len(b) > maxBatchBytes {
+				e = errors.New("provider exceeded declared response size")
+			}
+		} else {
+			b, e = io.ReadAll(io.LimitReader(io.TeeReader(resp.Body, &captureWriter{capture: capture, aid: aid}), 32<<20+1))
+		}
 		if e == nil && len(b) > 32<<20 {
 			e = errors.New("upstream response exceeds 32 MiB limit")
 		}
 		if e == nil {
+			ticket.elapsed = time.Since(ticket.started)
 			u = provider.ParseUsage(b, p.Type)
 			if p.Type == "anthropic" {
 				b, e = provider.ConvertResponse(b, request.Model)
 			} else {
 				var v map[string]json.RawMessage
-				if json.Unmarshal(b, &v) != nil {
+				if json.Unmarshal(b, &v) != nil || v == nil {
 					e = errors.New("invalid upstream JSON")
 				} else {
 					v["model"], _ = json.Marshal(request.Model)
@@ -630,24 +924,56 @@ func (g *Gateway) Chat(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if e == nil {
+		if events != nil {
+			if e == nil {
+				events = append(events, store.CaptureEvent{Stage: "client_response", Payload: b})
+			}
+			timer := measureStage("capture")
+			journalCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			err := g.Store.CaptureEvents(journalCtx, rid, aid, record.Encrypted, events...)
+			stop()
+			timer.ObserveDuration()
+			if err != nil {
+				e = errCaptureStream
+				localFailure = true
+			}
+		} else if e == nil {
 			e = capture(aid, "client_response", b)
 		}
 		if e == nil {
 			record.Status = 200
 			w.Header().Set("Content-Type", "application/json")
 			_, e = w.Write(b)
+			localFailure = e != nil
+			if e == nil && cacheable && attempts == 1 && ticket.key == primary && !forbidsCache(resp.Header) && resp.StatusCode == http.StatusOK {
+				cacheBody = b
+			}
 		}
+	}
+	if e == nil {
+		ticket.finish(healthy, 0)
+	} else if !localFailure && !errors.Is(e, errCaptureStream) && r.Context().Err() == nil {
+		ticket.finish(unhealthy, 0)
 	}
 	if e != nil {
 		record.State = "incomplete"
 		record.Error = "response_interrupted"
 		record.UsageStatus = "unknown"
-		if errors.Is(e, errCaptureStream) {
+		if ctx.Err() == context.DeadlineExceeded && !localFailure && !errors.Is(e, errCaptureStream) {
+			record.Error = "request_timeout"
+			if record.Status == 0 {
+				fail(504, record.Error, "Request timed out")
+			}
+		} else if errors.Is(e, errUpstreamIdle) {
+			record.Error = "upstream_timeout"
+			if record.Status == 0 {
+				fail(504, record.Error, "Provider stopped sending data")
+			}
+		} else if errors.Is(e, errCaptureStream) {
 			record.Error = "capture_unavailable"
 			if record.Status == 0 {
 				record.Status = http.StatusServiceUnavailable
-				writeError(w, record.Status, record.Error, "Stream logging is unavailable")
+				writeError(w, record.Status, record.Error, "Response logging is unavailable")
 			}
 		} else if record.Status == 0 {
 			fail(502, "response_interrupted", "Provider response could not be completed")

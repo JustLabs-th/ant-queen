@@ -32,7 +32,15 @@ type Config struct {
 	Connectors      Connectors          `yaml:"connectors" json:"connectors"`
 	MaxRequestBytes int64               `yaml:"max_request_bytes" json:"max_request_bytes"`
 	RequestTimeout  time.Duration       `yaml:"request_timeout" json:"request_timeout"`
+	UpstreamIdleTimeout time.Duration `yaml:"upstream_idle_timeout" json:"upstream_idle_timeout"`
+	ProviderIdleTimeout map[string]time.Duration `yaml:"provider_idle_timeout" json:"provider_idle_timeout"`
 	HeaderTimeout   time.Duration       `yaml:"upstream_header_timeout" json:"upstream_header_timeout"`
+	// Per gateway process. Provider limits are shared across keys and model aliases.
+	MaxInflight int `yaml:"max_inflight" json:"max_inflight"`
+	ProviderInflight map[string]int `yaml:"provider_max_inflight" json:"provider_max_inflight"`
+	RoutingGroup string `yaml:"routing_group" json:"routing_group"`
+	RetryBudgetPerMinute int `yaml:"retry_budget_per_minute" json:"retry_budget_per_minute"`
+	ShutdownTimeout time.Duration `yaml:"shutdown_timeout" json:"shutdown_timeout"`
 	MaxRetries      int                 `yaml:"max_retries" json:"max_retries"`
 	// Email turns on the built-in email__send tool; without it the tool does not exist.
 	Email *mailer.Config `yaml:"email" json:"email"`
@@ -103,6 +111,8 @@ type Fallback struct {
 }
 
 type Model struct {
+	CacheTTLSeconds int `yaml:"cache_ttl_seconds,omitempty" json:"cache_ttl_seconds,omitempty"`
+	Adaptive bool `yaml:"adaptive,omitempty" json:"adaptive,omitempty"`
 	Free bool `yaml:"free,omitempty" json:"free,omitempty"`
 	Fallbacks []Fallback `yaml:"fallbacks,omitempty" json:"fallbacks,omitempty"`
 	// Operator-declared deployment metadata, not model discovery or enforcement.
@@ -295,6 +305,31 @@ func isLoopbackHost(host string) bool {
 }
 
 func (c Config) Validate() error {
+	if c.RoutingGroup != "" && (strings.TrimSpace(c.RoutingGroup) != c.RoutingGroup || len(c.RoutingGroup)>128) {
+		return errors.New("routing_group must be at most 128 bytes without surrounding whitespace")
+	}
+	if c.RetryBudgetPerMinute < 0 || c.RetryBudgetPerMinute > 1000000 {
+		return errors.New("retry_budget_per_minute must be 0 (default 60) or 1 to 1000000")
+	}
+	if c.ShutdownTimeout < 0 {
+		return errors.New("shutdown_timeout cannot be negative")
+	}
+	if c.UpstreamIdleTimeout < 0 {
+		return errors.New("upstream_idle_timeout cannot be negative")
+	}
+	for name, timeout := range c.ProviderIdleTimeout {
+		if strings.TrimSpace(name) == "" || timeout <= 0 {
+			return errors.New("provider_idle_timeout requires provider names and positive durations")
+		}
+	}
+	if c.MaxInflight < 0 || c.MaxInflight > 100000 {
+		return errors.New("max_inflight must be 0 (default 200) or 1 to 100000")
+	}
+	for name, limit := range c.ProviderInflight {
+		if strings.TrimSpace(name) == "" || limit < 1 || limit > 100000 {
+			return errors.New("provider_max_inflight requires provider names and limits from 1 to 100000")
+		}
+	}
 	if c.Email != nil {
 		if e := c.Email.Validate(); e != nil {
 			return e
@@ -374,6 +409,9 @@ func (m Model) PricingReady() bool {
 }
 
 func ValidateModel(name string, m Model, providers map[string]Provider) error {
+	if m.CacheTTLSeconds < 0 || m.CacheTTLSeconds > 3600 || (m.CacheTTLSeconds > 0 && m.Adaptive) {
+		return errors.New("cache TTL must be 0 to 3600 seconds and disabled for adaptive routing")
+	}
 	if m.Free && (m.InputUSDPerMillion != 0 || m.OutputUSDPerMillion != 0) {
 		return fmt.Errorf("free model %s must have zero rates", name)
 	}

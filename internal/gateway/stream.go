@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	maxBatchFrames = 16
+	// Only batch frames already buffered. Flush before every blocking read.
+	maxBatchFrames = 64
 	maxBatchBytes  = 64 << 10
 )
 
@@ -32,9 +33,8 @@ func (r flushBeforeRead) Read(p []byte) (int, error) {
 // captureStream keeps upstream/client pairs in wire order. One oversized frame
 // is allowed on its own (the scanner enforces the separate 4 MiB frame cap).
 func captureStream(src io.Reader, convert func([]byte) ([]byte, error), capture func([]store.CaptureEvent, int) error, send func([]byte) error) error {
-	events := make([]store.CaptureEvent, 0, 2*maxBatchFrames)
+	events := make([]store.CaptureEvent, 0, 32)
 	frames, size := 0, 0
-	first := true
 	var failed error
 	flush := func() error {
 		if failed != nil || frames == 0 {
@@ -50,7 +50,6 @@ func captureStream(src io.Reader, convert func([]byte) ([]byte, error), capture 
 					failed = err
 					return err
 				}
-				first = false
 			}
 		}
 		clear(events)
@@ -74,7 +73,7 @@ func captureStream(src io.Reader, convert func([]byte) ([]byte, error), capture 
 		if conversionErr == nil && len(out) > 0 {
 			events = append(events, store.CaptureEvent{Stage: "client_response_event", Payload: out})
 		}
-		if first || conversionErr != nil || frames >= maxBatchFrames || size >= maxBatchBytes {
+		if conversionErr != nil || frames >= maxBatchFrames || size >= maxBatchBytes {
 			if err := flush(); err != nil {
 				return err
 			}

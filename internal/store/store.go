@@ -30,6 +30,7 @@ type Store struct {
 	Cipher Sealer
 	// settings caches the Admin UI settings (see Settings).
 	settings settingsCache
+	billing  billingQueue
 }
 
 func New(ctx context.Context, dsn string, c Sealer) (*Store, error) {
@@ -47,7 +48,7 @@ func ID() string           { return rand.Text() }
 func Hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 type Key struct {
-	PolicyName string `json:"policy_name,omitempty"`
+	PolicyName  string   `json:"policy_name,omitempty"`
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Prefix      string   `json:"prefix"`
@@ -75,6 +76,7 @@ func scanKey(row pgx.Row) (Key, error) {
 func (s *Store) FindKey(ctx context.Context, token string) (Key, error) {
 	return scanKey(s.DB.QueryRow(ctx, `SELECT `+keyColumns+` FROM api_keys WHERE token_hash=$1 AND revoked_at IS NULL`, Hash(token)))
 }
+
 // KeyByID returns a key as it is now: ErrRevoked once revoked, ErrNotFound when there is none.
 func (s *Store) KeyByID(ctx context.Context, id string) (Key, error) {
 	k, e := scanKey(s.DB.QueryRow(ctx, `SELECT `+keyColumns+` FROM api_keys WHERE id=$1`, id))
@@ -109,6 +111,7 @@ FROM policies WHERE name=$6 FOR SHARE RETURNING `+keyColumns, k.ID, k.Name, k.Pr
 	e := s.DB.QueryRow(ctx, `INSERT INTO api_keys(id,name,prefix,token_hash,owner_user_id,allowed_models,rpm,concurrency,monthly_budget_microusd) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING created_at`, k.ID, k.Name, k.Prefix, Hash(token), k.Owner, k.Models, k.RPM, k.Concurrency, k.Budget).Scan(&k.CreatedAt)
 	return k, token, e
 }
+
 // Keys lists the keys a person can see. Keys removed from the list are left out unless includeRemoved is set, which
 // the request filters use so old requests can still be found by their key.
 func (s *Store) Keys(ctx context.Context, includeRemoved bool) ([]Key, error) {
@@ -134,6 +137,7 @@ func (s *Store) Revoke(ctx context.Context, id string) error {
 	}
 	return e
 }
+
 // RemoveKey takes a revoked key off the list. A key still in use is refused: revoke it first.
 func (s *Store) RemoveKey(ctx context.Context, id string) error {
 	tag, e := s.DB.Exec(ctx, `UPDATE api_keys SET removed_at=now() WHERE id=$1 AND revoked_at IS NOT NULL AND removed_at IS NULL`, id)
@@ -209,8 +213,43 @@ func (s *Store) Start(ctx context.Context, r Request, body []byte, days int) err
 // StartRecording returns the immutable capture mode on the request so the
 // gateway can append events without looking it up in a separate transaction.
 func (s *Store) StartRecording(ctx context.Context, r *Request, body []byte, days int) error {
+	return s.StartWithMetadata(ctx, r, body, nil, days)
+}
+
+// StartWithMetadata seals the client payload and optional HTTP metadata
+// separately with the capture mode returned by the same request insert.
+func (s *Store) StartWithMetadata(ctx context.Context, r *Request, body, metadata []byte, days int) error {
 	if r.Operation == "" {
 		r.Operation = "chat.completion"
+	}
+	// In the default sealed mode both event payloads can be prepared before
+	// the insert. The SQL predicate checks the live setting, so plaintext
+	// is never sent speculatively. Other modes use the transactional path.
+	if metadata != nil && s.Cipher != nil {
+		sealed, err := s.Cipher.Seal(body, r.ID)
+		if err != nil {
+			return err
+		}
+		meta, err := s.Cipher.Seal(metadata, r.ID)
+		if err != nil {
+			return err
+		}
+		tag, err := s.DB.Exec(ctx, `WITH created AS (
+ INSERT INTO requests(id,key_id,owner_user_id,worker_id,model,provider,stream,expires_at,operation,encrypted)
+ SELECT $1,$2,$3,$9,$4,$5,$6,now()+make_interval(days=>`+retentionDaysSQL("$7")+`),$8,true
+ WHERE `+captureEncryptedSQL+` RETURNING id
+)
+INSERT INTO capture_events(request_id,stage,payload)
+SELECT c.id,e.stage,e.payload FROM created c CROSS JOIN
+ (VALUES(1,'client_request',$10::bytea),(2,'client_request_metadata',$11::bytea)) AS e(n,stage,payload)
+ ORDER BY e.n`, r.ID, r.KeyID, r.Owner, r.Model, r.Provider, r.Stream, days, r.Operation, r.Worker, sealed, meta)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 2 {
+			r.Encrypted = true
+			return nil
+		}
 	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
@@ -225,7 +264,16 @@ func (s *Store) StartRecording(ctx context.Context, r *Request, body []byte, day
 	if e != nil {
 		return e
 	}
-	_, e = tx.Exec(ctx, `INSERT INTO capture_events(request_id,stage,payload) VALUES($1,'client_request',$2)`, r.ID, sealed)
+	if metadata == nil {
+		_, e = tx.Exec(ctx, `INSERT INTO capture_events(request_id,stage,payload) VALUES($1,'client_request',$2)`, r.ID, sealed)
+	} else {
+		meta, err := s.sealIf(metadata, r.ID, r.Encrypted)
+		if err != nil {
+			return err
+		}
+		_, e = tx.Exec(ctx, `INSERT INTO capture_events(request_id,stage,payload)
+ VALUES($1,'client_request',$2),($1,'client_request_metadata',$3)`, r.ID, sealed, meta)
+	}
 	if e != nil {
 		return e
 	}
@@ -260,6 +308,7 @@ func (s *Store) Capture(ctx context.Context, requestID, attemptID, stage string,
 	}
 	return tx.Commit(ctx)
 }
+
 // capturable is the condition on requests for adding to a request's capture: it is still running and its
 // events have not been moved to the archive.
 const capturable = `archive_key IS NULL AND finished_at IS NULL`
@@ -307,6 +356,31 @@ SELECT r.id, $2, e.stage, e.payload FROM r, unnest($3::text[], $4::bytea[]) WITH
 	return nil
 }
 
+// StartAttempt journals the outgoing request in the same commit as the
+// attempt. A failed write must prevent any provider dispatch.
+func (s *Store) StartAttempt(ctx context.Context, r *Request, model string, ordinal int, body []byte) (string, error) {
+	sealed, err := s.sealIf(body, r.ID, r.Encrypted)
+	if err != nil {
+		return "", err
+	}
+	aid := ID()
+	tag, err := s.DB.Exec(ctx, `WITH active AS (
+ UPDATE requests SET last_activity_at=now() WHERE id=$1 AND `+capturable+` AND encrypted=$7 RETURNING id
+ ), attempt AS (
+ INSERT INTO request_attempts(id,request_id,ordinal,provider,model)
+ SELECT $2,id,$3,$4,$5 FROM active RETURNING request_id,id
+ )
+ INSERT INTO capture_events(request_id,attempt_id,stage,payload)
+ SELECT request_id,id,'upstream_request',$6 FROM attempt`, r.ID, aid, ordinal, r.Provider, model, sealed, r.Encrypted)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() != 1 {
+		return "", errors.New("request is not capturable")
+	}
+	return aid, nil
+}
+
 func (s *Store) Attempt(ctx context.Context, rid, provider, model string, ordinal int) (string, error) {
 	id := ID()
 	_, e := s.DB.Exec(ctx, `INSERT INTO request_attempts(id,request_id,ordinal,provider,model) VALUES($1,$2,$3,$4,$5)`, id, rid, ordinal, provider, model)
@@ -317,77 +391,151 @@ func (s *Store) FinishAttempt(ctx context.Context, id, state string, status int)
 	return e
 }
 func (s *Store) Reserve(ctx context.Context, rid, key string, amount int64) error {
-	tx, e := s.DB.Begin(ctx)
-	if e != nil {
-		return e
+	return s.reserve(ctx, rid, key, amount, "", "", "", nil, false)
+}
+
+// ReserveAttempt commits the first provider payload and its budget reservation
+// together. Later attempts already have their budget reserved by the first.
+func (s *Store) ReserveAttempt(ctx context.Context, r *Request, key, model string, amount int64, body []byte) (string, error) {
+	sealed, err := s.sealIf(body, r.ID, r.Encrypted)
+	if err != nil {
+		return "", err
 	}
-	defer tx.Rollback(ctx)
-	var budget int64
-	e = tx.QueryRow(ctx, `SELECT monthly_budget_microusd FROM api_keys WHERE id=$1 AND revoked_at IS NULL FOR UPDATE`, key).Scan(&budget)
-	if e != nil {
-		return e
+	id := ID()
+	err = s.reserve(ctx, r.ID, key, amount, id, r.Provider, model, sealed, r.Encrypted)
+	return id, err
+}
+
+func (s *Store) reserve(ctx context.Context, rid, key string, amount int64, aid, provider, model string, sealed []byte, encrypted bool) error {
+	// SHARE keeps revocation and budget edits out until this statement
+	// commits, while allowing concurrent request FK checks. The upsert
+	// checks the latest locked balance, even if another insert won the race.
+	var active, reserved bool
+	err := s.bill(ctx, key, `WITH eligible AS (
+ UPDATE requests SET last_activity_at=now() WHERE id=$1 AND `+capturable+` AND ($4::text='' OR (key_id=$2 AND encrypted=$8)) RETURNING id
+`+reserveSQL, []any{rid, key, amount, aid, provider, model, sealed, encrypted}, []any{&active, &reserved})
+	return reservationResult(active, reserved, err)
+}
+
+// AdmitAttempt atomically records the incoming request before its first
+// outbound event. A budget refusal still commits the incoming audit trail.
+// When encryption is disabled, no rows are created and the caller must
+// use StartWithMetadata to select the current capture mode.
+func (s *Store) AdmitAttempt(ctx context.Context, r *Request, model string, amount int64, body, raw, metadata []byte, days int) (string, bool, error) {
+	if s.Cipher == nil || r.KeyID == nil {
+		return "", false, nil
 	}
-	// The upsert holds the row lock until commit. Read the balances directly
-	// from its RETURNING clause instead of locking the same row a second time.
-	var period time.Time
-	var spent, reserved int64
-	e = tx.QueryRow(ctx, `INSERT INTO budget_periods(key_id,period) VALUES($1,date_trunc('month',now() AT TIME ZONE 'UTC')::date) ON CONFLICT(key_id,period) DO UPDATE SET key_id=EXCLUDED.key_id RETURNING period,spent_microusd,reserved_microusd`, key).Scan(&period, &spent, &reserved)
-	if e != nil {
-		return e
+	input, err := s.Cipher.Seal(raw, r.ID)
+	if err != nil {
+		return "", false, err
 	}
-	if budget > 0 && spent+reserved+amount > budget {
+	meta, err := s.Cipher.Seal(metadata, r.ID)
+	if err != nil {
+		return "", false, err
+	}
+	output, err := s.Cipher.Seal(body, r.ID)
+	if err != nil {
+		return "", false, err
+	}
+	aid := ID()
+	var active, reserved, created bool
+	err = s.bill(ctx, *r.KeyID, `WITH created AS (
+ INSERT INTO requests(id,key_id,owner_user_id,worker_id,model,provider,stream,expires_at,operation,encrypted)
+ SELECT $1,$2,$8,$9,$10,$5,$11,now()+make_interval(days=>`+retentionDaysSQL("$12")+`),'chat.completion',true
+ WHERE `+captureEncryptedSQL+` RETURNING id
+), incoming AS (
+ INSERT INTO capture_events(request_id,stage,payload)
+ SELECT c.id,e.stage,e.payload FROM created c CROSS JOIN
+ (VALUES(1,'client_request',$13::bytea),(2,'client_request_metadata',$14::bytea)) AS e(n,stage,payload)
+ ORDER BY e.n RETURNING request_id
+), eligible AS (
+ SELECT DISTINCT request_id AS id FROM incoming
+`+reserveSQL+`, EXISTS(SELECT FROM created)`, []any{r.ID, *r.KeyID, amount, aid, r.Provider, model, output, r.Owner, r.Worker, r.Model, r.Stream, days, input, meta}, []any{&active, &reserved, &created})
+	if err != nil || !created {
+		return "", false, err
+	}
+	r.Encrypted = true
+	r.Operation = "chat.completion"
+	return aid, true, reservationResult(active, reserved, nil)
+}
+
+const reserveSQL = `), active AS (
+ SELECT id, monthly_budget_microusd AS budget FROM api_keys
+ WHERE id=$2 AND revoked_at IS NULL AND EXISTS (SELECT FROM eligible) FOR SHARE
+), balance AS (
+ INSERT INTO budget_periods AS b(key_id,period,reserved_microusd)
+ SELECT id,date_trunc('month',now() AT TIME ZONE 'UTC')::date,$3::bigint
+ FROM active WHERE budget=0 OR $3<=budget
+ ON CONFLICT (key_id,period) DO UPDATE
+ SET reserved_microusd=b.reserved_microusd+EXCLUDED.reserved_microusd
+ WHERE (SELECT budget FROM active)=0
+    OR b.spent_microusd+b.reserved_microusd+EXCLUDED.reserved_microusd <= (SELECT budget FROM active)
+ RETURNING key_id,period
+), reservation AS (
+ INSERT INTO budget_reservations(request_id,key_id,period,amount_microusd)
+ SELECT $1,key_id,period,$3 FROM balance RETURNING request_id
+), attempt AS (
+ INSERT INTO request_attempts(id,request_id,ordinal,provider,model)
+ SELECT $4,request_id,1,$5,$6 FROM reservation WHERE $4<>''
+ RETURNING id,request_id
+), payload AS (
+ INSERT INTO capture_events(request_id,attempt_id,stage,payload)
+ SELECT request_id,id,'upstream_request',$7 FROM attempt
+)
+SELECT EXISTS(SELECT FROM active), EXISTS(SELECT FROM reservation)`
+
+func reservationResult(active, reserved bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if !active {
+		return pgx.ErrNoRows
+	}
+	if !reserved {
 		return ErrBudget
 	}
-	_, e = tx.Exec(ctx, `UPDATE budget_periods SET reserved_microusd=reserved_microusd+$3 WHERE key_id=$1 AND period=$2`, key, period, amount)
-	if e != nil {
-		return e
-	}
-	_, e = tx.Exec(ctx, `INSERT INTO budget_reservations(request_id,key_id,period,amount_microusd) VALUES($1,$2,$3,$4)`, rid, key, period, amount)
-	if e != nil {
-		return e
-	}
-	return tx.Commit(ctx)
+	return nil
 }
+
 func (s *Store) Finish(ctx context.Context, r Request) error {
-	tx, e := s.DB.Begin(ctx)
-	if e != nil {
-		return e
+	return s.FinishWithAttempt(ctx, r, "", 0)
+}
+
+func (s *Store) FinishWithAttempt(ctx context.Context, r Request, aid string, status int) error {
+	// Serialize with capture, recovery and other finishers. A second call
+	// still finds the request but produces no charge or ledger row. All
+	// writes commit together, without holding the balance across round trips.
+	var id string
+	key := ""
+	if r.KeyID != nil {
+		key = *r.KeyID
 	}
-	defer tx.Rollback(ctx)
-	var finished *time.Time
-	e = tx.QueryRow(ctx, `SELECT finished_at FROM requests WHERE id=$1 FOR UPDATE`, r.ID).Scan(&finished)
-	if e != nil {
-		return e
-	}
-	if finished != nil {
-		return nil
-	}
-	var key string
-	var period time.Time
-	var amount int64
-	e = tx.QueryRow(ctx, `UPDATE budget_reservations SET settled_at=now() WHERE request_id=$1 AND settled_at IS NULL RETURNING key_id,period,amount_microusd`, r.ID).Scan(&key, &period, &amount)
-	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
-		return e
-	}
-	if e == nil {
-		if r.UsageStatus == "unknown" {
-			r.Cost = amount
-			r.UsageStatus = "estimated_unknown"
-		}
-		_, e = tx.Exec(ctx, `UPDATE budget_periods SET reserved_microusd=reserved_microusd-$3,spent_microusd=spent_microusd+$4 WHERE key_id=$1 AND period=$2`, key, period, amount, r.Cost)
-		if e != nil {
-			return e
-		}
-	}
-	_, e = tx.Exec(ctx, `INSERT INTO usage_ledger(request_id,cost_microusd,status) VALUES($1,$2,$3)`, r.ID, r.Cost, r.UsageStatus)
-	if e != nil {
-		return e
-	}
-	_, e = tx.Exec(ctx, `UPDATE requests SET state=$2,http_status=$3,input_tokens=$4,output_tokens=$5,cost_microusd=$6,usage_status=$7,error_code=$8,finished_at=now(),first_output_at=$9,provider=$10 WHERE id=$1`, r.ID, r.State, r.Status, r.Input, r.Output, r.Cost, r.UsageStatus, r.Error, r.FirstOutputAt, r.Provider)
-	if e != nil {
-		return e
-	}
-	return tx.Commit(ctx)
+	return s.bill(ctx, key, `WITH target AS (
+ SELECT id,finished_at FROM requests WHERE id=$1 FOR UPDATE
+), settled AS (
+ UPDATE budget_reservations b SET settled_at=now()
+ FROM target t WHERE b.request_id=t.id AND t.finished_at IS NULL AND b.settled_at IS NULL
+ RETURNING b.request_id,b.key_id,b.period,b.amount_microusd
+), charge AS (
+ SELECT t.id,s.key_id,s.period,s.amount_microusd,
+   CASE WHEN s.request_id IS NOT NULL AND $7::text='unknown' THEN s.amount_microusd ELSE $6::bigint END AS cost,
+   CASE WHEN s.request_id IS NOT NULL AND $7='unknown' THEN 'estimated_unknown' ELSE $7 END AS status
+ FROM target t LEFT JOIN settled s ON s.request_id=t.id WHERE t.finished_at IS NULL
+), balance AS (
+ UPDATE budget_periods b SET reserved_microusd=b.reserved_microusd-c.amount_microusd,
+   spent_microusd=b.spent_microusd+c.cost
+ FROM charge c WHERE b.key_id=c.key_id AND b.period=c.period
+), ledger AS (
+ INSERT INTO usage_ledger(request_id,cost_microusd,status) SELECT id,cost,status FROM charge
+), last_attempt AS (
+ UPDATE request_attempts a SET state=$2,http_status=$12,finished_at=now()
+ FROM charge c WHERE a.request_id=c.id AND a.id=$11 AND a.finished_at IS NULL
+), completed AS (
+ UPDATE requests r SET state=$2,http_status=$3,input_tokens=$4,output_tokens=$5,
+   cost_microusd=c.cost,usage_status=c.status,error_code=$8,finished_at=now(),first_output_at=$9,provider=$10
+ FROM charge c WHERE r.id=c.id
+)
+SELECT id FROM target`, []any{r.ID, r.State, r.Status, r.Input, r.Output, r.Cost, r.UsageStatus, r.Error, r.FirstOutputAt, r.Provider, aid, status}, []any{&id})
 }
 
 type Filter struct {
