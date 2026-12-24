@@ -122,7 +122,8 @@ func TestFirstOutputIgnoresRoleAndUsageChunks(t *testing.T) {
 			t.Fatal("non-output chunk counted", b)
 		}
 	}
-	for _, b := range []string{`{"choices":[{"delta":{"content":"hi"}}]}`, `{"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}`} {
+	for _, b := range []string{`{"choices":[{"delta":{"content":"hi"}}]}`, `{"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}`,
+		`{"choices":[{"delta":{"reasoning":"The user"}}]}`, `{"choices":[{"delta":{"reasoning_content":"The user"}}]}`} {
 		if !HasOutput([]byte(b)) {
 			t.Fatal("output ignored", b)
 		}

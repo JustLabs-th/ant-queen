@@ -517,13 +517,17 @@ func (s *AnthropicStream) Convert(raw []byte) ([]byte, error) {
 	return nil, nil
 }
 
-// HasOutput excludes role-only/usage chunks from time-to-first-output measurement.
+// HasOutput excludes role-only/usage chunks from time-to-first-output measurement. A model's
+// thinking counts: a short answer from a reasoning model can hold nothing else.
 func HasOutput(b []byte) bool {
 	var v struct {
 		Choices []struct {
 			Delta struct {
-				Content   string            `json:"content"`
-				ToolCalls []json.RawMessage `json:"tool_calls"`
+				Content string `json:"content"`
+				// vLLM sends the thinking under the first name, older versions and other engines under the second.
+				Reasoning        string            `json:"reasoning"`
+				ReasoningContent string            `json:"reasoning_content"`
+				ToolCalls        []json.RawMessage `json:"tool_calls"`
 			} `json:"delta"`
 		} `json:"choices"`
 	}
@@ -531,7 +535,7 @@ func HasOutput(b []byte) bool {
 		return false
 	}
 	for _, c := range v.Choices {
-		if c.Delta.Content != "" || len(c.Delta.ToolCalls) > 0 {
+		if d := c.Delta; d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
 			return true
 		}
 	}
